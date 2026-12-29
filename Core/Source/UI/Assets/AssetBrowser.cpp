@@ -889,7 +889,7 @@ void AssetBrowser_T::ShowMade (const AssetBrowserHost_H& Host)
 			Path.From.Asset.IsValid() ? Path.From : assets::SelectionEntry_D { {}, Path.Path };
 		// Unless something else is worked on by now.
 		if (const assets::SelectionEntry_D* const focused = Host.Selection.GetFocused();
-			focused != nullptr && (*focused == entry || *focused == Path.From))
+			focused != nullptr && (*focused == entry || assets::WithoutField(*focused) == Path.From))
 		{
 			Pane.ScrollTo(entry, Pane.IsPaneFocused());
 		}
@@ -1011,7 +1011,7 @@ void AssetBrowser_T::DrawTreePane (const AssetBrowserHost_H& Host, float Height)
 			.View = *Host.View,
 			.Folder = here,
 			.Expanded = Host.State.ExpandedFolders,
-			.IsReadOnly = [&] (FStringView Folder) { return !MakeFolderTargets(Folder, Host).ReadOnly.IsEmpty(); },
+			.DescribeReadOnly = [&] (FStringView Folder) { return MakeFolderTargets(Folder, Host).ReadOnly; },
 			.IsTouched = [&] (FStringView Folder)
 			{
 				return Host.Facts.IsTouched && Host.Facts.IsTouched(assets::SAssetId {}, Folder);
@@ -1062,6 +1062,7 @@ void AssetBrowser_T::DrawAssetPane (const AssetBrowserHost_H& Host, float Height
 			.SortColumn = sortColumn,
 			.bSortDescending = order != nullptr ? !order->bAscending : Host.State.bSortDescending,
 			.Sources = Host.Sources,
+			.VersionControl = Host.VersionControl,
 			.IsTouched = Host.Facts.IsTouched,
 			.FindPicture = Host.FindPicture,
 			.DrawMenu = [&] { DrawAssetMenu(Host); },

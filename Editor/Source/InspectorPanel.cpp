@@ -28,6 +28,7 @@
 
 #include "EditorContext.h"
 #include "EditorDialogs.h"
+#include "EditorLayout.h"
 #include "EditorPanels.h"
 
 
@@ -142,10 +143,7 @@ assets::SDocumentWriteAccess CEditorDocumentHost::GetWriteAccess (FStringView Mo
 	if (!registry->IsWriter() || repairs == nullptr)
 	{
 		return {
-			nullptr,
-			Engine.GetConfig().Get("Assets", "ReadOnly", false)
-				? FString("this process is read-only (-Assets:ReadOnly=1, or a scripted run)")
-				: FString("a guest: another process owns the project and writes it")
+			nullptr, repairs != nullptr ? repairs->GetReadOnlyReason(assets::ProjectMountId) : FString()
 		};
 	}
 	const assets::CMountTable& mounts = registry->GetMounts();
@@ -156,9 +154,9 @@ assets::SDocumentWriteAccess CEditorDocumentHost::GetWriteAccess (FStringView Mo
 	{
 		return {
 			nullptr,
-			FString::Format(
-				"this process does not write {} (its owner root's mounts only)",
-				mount != nullptr ? FString::Format("/{}", mount->Name) : unicode::ToDisplayText(MountPath))
+			mount != nullptr
+				? repairs->GetReadOnlyReason(mount->Id)
+				: FString::Format("{} is in no folder of the project", unicode::ToDisplayText(MountPath))
 		};
 	}
 	if (repairs->IsWorking())
@@ -426,6 +424,13 @@ void CInspectorPanel::Sync (assets::CDocumentSet& Documents)
 	{
 		return;
 	}
+	// Its file may have been mended since: a new revision of the registry tries again.
+	const assets::CAssetRegistry* const registry = Engine.GetAssetRegistry();
+	if (const uint64 revision = registry != nullptr ? registry->Live().GetRevision() : 0u;
+		std::exchange(OpenErrorRevision, revision) != revision)
+	{
+		OpenError.Clear();
+	}
 	assets::CDataDocument* document = Documents.Find(Target.Id);
 	if (document == nullptr && OpenError.IsEmpty())
 	{
@@ -642,6 +647,9 @@ void CInspectorPanel::DrawHeader (const EditorContext_H& Context, assets::CDataD
 		ImGui::PopStyleColor();
 	}
 
+	// As the panel appears, ImGui gives the keyboard to its first button that can be pressed, and one Enter too many would take
+	// back what the last one made. A text cannot be pressed.
+	ImGui::SetItemDefaultFocus();
 	assets::AssetCommands_T* const commands = Context.Commands;
 	ImGui::BeginDisabled(commands == nullptr || Document.IsReadOnly() || !Document.IsDirty());
 	if (ImGui::Button("Save"))
@@ -781,6 +789,7 @@ void CInspectorPanel::Draw (const EditorContext_H& Context)
 		// A selection brings a hidden tab forward; one already on screen keeps the focus where it is.
 		if (!bWasVisible)
 		{
+			ForgetLastUsedItem(Name);
 			ImGui::SetNextWindowFocus();
 		}
 		bFocusNextDraw = false;

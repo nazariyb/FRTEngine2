@@ -69,6 +69,7 @@ struct BrowserWorld_T : test::BrowserHands_A
 		};
 		facts.IsInspectable = [this] (SRecordId) { return bInspectable; };
 		facts.EngineHint = EngineHint;
+		facts.WhyReadOnly = [this] (FStringView Mount) { return Mount == "Engine" ? WhyReadOnly : FString(); };
 		const AssetTileSources_H sources;
 		ui::AssetBrowserHost_H host {
 			.View = view,
@@ -284,7 +285,8 @@ struct BrowserWorld_T : test::BrowserHands_A
 	bool bInspectable = true;
 	bool bScanning = false;
 	FString EngineHint;
-	FString BackKeys;   // what is bound to two of the arrows
+	FString WhyReadOnly;   // /Engine
+	FString BackKeys;      // what is bound to two of the arrows
 	FString UpKeys;
 };
 
@@ -588,7 +590,7 @@ TEST(AssetBrowserTest, WhatACommandMadeIsSelectedOrSaidToBeHidden)
 	create("/Project/Models/M_Other.frt");
 	EXPECT_EQ(world.SelectedNames(), (Names_T { "M_Other" }));
 	EXPECT_EQ(world.Browser.GetNotice(), "Created it. The search hides it.");
-	EXPECT_TRUE(world.Says("1 selected (1 not shown)"));
+	EXPECT_TRUE(world.Says("1 selected (1 elsewhere, not touched)"));
 	world.GoTo(kModels);
 	EXPECT_TRUE(world.Browser.GetNotice().IsEmpty()) << "nothing hides it any more";
 
@@ -615,7 +617,7 @@ TEST(AssetBrowserTest, WhatIsNotShownIsNotTouched)
 	world.ClickWith(ImGuiMod_Ctrl, world.TileAt("/Project/Images/Цегла.png"));
 	EXPECT_EQ(world.SelectedNames().size(), 3u);
 	world.GoTo(kImages, "rock");
-	EXPECT_TRUE(world.Says("3 selected (1 not shown)"));
+	EXPECT_TRUE(world.Says("3 selected (1 elsewhere, not touched)"));
 	world.bHoldCommands = true;
 	world.Do(BrowserAction_E::Delete);
 	ASSERT_EQ(world.Commands.size(), 1u);
@@ -1943,6 +1945,29 @@ TEST(AssetBrowserTest, AKeyThatDoesNothingSaysWhy)
 	EXPECT_TRUE(world.Clipboard.IsEmpty());
 }
 
+TEST(AssetBrowserTest, TheMenuOfAFolderNamesIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kImages);
+	// The name, and a line below it.
+	const auto isMenuOf = [&] (FStringView Name)
+	{
+		FString said = world.Read();
+		said.RemoveAll('\r');
+		return said.View().Contains(FString::Format("{}\n---", Name));
+	};
+	EXPECT_FALSE(isMenuOf("Models"));
+	world.ClickRightOn(world.RowAt(kModels));
+	EXPECT_TRUE(isMenuOf("Models")) << world.Read().CStr();
+	world.Press(ImGuiKey_Escape);
+	world.ClickRightOn(world.RowAt("/Project"));
+	EXPECT_TRUE(isMenuOf("/Project")) << world.Read().CStr();
+	world.Press(ImGuiKey_Escape);
+	world.ClickRightOn(ImVec2(900.0f, 600.0f));   // beside the tiles: the folder that is open
+	EXPECT_TRUE(isMenuOf("Images")) << world.Read().CStr();
+}
+
 TEST(AssetBrowserTest, WhereNothingCanBeWrittenItSaysWhatHelps)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -1957,6 +1982,23 @@ TEST(AssetBrowserTest, WhereNothingCanBeWrittenItSaysWhatHelps)
 	world.EngineHint = "File > Edit engine content allows it";
 	world.Do(BrowserAction_E::Delete);
 	EXPECT_EQ(world.Browser.GetNotice(), "Delete: /Engine is read-only. File > Edit engine content allows it");
+	world.EngineHint.Clear();
+	world.WhyReadOnly = "another editor has it open (Editor, process 22308)";
+	world.Do(BrowserAction_E::Delete);
+	EXPECT_EQ(
+		world.Browser.GetNotice(), "Delete: /Engine is read-only: another editor has it open (Editor, process 22308)");
+	// The "(ro)" of the tree says it too, wherever in the row that stands.
+	world.WhyReadOnly = "it is another project's";
+	const std::optional<ImVec4> row = world.Browser.GetTree().FindRow("/Engine");
+	ASSERT_TRUE(row);
+	uint32 said = 0u;
+	for (float x = row->x; x < row->z; x += 8.0f)
+	{
+		world.MoveTo(ImVec2(x, (row->y + row->w) * 0.5f));
+		world.Wait();
+		said += world.Says("/Engine is read-only: it is another project's") ? 1u : 0u;
+	}
+	EXPECT_NE(said, 0u);
 }
 
 TEST(AssetBrowserTest, AnEmptyFolderOffersWhatAFullOneDoes)

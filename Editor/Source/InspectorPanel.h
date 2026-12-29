@@ -188,6 +188,7 @@ private:
 	bool bTargetChanged = false;
 	std::optional<assets::CDocumentAccess> Access;
 	FString OpenError;
+	uint64 OpenErrorRevision = 0u;   // the registry's, as it was then
 	std::vector<SDiagnostic> Problems;
 	uint64 ProblemsRevision = ~0ull;
 	uint64 ReconciledRevision = ~0ull;        // the registry revision ReconcileDocuments last ran at

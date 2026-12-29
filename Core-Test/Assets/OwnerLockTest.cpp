@@ -108,6 +108,28 @@ TEST(OwnerLock, DescribeNamesTheExecutablePidAndStart)
 	EXPECT_EQ(owner.Describe(), "a process, pid 1234");
 }
 
+TEST(OwnerLock, WhoHasItOpenIsToldAsAPersonKnowsIt)
+{
+	assets::SLockOwner owner;
+	owner.ProcessId = 22308u;
+	owner.Executable = "P:/Engine/Binaries/Win64/Editor-Development-Default.exe";
+	owner.StartTime = "2026-10-24T09:41:07Z";
+	EXPECT_EQ(
+		assets::DescribeOpenElsewhere(owner.Describe(), "the project"),
+		"another editor has the project open (Editor, process 22308)");
+	owner.StartTime.Clear();
+	owner.Executable = "C:/Редактор/AssetTool-Release-Headless.exe";
+	EXPECT_EQ(
+		assets::DescribeOpenElsewhere(owner.Describe(), "it"),
+		"another program has it open (AssetTool, process 22308)");
+	owner.Executable = "Гра.exe";
+	EXPECT_EQ(
+		assets::DescribeOpenElsewhere(owner.Describe(), "it"), "another program has it open (Гра, process 22308)");
+	EXPECT_EQ(
+		assets::DescribeOpenElsewhere("an unknown process", "the project"),
+		"another program has the project open (an unknown process)");
+}
+
 TEST(OwnerLock, ThisProcessDescribesItselfAsTheOSKnowsIt)
 {
 	const assets::SLockOwner self = assets::GetThisProcessAsOwner();

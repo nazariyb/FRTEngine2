@@ -65,6 +65,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -102,6 +103,7 @@
 #include "Assets/Editing/DocumentSet.h"
 #include "Assets/Editing/DocumentSnapshot.h"
 #include "Assets/FileWatcherService.h"
+#include "Assets/OwnerLock.h"
 #include "Assets/Io/IoTypes.h"
 #include "Assets/Manager/AssetManager.h"
 #include "Assets/Manager/LoadSet.h"
@@ -3825,6 +3827,72 @@ TEST_F(AssetStageTest, AskedToEditTheEnginesContentTheNextStartDoesAndAScriptedR
 
 	start(true);
 	EXPECT_FALSE(World->Stage->IsEngineOwnerMode()) << "whatever the user's settings say";
+	World->Exit();
+}
+
+// Whoever sits in front of a read-only editor is told what keeps it from writing, for the project and for the engine's content.
+TEST_F(AssetStageTest, AReadOnlyEditorSaysWhy)
+{
+	const std::filesystem::path project = ProjectDirOf(Tree->Root);
+	const auto start = [&] (std::initializer_list<std::array<const char*, 3>> Settings, bool bWriter = true)
+	{
+		World->Exit();
+		for (const auto& [section, key, value] : Settings)
+		{
+			World->Config.SetOverride(section, key, value);
+		}
+		SStageWorld::SOptions options;
+		options.bWriter = bWriter;
+		Start(options);
+	};
+	const auto why = [&] (MountId Mount)
+	{
+		return World->Stage->GetCatalogRegistry()->GetRepairs()->GetNoWriterReason(Mount);
+	};
+	constexpr const char* kForeign = "/Engine is read-only: it belongs to the engine, not to this project";
+	Start();
+	EXPECT_EQ(why(EngineMountId), kForeign);
+
+	ASSERT_TRUE(platform::WriteFileText(
+		project / "Config" / "Assets.yml", "FormatVersion: 1\nSafety:\n  GuestProcesses: true\n"));
+	World->Exit();
+	{
+		FString owner;
+		const std::optional<platform::CExclusiveFileLock> lock = TryTakeOwnerLock(project, &owner);
+		ASSERT_TRUE(lock) << owner.CStr();
+		Start();
+		EXPECT_EQ(
+			why(ProjectMountId),
+			FString::Format(
+				"/Project is read-only: {}. Restart this one when it is closed",
+				DescribeOpenElsewhere(GetThisProcessAsOwner().Describe(), "the project")));
+		EXPECT_TRUE(why(ProjectMountId).View().Contains(" has the project open (Core-Test, process ")) << "who it is";
+		EXPECT_EQ(why(EngineMountId), kForeign);
+		World->Exit();
+	}
+	start({}, false);
+	EXPECT_EQ(why(ProjectMountId), "/Project is read-only: this program only reads");
+	start({ { "Assets", "ReadOnly", "1" } });
+	EXPECT_EQ(why(ProjectMountId), "/Project is read-only: this editor was started to read only");
+	start({ { "Automation", "ExitFrame", "100" } });
+	EXPECT_EQ(why(ProjectMountId), "/Project is read-only: a scripted run changes nothing");
+	World->Exit();
+}
+
+// With the engine's content open to it, only who else has that open keeps an editor from it.
+TEST_F(AssetStageTest, AnEditorOfTheEnginesContentSaysWhoElseHasItOpen)
+{
+	World->Config.SetOverride("Assets", "EngineWritable", "1");
+	FString owner;
+	const std::optional<platform::CExclusiveFileLock> lock = TryTakeOwnerLock(EngineDirOf(Tree->Root), &owner);
+	ASSERT_TRUE(lock) << owner.CStr();
+	Start();
+	EXPECT_EQ(
+		World->Stage->GetCatalogRegistry()->GetRepairs()->GetNoWriterReason(EngineMountId),
+		FString::Format(
+			"/Engine is read-only: {}. Restart this one when it is closed",
+			DescribeOpenElsewhere(GetThisProcessAsOwner().Describe(), "it")));
+	EXPECT_NE(World->Stage->GetCatalogRegistry()->GetRepairs()->GetWriterOf(ProjectMountId), nullptr);
 	World->Exit();
 }
 

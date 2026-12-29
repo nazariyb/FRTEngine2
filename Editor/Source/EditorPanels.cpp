@@ -14,6 +14,7 @@
 
 #include "EditorCommands.h"
 #include "EditorContext.h"
+#include "EditorLayout.h"
 
 
 namespace frt::editor
@@ -86,10 +87,11 @@ void EditorPanels_T::UpdateFocus ()
 		Focused = focused;
 		return;
 	}
-	// The menu bar, the toolbar, a popup and a dialog cannot be docked, as every panel can.
+	// The menu bar, the toolbar, a popup and a dialog cannot be docked, as every panel can. After a start with a saved layout
+	// nothing has the focus (CEditorLayout::SettleFocus), and then the keys are no panel's either.
 	const ImGuiWindow* const window = ImGui::GetCurrentContext()->NavWindow;
 	const ImGuiWindow* const root = window != nullptr ? window->RootWindow : nullptr;
-	if (root != nullptr && (root->Flags & (ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_Popup)) == 0)
+	if (root == nullptr || (root->Flags & (ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_Popup)) == 0)
 	{
 		Focused = PanelFocus_E::Other;
 		bOtherFocused = true;
@@ -178,6 +180,7 @@ void EditorPanels_T::OpenAsset (const assets::SelectionEntry_D& Entry)
 			// Its rows, in the panel that lists rows.
 			DataBrowser.SetQuery(FString::Format("table:\"{}\"", data.MountPath));
 			DataBrowser.bOpen = true;
+			ForgetLastUsedItem(CDataBrowserPanel::Name);
 			ImGui::SetWindowFocus(CDataBrowserPanel::Name);
 		}
 		return;

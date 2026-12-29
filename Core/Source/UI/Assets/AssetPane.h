@@ -50,6 +50,7 @@ struct AssetPaneHost_H
 	FStringView SortColumn;                             // a key of CDataView's columns; empty: by name
 	bool bSortDescending = false;
 	const assets::AssetTileSources_H& Sources;
+	FStringView VersionControl;                                                            // as AssetTileLook_D has it
 	std::function<bool(const assets::SAssetId& Asset, FStringView MountPath)> IsTouched;   // it is dimmed
 	std::function<ImTextureID(const assets::SAssetId& Asset)> FindPicture;
 	std::function<void()> DrawMenu;         // of what is selected, inside its popup

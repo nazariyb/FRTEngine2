@@ -3729,7 +3729,7 @@ the slider's left end, as a list. The README's table of the editor's keys has it
   of the text again. A saved search brings its order as such a term, so the list's own order is there again after it.
 - **Selection is shared** with the inspector and the Data Browser (`Assets/Browsing/AssetSelection.h`). The release of the
   mouse selects, not the press, so an asset can be dragged into a field of the inspector while that shows something else.
-  Keys and menus act on the pane with the focus, and only on what is shown: "3 selected (1 not shown)". A command for
+  Keys and menus act on the pane with the focus, and only on what is shown: "3 selected (1 elsewhere, not touched)". A command for
   several assets is judged by all of them, never by the one with the focus. Opening a folder selects nothing in it.
 - **Every change of files is an asset command**: Create, Import, Rename, Duplicate, Delete, Move and the rest go to the
   command runner, which plans, asks where there is something to ask, runs them and can undo them. What cannot be done is
@@ -3798,9 +3798,9 @@ end. A cook in a terminal is noticed within some seconds.
   leaves of it.
 - **"Go to"** (Enter, a double click) opens the asset or the row of the problem in the inspector, a table as a list of
   its rows in the Data Browser, and a source or rule file in the program that the system has for it. The inspector does
-  not scroll to the field: the line of the problem names it. The Content Browser comes to the front only for what has no
-  panel of its own: a texture, a folder (that one is opened), a file that is gone (its folder). "Show in the browser"
-  and all buttons of the line are in its menu too.
+  not scroll to the field: the line of the problem names it. A Content Browser that is on the screen goes to the folder of
+  what is opened. It comes to the front only for what has no panel of its own: a texture, a folder (that one is opened), a
+  file that is gone (its folder). "Show in the browser" and all buttons of the line are in its menu too.
 - **Each fix-it is a command** of the table in "What each command writes", so it can be undone where that says so:
   "Clear" is an edit, `Rename to <name>` a move, "Pin row" a repair (`GetProblemFixIts`; nothing is stored on a
   diagnostic). One that asks nothing is submitted at once; the line says "fixing..." until a newer list no longer has
@@ -3810,7 +3810,8 @@ end. A cook in a terminal is noticed within some seconds.
   while another file with the same id is open. When the document cannot be saved, the change is taken back, unless
   somebody edits the document as well. A broken reference that a row has from the defaults of its table is changed in
   the row. A grey button says why, and what to do about it: in a mount the process does not write (read-only, a guest,
-  `/Engine` outside engine-owner mode) every command is grey.
+  `/Engine` outside engine-owner mode) every command is grey. Why nothing is written there is said in the same words
+  everywhere: `CAssetStage::StartUp` puts them into `SLifecycleDesc::WhyReadOnly`.
 - **"Fix all safe"** does what `validate --fix` does.
 
 | Code | What is offered |

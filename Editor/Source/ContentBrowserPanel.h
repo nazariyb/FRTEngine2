@@ -41,6 +41,8 @@ public:
 	[[nodiscard]] bool HasFocus () const noexcept { return bFocused; }
 	// Goes to the folder of Entry, or into it when it is a folder, selects it, and comes to the front.
 	void Show (const assets::SelectionEntry_D& Entry);
+	// The same for an entry that another panel opens: only while this one is on the screen, and the focus stays there.
+	void Follow (const assets::SelectionEntry_D& Entry);
 	// The signs of a tile, for every panel that shows one, so that an asset has the same ones everywhere. Needs a registry,
 	// and lives no longer than Context.
 	[[nodiscard]] assets::AssetTileSources_H MakeTileSources (const EditorContext_H& Context);
@@ -66,6 +68,7 @@ private:
 		FString Folder;
 		FString Text;
 		bool bToEntry = false;
+		bool bToFront = true;
 	};
 
 
@@ -90,6 +93,7 @@ private:
 	std::unique_ptr<ui::AssetBrowser_T> Browser;
 	std::optional<Going_D> Going;   // until it is drawn next
 	bool bFocused = false;
+	bool bOnScreen = false;   // as it was last drawn
 	bool bFocusSearch = false;
 
 	std::vector<assets::SDataViewSettings> Saved;

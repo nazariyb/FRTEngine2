@@ -316,6 +316,7 @@ int CEditor::Run ()
 		Tools.Draw(tools);
 		const EditorContext_H context = MakeContext();
 		Panels.Draw(context);
+		Layout.SettleFocus();
 		Dialogs.Draw(context);
 		DroppedFiles.Files.clear();
 		Panels.Remember(AssetState);

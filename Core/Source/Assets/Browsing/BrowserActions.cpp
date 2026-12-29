@@ -1,7 +1,9 @@
 #include "Assets/Browsing/BrowserActions.h"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -59,8 +61,10 @@ constexpr FStringLiteral kMetaExtension = ".meta";
 {
 	const FStringView name = GetMountNameOf(MountPath);
 	const bool bHint = name == "Engine" && !Facts.EngineHint.IsEmpty();
+	const FString why = Facts.WhyReadOnly ? Facts.WhyReadOnly(name) : FString();
 	return FString::Format(
-		"/{} is read-only{}{}", unicode::ToDisplayText(name), bHint ? ". " : "", bHint ? Facts.EngineHint : "");
+		"/{} is read-only{}{}{}{}", unicode::ToDisplayText(name), why.IsEmpty() ? "" : ": ", why, bHint ? ". " : "",
+		bHint ? Facts.EngineHint : "");
 }
 
 // The file of an asset that is found as Alias:Name; empty: there is none, or Alias is.
@@ -141,6 +145,42 @@ private:
 	return item;
 }
 
+
+// The files among Entries. A part or a row whose own file is one of them goes where the file goes: what is done to files has
+// nothing to do for it.
+class SelectedFiles_T
+{
+public:
+	explicit SelectedFiles_T (std::span<const SelectionEntry_D> Entries)
+	{
+		if (std::ranges::none_of(Entries, &SelectedFiles_T::IsInFile))
+		{
+			return;
+		}
+		for (const SelectionEntry_D& entry : Entries)
+		{
+			if (entry.Asset.IsValid() && entry.Asset.IsMainAsset())
+			{
+				Files.insert(entry.Asset.Guid);
+			}
+		}
+	}
+
+	[[nodiscard]] bool HasFileOf (const SelectionEntry_D& Entry) const
+	{
+		return IsInFile(Entry) && Files.contains(Entry.Asset.Guid);
+	}
+
+private:
+	[[nodiscard]] static bool IsInFile (const SelectionEntry_D& Entry) noexcept
+	{
+		return Entry.Asset.IsValid() && !Entry.Asset.IsMainAsset();
+	}
+
+	std::set<SGuid> Files;
+};
+
+
 // The name of an imported file, which came from the disk.
 [[nodiscard]] FString GetFileName (const std::filesystem::path& File)
 {
@@ -179,11 +219,13 @@ BrowserTargets_D MakeBrowserTargets (
 		}
 	};
 	KnownBuilds_T builds(Facts);
+	const SelectedFiles_T files(Entries);
 
-	for (const SelectionEntry_D& entry : Entries)
+	for (const SelectionEntry_D& selected : Entries)
 	{
+		const SelectionEntry_D entry = WithoutField(selected);
 		// The first one stands in until the focused one comes, which may be none of them.
-		const bool bFocus = targets.Entries.empty() || (Focused != nullptr && entry == *Focused);
+		const bool bFocus = targets.Entries.empty() || (Focused != nullptr && entry == WithoutField(*Focused));
 		FString path;
 		if (!entry.Asset.IsValid())
 		{
@@ -245,15 +287,21 @@ BrowserTargets_D MakeBrowserTargets (
 			else if (file.Type == core.DataTable)
 			{
 				++targets.RowCount;
-				note(targets.Row, [] { return FString(kRowsInFile); });
+				if (!files.HasFileOf(entry))
+				{
+					note(targets.Row, [] { return FString(kRowsInFile); });
+				}
 			}
 			else
 			{
 				++targets.PartCount;
 				targets.MaterialPartCount += IsMaterialOfSource(data.Name) ? 1u : 0u;
-				note(
-					targets.Fixed,
-					[&] { return FString::Format("part of {}", unicode::ToDisplayText(GetMountPathLeaf(path))); });
+				if (!files.HasFileOf(entry))
+				{
+					note(
+						targets.Fixed,
+						[&] { return FString::Format("part of {}", unicode::ToDisplayText(GetMountPathLeaf(path))); });
+				}
 			}
 			if (bFocus)
 			{
@@ -391,10 +439,14 @@ std::optional<SAssetCommand> MakeBrowserCommand (
 	SAssetCommand command;
 	const auto forAll = [&] (AssetCommandKind_E Kind)
 	{
+		const SelectedFiles_T files(Targets.Entries);
 		command.Kind = Kind;
 		for (const SelectionEntry_D& entry : Targets.Entries)
 		{
-			command.Items.push_back(MakeItem(entry));
+			if (!files.HasFileOf(entry))
+			{
+				command.Items.push_back(MakeItem(entry));
+			}
 		}
 	};
 	// Of several, those that it is about.
@@ -669,7 +721,11 @@ BrowserDrop_D JudgeBrowserDrop (
 	{
 		return refuse(std::move(refusal));
 	}
-	const BrowserTargets_D targets = MakeBrowserTargets(Facts, Dragged);
+	const SelectedFiles_T files(Dragged);
+	std::vector<SelectionEntry_D> entries;
+	std::ranges::copy_if(
+		Dragged, std::back_inserter(entries), [&] (const SelectionEntry_D& Entry) { return !files.HasFileOf(Entry); });
+	const BrowserTargets_D targets = MakeBrowserTargets(Facts, entries);
 	if (targets.Entries.empty())
 	{
 		return refuse("it is gone");

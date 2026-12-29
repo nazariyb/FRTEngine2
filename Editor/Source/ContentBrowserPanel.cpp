@@ -32,6 +32,7 @@
 #include "EditorContext.h"
 #include "EditorDialogs.h"
 #include "EditorInput.h"
+#include "EditorLayout.h"
 #include "EditorPanels.h"
 #include "ViewportPanel.h"
 
@@ -212,6 +213,12 @@ void ContentBrowserPanel_T::WithHost (const EditorContext_H& Context, TUse&& Use
 		}
 		return static_cast<uint32>(Mount);
 	};
+	facts.WhyReadOnly = [registry] (FStringView MountName)
+	{
+		const assets::CAssetRepairs* const repairs = registry->GetRepairs();
+		const assets::SMount* const mount = registry->GetMounts().Find(MountName);
+		return repairs != nullptr && mount != nullptr ? repairs->GetReadOnlyReason(mount->Id) : FString();
+	};
 	facts.IsTouched = [&Context] (const assets::SAssetId& Asset, FStringView MountPath)
 	{
 		return Context.Commands != nullptr && Context.Commands->IsTouched(Asset, MountPath);
@@ -223,7 +230,7 @@ void ContentBrowserPanel_T::WithHost (const EditorContext_H& Context, TUse&& Use
 	facts.FindBuild = [this, &Context] (const assets::SAssetId& Asset) { return FindBuild(Context, Asset); };
 	facts.IsInspectable = [&view] (assets::SRecordId Record) { return MakeInspectorTarget(view, Record).has_value(); };
 	facts.bReferenceViewer = ReferenceViewerPanel_T::kbShown;
-	if (!engine.GetAssetStage()->IsEngineOwnerMode())
+	if (registry->IsWriter() && !engine.GetAssetStage()->IsEngineOwnerMode())
 	{
 		facts.EngineHint = engine.GetConfig().Get("Assets", "EngineWritable", false)
 			? "It can be changed after a restart"
@@ -300,7 +307,7 @@ void ContentBrowserPanel_T::WithHost (const EditorContext_H& Context, TUse&& Use
 void ContentBrowserPanel_T::Draw (const EditorContext_H& Context)
 {
 	bFocused = false;
-	const bool bComes = Going.has_value();
+	const bool bComes = Going.has_value() && Going->bToFront;
 	bOpen = bOpen || bComes;
 	const bool bDrawn = bOpen;
 	bool bVisible = false;
@@ -310,6 +317,7 @@ void ContentBrowserPanel_T::Draw (const EditorContext_H& Context)
 		ImGui::SetNextWindowSize(ImVec2(60.0f * em, 28.0f * em), ImGuiCond_FirstUseEver);
 		if (bComes)
 		{
+			ForgetLastUsedItem(kName);
 			ImGui::SetNextWindowFocus();
 		}
 		bVisible = ImGui::Begin(kName, &bOpen, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -344,6 +352,7 @@ void ContentBrowserPanel_T::Draw (const EditorContext_H& Context)
 	{
 		ImGui::End();
 	}
+	bOnScreen = bVisible;
 	DrawNotice();
 }
 
@@ -372,6 +381,14 @@ void ContentBrowserPanel_T::Execute (EEditorCommand Command, const EditorContext
 void ContentBrowserPanel_T::Show (const assets::SelectionEntry_D& Entry)
 {
 	Going = Going_D { .Entry = Entry, .bToEntry = true };
+}
+
+void ContentBrowserPanel_T::Follow (const assets::SelectionEntry_D& Entry)
+{
+	if (bOnScreen && !Going)
+	{
+		Going = Going_D { .Entry = Entry, .bToEntry = true, .bToFront = false };
+	}
 }
 
 void ContentBrowserPanel_T::GoTo (FStringView Folder, FStringView Text)

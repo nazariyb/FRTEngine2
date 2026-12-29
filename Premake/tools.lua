@@ -452,6 +452,7 @@ local function isTemplateOnly(relative, templateName)
 		return true
 	end
 	return relative:match("%.sln$") or relative:match("%.vcxproj") or relative:match("%.user$")
+		or relative:match("^[^/]+%.ProjectModel%.json$") or relative:match("^[^/]+%.Selection%.json$") or relative == ".clangd"
 end
 
 local function readBinary(file)

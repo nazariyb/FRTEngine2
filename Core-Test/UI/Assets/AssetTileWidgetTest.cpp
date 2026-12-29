@@ -50,6 +50,7 @@ struct TileWorld_T : test::WidgetTestWorld_T
 
 	void DrawAll ()
 	{
+		Marked.clear();
 		if (bFieldFirst)
 		{
 			DrawField();
@@ -67,9 +68,14 @@ struct TileWorld_T : test::WidgetTestWorld_T
 				ImGui::SameLine();
 			}
 			ui::AssetTileLook_D look;
+			look.VersionControl = "Git";
 			look.bSelected = Scope.BeginItem(i);
 			(void)ui::DrawAssetTile(Tiles[i], look);
 			Note(Tiles[i].Name);
+			if (look.bSelected)
+			{
+				Marked.push_back(Tiles[i].Name);
+			}
 			ui::AssetDrag_D drag;
 			drag.Tile = &Tiles[i];
 			if (bHidesRock10)
@@ -131,6 +137,7 @@ struct TileWorld_T : test::WidgetTestWorld_T
 	std::unordered_map<FString, FString, NameHasher_T> Values;
 	ui::AssetDropOffer_D Offer { "Take them", {} };
 	Names_T Dropped;
+	Names_T Marked;   // drawn as selected, in the last frame
 	bool bOwnWindow = true;
 	bool bFieldFirst = false;    // the field is drawn before the tiles
 	bool bHidesRock10 = false;   // the pane counts it as not shown
@@ -185,6 +192,25 @@ TEST(AssetTileWidgetTest, TheReleaseSelectsAndTheKeysAddToWhatIsSelected)
 	EXPECT_EQ(world.SelectedNames(), Names_T {}) << "a click beside the tiles";
 }
 
+TEST(AssetTileWidgetTest, ATileIsMarkedWhenAFieldOfItsAssetIsSelected)
+{
+	FRT_TEST_MEMORY_POOL();
+	TileWorld_T world;
+	world.Open();
+	world.Selection.Select({ { world.Tiles[1].Entry.Asset, "albedo.texture" } });   // as the inspector does
+	world.Run(2u);
+	EXPECT_EQ(world.Marked, (Names_T { "Rock10" }));
+	EXPECT_EQ(world.Selection.GetFocused()->Path, "albedo.texture") << "nobody has chosen anything here";
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, true);
+	world.Click("Цегла");
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock10", "Цегла" })) << "it is not lost";
+	world.Wait();
+	world.Click("Rock10");
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Цегла" }));
+	EXPECT_EQ(world.Marked, (Names_T { "Цегла" }));
+}
+
 TEST(AssetTileWidgetTest, APaneThatOpensWithTheKeyboardSelectsNothingYet)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -235,7 +261,7 @@ TEST(AssetTileWidgetTest, ASignSaysNothingThroughWhatIsOverIt)
 {
 	FRT_TEST_MEMORY_POOL();
 	TileWorld_T world;
-	world.Tiles[0].Badges.push_back({ AssetBadge_E::Failed, true, "Failed: no picture" });
+	world.Tiles[0].Badges.push_back({ AssetBadge_E::Failed, ESeverity::Error, "Failed: no picture" });
 	bool bMenu = false;
 	world.DrawContent = [&]
 	{
@@ -265,6 +291,74 @@ TEST(AssetTileWidgetTest, ASignSaysNothingThroughWhatIsOverIt)
 	bMenu = true;
 	world.Run(5u);
 	EXPECT_FALSE(isSaid());
+}
+
+TEST(AssetTileWidgetTest, TheSignOfProblemsIsThatOfTheWorstOne)
+{
+	const auto glyphOf = [] (ESeverity Severity)
+	{
+		return FStringView(ui::GetBadgeGlyph({ AssetBadge_E::Problems, Severity, {} }).Text);
+	};
+	EXPECT_EQ(glyphOf(ESeverity::Error), ui::kErrorGlyph.Text);
+	EXPECT_EQ(glyphOf(ESeverity::Warning), ui::kProblemsGlyph.Text);
+	EXPECT_EQ(glyphOf(ESeverity::Info), ui::kInfoGlyph.Text) << "the one that the problems panel has for it";
+}
+
+TEST(AssetTileWidgetTest, ATileSaysWhatItsSignsMeanWhereverTheMouseIsOnIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	TileWorld_T world;
+	world.Tiles[0].Vcs = EVcsState::Untracked;
+	world.Tiles[0].Badges = {
+		{
+			AssetBadge_E::Problems, ESeverity::Error, "2 problems\nREF006 старе\nREF001 нічого немає",
+			"REF001 нічого немає"
+		},
+		{ AssetBadge_E::Unsaved, ESeverity::Error, "Unsaved changes" }
+	};
+	world.Tiles[1].Badges = { { AssetBadge_E::Unsaved, ESeverity::Error, "Unsaved changes" } };
+	world.Open();
+	const auto readAt = [&] (ImVec2 Place)
+	{
+		world.MoveTo(Place);
+		world.Wait();
+		return world.Read();
+	};
+	const auto count = [] (const FString& Text, FStringView Part)
+	{
+		uint32 found = 0u;
+		for (uint32 at = Text.Find(Part); at != FStringView::NotFound; at = Text.Find(Part, at + Part.Len()))
+		{
+			++found;
+		}
+		return found;
+	};
+	const ImRect rock2 = world.PlaceOf("Rock2");
+	const FString whole = readAt(rock2.GetCenter());
+	EXPECT_EQ(count(whole, "/Project/Images/Rock2.png"), 1u) << whole.CStr();
+	EXPECT_EQ(count(whole, "Git: not in version control"), 1u) << whole.CStr();
+	EXPECT_EQ(count(whole, "REF001 нічого немає"), 1u) << whole.CStr();
+	EXPECT_EQ(count(whole, "REF006"), 0u) << "the rest is said by the sign itself: " << whole.CStr();
+	// The sign has its own words, and says nothing a second time.
+	const FString sign = readAt(ImVec2(rock2.Min.x + 9.0f, rock2.Min.y + 9.0f));
+	EXPECT_EQ(count(sign, "REF001 нічого немає"), 1u) << sign.CStr();
+	EXPECT_EQ(count(sign, "REF006 старе"), 1u) << sign.CStr();
+	EXPECT_EQ(count(sign, "/Project/Images/Rock2.png"), 0u) << sign.CStr();
+	// Behind a more important sign the problem is said too, and once where that one says it already.
+	const std::vector<AssetTileBadge_D> signs = world.Tiles[0].Badges;
+	for (const char* const failed : { "Failed: the file cannot be read", "Failed: REF001 нічого немає" })
+	{
+		world.Tiles[0].Badges.insert(world.Tiles[0].Badges.begin(), { AssetBadge_E::Failed, ESeverity::Error, failed });
+		const FString both = readAt(rock2.GetCenter());
+		EXPECT_EQ(count(both, failed), 1u) << both.CStr();
+		EXPECT_EQ(count(both, "REF001 нічого немає"), 1u) << both.CStr();
+		world.Tiles[0].Badges = signs;
+	}
+	// Of a tile without a letter and without a problem, only where and what it is.
+	const FString other = readAt(world.PlaceOf("Rock10").GetCenter());
+	EXPECT_EQ(count(other, "/Project/Images/Rock10.png"), 1u) << other.CStr();
+	EXPECT_EQ(count(other, "Git"), 0u) << other.CStr();
+	EXPECT_EQ(count(other, "Unsaved changes"), 0u) << other.CStr();
 }
 
 TEST(AssetTileWidgetTest, TheMouseChoosesFromAMenuThatLiesOverTheTiles)
@@ -457,7 +551,8 @@ TEST(AssetTileWidgetTest, EveryTileHasTheSameSizeWhateverItSays)
 	AssetTile_D& changed = world.Tiles[1];
 	changed.Name = "Дуже довга назва каменю, яка не вміщується ні в один рядок, ні у два рядки під картинкою";
 	changed.Badges = {
-		{ AssetBadge_E::Failed, true, {} }, { AssetBadge_E::Problems, true, {} }, { AssetBadge_E::Unsaved, false, {} }
+		{ AssetBadge_E::Failed, ESeverity::Error, {} }, { AssetBadge_E::Problems, ESeverity::Error, {} },
+		{ AssetBadge_E::Unsaved, ESeverity::Error, {} }
 	};
 	changed.Vcs = EVcsState::LockedByOther;
 	world.Run(2u);

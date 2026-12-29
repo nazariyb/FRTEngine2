@@ -1,6 +1,7 @@
 #include "EditorLayout.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "imgui_internal.h"
 
@@ -49,7 +50,7 @@ bool CEditorLayout::Draw ()
 	const ImGuiID dockSpace = ImHashStr(DockSpaceName);
 
 	// Before the dock space is submitted: DockBuilder edits the tree it is about to lay out.
-	bool bBuilt = false;
+	bBuilt = false;
 	if (bResetRequested || ImGui::DockBuilderGetNode(dockSpace) == nullptr)
 	{
 		BuildDefault(dockSpace);
@@ -64,6 +65,14 @@ bool CEditorLayout::Draw ()
 
 	ImGui::DockSpaceOverViewport(dockSpace, viewport, ImGuiDockNodeFlags_None);
 	return bBuilt;
+}
+
+void CEditorLayout::SettleFocus ()
+{
+	if (std::exchange(bAppearing, false) || bBuilt)
+	{
+		ImGui::SetWindowFocus(bBuilt ? ScenePanel : nullptr);
+	}
 }
 
 void CEditorLayout::AddNewPanels ()
@@ -122,6 +131,16 @@ void CEditorLayout::BuildDefault (ImGuiID DockSpace)
 		ImGui::DockBuilderDockWindow(name, bottom);
 	}
 	ImGui::DockBuilderDockWindow(StatsPanel, bottom);
+	// The id that ImGui gives a window's tab, before there is a window.
+	ImGui::DockBuilderGetNode(bottom)->SelectedTabId = ImHashStr("#TAB", 0u, ImHashStr(ContentBrowserPanel_T::kName));
 	ImGui::DockBuilderFinish(DockSpace);
+}
+
+void ForgetLastUsedItem (const char* Panel)
+{
+	if (ImGuiWindow* const window = ImGui::FindWindowByName(Panel))
+	{
+		window->NavLastIds[ImGuiNavLayer_Main] = 0u;
+	}
 }
 }

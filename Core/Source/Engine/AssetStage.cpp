@@ -33,6 +33,7 @@
 #include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/Migrations.h"
 #include "Assets/Meta/Safety.h"
+#include "Assets/OwnerLock.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/PendingLabels.h"
@@ -53,6 +54,7 @@
 #include "Assets/Vcs/VcsProviderSet.h"
 #include "Assets/Vcs/VcsStatusTable.h"
 #include "Config/Config.h"
+#include "Engine/Automation.h"
 #include "Engine/GameModule.h"
 #include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"
@@ -491,9 +493,19 @@ bool StartProjectRegistry (CAssetStage::SImpl& Stage)
 	Stage.Lifecycle->ProjectSalt = Stage.Desc.ProjectSalt;
 	Stage.Lifecycle->bLive = true;
 	Stage.Lifecycle->bRepairs = !request.bReadOnly;   // what this host asks for; the claim below settles it
+	if (request.bReadOnly)
+	{
+		Stage.Lifecycle->WhyReadOnly = CAutomation::IsScriptedRun(config) ? "a scripted run changes nothing"
+			: Stage.Desc.bAssetWriter ? "this editor was started to read only"
+			: "this program only reads";
+	}
 	registry.Lifecycle = Stage.Lifecycle.get();
 	Stage.bEngineOwnerMode = engine != nullptr
 		&& assets::IsEngineOwnerMode(engine->OwnerRoot, request.Root, config.Get("Assets", "EngineWritable", false));
+	if (!Stage.bEngineOwnerMode)
+	{
+		Stage.Lifecycle->WhyEngineReadOnly = "it belongs to the engine, not to this project";
+	}
 	if (assets::ClaimsEngineOwnership(Stage.bEngineOwnerMode, registry.Lifecycle))
 	{
 		request.EngineRoot = engine->OwnerRoot;
@@ -516,6 +528,9 @@ bool StartProjectRegistry (CAssetStage::SImpl& Stage)
 				Stage.Desc.bAssetWriter ? "editor" : "host");
 			config.SetOverride("Assets", "ReadOnly", "1");
 			request.bReadOnly = true;
+			Stage.Lifecycle->WhyReadOnly = bNewerEngine
+				? "a newer engine wrote the project. Open it with that one"
+				: "the project is from an older engine. Migrate it in the project manager, then open it again";
 			if (Stage.Desc.bAssetWriter)
 			{
 				Stage.TitleSuffix += bNewerEngine
@@ -529,6 +544,7 @@ bool StartProjectRegistry (CAssetStage::SImpl& Stage)
 				assets::FindMigrationGap(request.EngineRoot, "/Engine", true))
 			{
 				log::Warning(log::Assets, "MIG001 {}: /Engine stays read-only for this editor", engineGap->Message);
+				Stage.Lifecycle->WhyEngineReadOnly = "its files wait for FRT.bat assets migrate --all --engine";
 				request.EngineRoot.clear();
 			}
 		}
@@ -570,6 +586,9 @@ bool StartProjectRegistry (CAssetStage::SImpl& Stage)
 				ownership.Root.Owner);
 			Stage.TitleSuffix += " (read-only guest)";
 			Stage.Lifecycle->Owner = ownership.Root.Owner;   // its META001 names the process that creates the meta (§5.9)
+			Stage.Lifecycle->WhyReadOnly = FString::Format(
+				"{}. Restart this one when it is closed",
+				assets::DescribeOpenElsewhere(ownership.Root.Owner, "the project"));
 			break;
 		case assets::EOwnerRole::Refused:
 			Stage.StartUpError = FString::Format(
@@ -582,6 +601,8 @@ bool StartProjectRegistry (CAssetStage::SImpl& Stage)
 			log::Warning(
 				log::Assets, "cannot take the writer lock of /Project ({}): this editor writes no registry files",
 				ownership.Root.Error);
+			Stage.Lifecycle->WhyReadOnly =
+				FString::Format("the project could not be locked for this editor ({})", ownership.Root.Error);
 			break;
 		case assets::EOwnerRole::ReadOnly: break;
 	}
@@ -601,6 +622,11 @@ bool StartProjectRegistry (CAssetStage::SImpl& Stage)
 			ownership.Engine.Owner.IsEmpty()
 				? FString::Format("cannot take the writer lock of /Engine ({})", ownership.Engine.Error)
 				: FString::Format("{} owns /Engine", ownership.Engine.Owner));
+		Stage.Lifecycle->WhyEngineReadOnly = ownership.Engine.Owner.IsEmpty()
+			? FString::Format("it could not be locked for this editor ({})", ownership.Engine.Error)
+			: FString::Format(
+				"{}. Restart this one when it is closed",
+				assets::DescribeOpenElsewhere(ownership.Engine.Owner, "it"));
 	}
 	// The writer's providers, one per mount (/Engine's too, which engine-owner mode repairs): already detected for the
 	// roll-forward, or detected on a worker now and handed to the repairs as each arrives (CAssetRepairs::SetProvider; every

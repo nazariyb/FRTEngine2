@@ -3124,6 +3124,53 @@ class CookedQueries(unittest.TestCase):
 from DccFixturesTest import Archives as DccArchives, Pixels as DccPixels, Png as DccPng, Psd as DccPsd, Stage as DccStageFiles  # noqa: E402,F401
 
 
+class NewProjectIgnores(unittest.TestCase):
+    """Templates/Common/.gitignore, which every new project gets, and the check of the scratch copy that reads git's answer
+    (check_nothing_stray), in a repository of the test's own."""
+    # Written by FRT.bat generate, by Tools/Hart/HartProject.py, by platform::WriteFileAtomic and GetCopyTempPath (AssetWriter.cpp),
+    # and by the file watcher.
+    STRAY = ('Lava.sln', 'Lava.ProjectModel.json', 'Lava.Selection.json', '.clangd', '.clangd.tmp', 'Local/Editor/AssetEditor.yml',
+             'Content/Materials/.Lava.frt.126448-2.tmp', 'Content/Materials/.Lava.frt.meta.126448-3.tmp',
+             'Content/.0123456789abcdef0123456789abcdef-4.tmp', 'Config/.Game.ini.7-1.tmp', 'Content/.frt-fence-126448-7')
+    KEPT = ('Lava.frtproject', '.gitattributes', 'Source/.clangd', 'Content/Data/Old.ProjectModel.json', 'Content/Materials/Lava.frt',
+            'Content/Materials/Lava.frt.meta', 'Content/Textures/A.tmp.png', 'Content/Textures/tmp.png')
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix='frt-ignores-')
+        self.addCleanup(folder.cleanup)
+        self.project = Path(folder.name).resolve() / 'Lava'
+        self.project.mkdir()
+        self.git('init', '--quiet')
+        self.assertEqual(Path(self.git('rev-parse', '--show-toplevel').strip()).resolve(), self.project)
+        (self.project / '.gitignore').write_bytes((verify.ROOT / 'Templates' / 'Common' / '.gitignore').read_bytes())
+        self.gate = verify.Gate.__new__(verify.Gate)
+        self.gate.scratch_root = self.project.parent
+
+    def git(self, *arguments):
+        answer = verify.output_of(['git', '-C', str(self.project), *arguments])
+        self.assertIsNotNone(answer, f'git {arguments}')
+        return answer.decode('utf-8')
+
+    def write(self, names):
+        for name in names:
+            (self.project / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.project / name).write_text(name, encoding='utf-8')
+
+    def test_git_takes_what_a_person_made_and_nothing_else(self):
+        self.write(self.STRAY + self.KEPT)
+        self.git('add', '--all')
+        self.assertEqual(set(self.git('ls-files').splitlines()), {'.gitignore', *self.KEPT})
+
+    def test_a_copy_with_a_file_that_git_would_take_fails_the_check(self):
+        self.write(self.KEPT)
+        self.git('add', '--all')
+        self.write(self.STRAY)
+        self.gate.check_nothing_stray(self.project)
+        self.write(['Lava.compile.json'])
+        with self.assertRaisesRegex(verify.StepFailed, r'has 1 file\(s\) that git does not ignore: Lava\.compile\.json'):
+            self.gate.check_nothing_stray(self.project)
+
+
 if __name__ == '__main__':
     result = unittest.main(exit=False, verbosity=1).result
     count = result.testsRun

@@ -52,6 +52,7 @@
 #include "UI/Assets/NameField.h"
 
 #include "imgui.h"
+#include "imgui_internal.h"   // which tab is in front
 
 #include "Editor.h"
 #include "EditorContext.h"
@@ -398,6 +399,8 @@ private:
 	[[nodiscard]] uint32 FindSlot (const SAssetId& Model, const SAssetId& Material) const;
 	// Nothing is asked, planned, written or read any more.
 	[[nodiscard]] bool IsQuiet () const;
+	// The inspector is open, and shows the fields of the asset at Path.
+	[[nodiscard]] bool IsInspected (FStringView Path) const;
 	// All that a step may wait for, for the line of one that was not done in time.
 	[[nodiscard]] FString DescribeState () const;
 
@@ -669,6 +672,12 @@ bool BrowserSmoke_T::IsQuiet () const
 	return !Context.Dialogs.IsOpen() && !Context.Dialogs.IsWorking() && Commands.CountCommands() == 0u
 		&& !Context.Documents.HasPending() && (repairs == nullptr || !repairs->IsWorking()) && Registry.IsIdle()
 		&& Registry.AreRecordsSettled();
+}
+
+bool BrowserSmoke_T::IsInspected (FStringView Path) const
+{
+	CInspectorPanel& inspector = Editor.GetInspector();
+	return inspector.bOpen && inspector.GetAccess() != nullptr && inspector.GetTarget().Id == IdAt(Path);
 }
 
 FString BrowserSmoke_T::DescribeState () const
@@ -1519,6 +1528,7 @@ void BrowserSmoke_T::AddDuplicate ()
 void BrowserSmoke_T::AddProblems ()
 {
 	constexpr FStringLiteral broken = "/Project/SmokeBrowser/M_Broken.frt";
+	constexpr FStringLiteral mended = "/Project/SmokeBrowser/M_Mended.frt";
 	Do("browser problems: a material whose texture is not there", [this, broken]
 	{
 		const FString text =
@@ -1582,6 +1592,50 @@ void BrowserSmoke_T::AddProblems ()
 		Facts = { FString::Format("{}", Editor.GetProblemsPanel().GetEntries().size()) };
 		Editor.GetProblemsPanel().SetFilter({});
 	});
+	GoTo(
+		"browser problems: the browser is on the screen, in another folder", "/Project", "",
+		[this] { return GetBrowser()->GetPane().GetCount() != 0u; });
+	Do("browser problems: it follows the panel to the material that opens", [this, broken]
+	{
+		CAssetProblemsPanel& panel = Editor.GetProblemsPanel();
+		const std::vector<assets::SProblemEntry>& entries = panel.GetEntries();
+		const auto entry = std::ranges::find(entries, FString(broken), &assets::SProblemEntry::Asset);
+		if (entry != entries.end())
+		{
+			panel.GoTo(Editor.MakeContext(), *entry);
+		}
+	}, [this, broken]
+	{
+		Missing = "the folder of the broken material in the browser, and its fields in the inspector";
+		return IsQuiet() && GetBrowser()->GetSearch().Folder == kRunFolder && IsDrawn(IdAt(broken))
+			&& IsInspected(broken);
+	});
+	// Marks of a merge in the file, which somebody takes out in another program while the inspector says that it cannot read it.
+	const auto write = [this, mended] (FStringView Text)
+	{
+		const FString folder(kRunFolder);
+		Want(
+			platform::WriteFileText(FileOf(mended), Text)
+				&& Registry.ScanPathsSynchronous(std::span(&folder, 1u), 30.0),
+			"the file could not be written and read");
+	};
+	Do("browser problems: another material", [write] { write("$type: frt.Material\n$version: 4\nroughness: 0.2\n"); },
+		[this, mended] { return IsQuiet() && IdAt(mended).IsValid() && IsOnDisk(FString::Format("{}.meta", mended)); });
+	Do("browser problems: the inspector cannot read it", [this, write, mended]
+	{
+		write("$type: frt.Material\n$version: 4\n<<<<<<< HEAD\nroughness: 0.2\n=======\nroughness: 0.7\n>>>>>>> x\n");
+		Editor.GetInspector().Open(SelectionEntry_D { IdAt(mended), {} });
+	}, [this, mended]
+	{
+		CInspectorPanel& inspector = Editor.GetInspector();
+		return IsQuiet() && inspector.GetTarget().Id == IdAt(mended) && inspector.GetAccess() == nullptr;
+	});
+	Do("browser problems: the inspector reads it once it is mended",
+		[write] { write("$type: frt.Material\n$version: 4\nroughness: 0.7\n"); }, [this, mended]
+	{
+		Missing = "the fields of the mended material in the inspector";
+		return IsQuiet() && IsInspected(mended);
+	}, [this] { Editor.GetInspector().bOpen = false; });
 	GoTo("browser problems: the browser lists what has one", "/Project", "is:problem", [this, broken]
 	{
 		return IsQuiet() && IsDrawn(IdAt(broken))
@@ -1649,7 +1703,7 @@ void BrowserSmoke_T::AddKeys ()
 {
 	constexpr FStringLiteral first = "/Project/SmokeBrowser/M_Keys.frt";
 	constexpr FStringLiteral second = "/Project/SmokeBrowser/M_Picked.frt";
-	constexpr FStringLiteral typed = "/Project/SmokeBrowser/M_Typed.frt";
+	constexpr FStringLiteral typed = "/Project/SmokeBrowser/M_KeysTyped.frt";   // the search for the old name finds it too
 	Give("browser keys: a material", [first] { return assets::MakeCreateCommand(first, kMaterialType); }, [this, first]
 	{
 		Made = IdAt(first);
@@ -1681,19 +1735,83 @@ void BrowserSmoke_T::AddKeys ()
 		"browser keys: F2 opens its name", kF2, false,
 		[this] { return GetBrowser()->GetNameField().IsOpen() && ImGui::GetIO().WantTextInput; },
 		[this] { Before.push_back(ReadContent()); });
-	Type("browser keys: another name is typed", "M_Typed", [this]
+	Type("browser keys: another name is typed", "M_KeysTyped", [this]
 	{
 		const ui::NameEdit_D* const edit = GetBrowser()->GetNameField().GetEdit();
-		return edit != nullptr && edit->Stem == "M_Typed";
+		return edit != nullptr && edit->Stem == "M_KeysTyped";
 	});
 	Shoot("BrowserKeys.png");
 	Press(
 		"browser keys: Enter moves the file", kEnter, false,
 		[this, first, typed] { return IsQuiet() && PathOf(Made) == typed && IsOnDisk(typed) && !IsOnDisk(first); });
+	// The inspector has a button that takes back what was done last, and appears here.
+	const auto closeInspector = [this]
+	{
+		Do("browser keys: the inspector is closed, and the tiles have the keyboard",
+			[this] { Editor.GetInspector().bOpen = false; }, [this] { return GetBrowser()->GetPane().IsPaneFocused(); });
+	};
+	const auto enterTwice = [this, &closeInspector] (FStringView Path)
+	{
+		closeInspector();
+		Press("browser keys: Enter opens it in the inspector", kEnter, false, [this, path = FString(Path)]
+		{
+			return IsQuiet() && IsInspected(path);
+		}, [this] { Before.push_back(ReadContent()); });
+		Press(
+			"browser keys: Enter once more", kEnter, false, [this] { return IsQuiet(); },
+			[this] { WantContentBefore("a second Enter"); });
+		closeInspector();
+	};
+	enterTwice(typed);
 	Press(
 		"browser keys: Ctrl+Z brings it back", kZ, true,
 		[this, first, typed] { return IsQuiet() && PathOf(Made) == first && IsOnDisk(first) && !IsOnDisk(typed); },
 		[this] { WantContentBefore("Ctrl+Z"); });
+	enterTwice(first);
+	// The same where the inspector is open, a tab behind another one, and [Undo] was used last in it.
+	Do("browser keys: the inspector is a tab behind", [this]
+	{
+		Editor.GetInspector().bOpen = true;
+		Stage = 0u;
+	}, [this]
+	{
+		// It comes to the front as it opens.
+		if (++Stage == 5u)
+		{
+			ImGui::SetWindowFocus("Renderer");
+		}
+		return Stage > 10u && !ImGui::FindWindowByName(CInspectorPanel::Name)->DockTabIsVisible;
+	}, []
+	{
+		ImGuiWindow* const inspector = ImGui::FindWindowByName(CInspectorPanel::Name);
+		inspector->NavLastIds[ImGuiNavLayer_Main] = inspector->GetID("Undo");   // as a click on it leaves it
+	});
+	MoveTo("browser keys: the mouse is on the tile", At([this] { return SelectionEntry_D { Made, {} }; }));
+	Button("browser keys: a click on it", true);
+	Button(
+		"browser keys: the tiles have the keyboard again", false,
+		[this] { return GetBrowser()->GetPane().IsPaneFocused() && Context.Selection.IsSelected({ Made, {} }); });
+	Press(
+		"browser keys: Down, and the keys are used", kDown, false,
+		[] { return ImGui::GetCurrentContext()->NavCursorVisible; });
+	Press("browser keys: Enter brings the inspector to the front", kEnter, false, [this, first]
+	{
+		return IsQuiet() && IsInspected(first) && ImGui::FindWindowByName(CInspectorPanel::Name)->DockTabIsVisible;
+	}, [this] { Before.push_back(ReadContent()); });
+	Press(
+		"browser keys: Enter once more, in it", kEnter, false, [this] { return IsQuiet(); },
+		[this] { WantContentBefore("a second Enter in an inspector that was a tab behind"); });
+	closeInspector();
+	// As after a start with a saved layout, until the first click.
+	Do("browser keys: no panel has the keyboard, and the browser gets no keys", [this]
+	{
+		ImGui::SetWindowFocus(nullptr);
+		TicketBefore = Commands.GetStatus().Ticket;
+	}, [this] { return Context.Panels.GetFocusedScope() == input::CommandScopeFlags_E::None; });
+	Press("browser keys: Delete is nobody's", kDelete, false, [this] { return IsQuiet(); }, [this]
+	{
+		Want(Commands.GetStatus().Ticket == TicketBefore, "Delete was given to a panel without the keyboard");
+	});
 	Report("browser keys", [first, typed]
 	{
 		return FString::Format(
@@ -2003,6 +2121,12 @@ void CEditorSmokeTest::AddBrowserSteps (CEditor& Editor, CEngine& Engine)
 	{
 		skip("the project has no assets to work on");
 		return;
+	}
+	if (bBrowserOnly)
+	{
+		// A scripted run starts with a fresh layout, and nothing has brought a panel to the front yet.
+		const ImGuiWindow* const window = ImGui::FindWindowByName(ContentBrowserPanel_T::kName);
+		Check(window != nullptr && window->DockTabIsVisible, "browser: the editor starts with its tab in front");
 	}
 	const auto browser = std::make_shared<BrowserSmoke_T>(*this, Editor, Engine);
 	if (!registry->IsWriter() && bEditFiles)

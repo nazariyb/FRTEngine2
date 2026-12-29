@@ -52,9 +52,10 @@ struct AssetTileLook_D
 	ImTextureID Picture = ImTextureID_Invalid;   // ThumbnailCache_T::Find
 	bool bFolderLine = false;                    // of a search: where each match is, in grey below its type
 	bool bSelected = false;
-	bool bPaneFocused = true;   // the keys go to its pane; the selection of another pane is dimmed
-	bool bDimmed = false;       // a command that waits will change it: it takes none meanwhile
-	bool bExpanded = false;     // its sub-assets or rows are shown
+	bool bPaneFocused = true;     // the keys go to its pane; the selection of another pane is dimmed
+	bool bDimmed = false;         // a command that waits will change it: it takes none meanwhile
+	bool bExpanded = false;       // its sub-assets or rows are shown
+	FStringView VersionControl;   // the name that its letter is explained with: "Git"
 };
 
 

@@ -1,6 +1,7 @@
 // What the Content Browser's menus, keys and drags do (Assets/Browsing/BrowserActions.h). Invariants:
 // - an action that is not one for what is selected is not shown, and one that is refused says why;
 // - a mount, a part of a file, a row, what is read-only and what a command is at work on are changed by nothing;
+// - a part or a row beside its own file is no reason against anything, and the command names the file alone;
 // - a name is refused with its reason, and a rename changes nothing but the name;
 // - what a drag says is what its command does, and none leaves its owner root or goes into itself;
 // - a copied C++ reference is read back by the scan of the source code as what it names.
@@ -220,6 +221,16 @@ TEST(BrowserActionsTest, WhatIsRefusedSaysWhy)
 	BrowserFacts_H facts = world.Facts();
 	facts.EngineHint = "Ask it to";
 	EXPECT_EQ(RefuseBrowserFolder(facts, "/Engine"), "/Engine is read-only. Ask it to");
+	// With the reason that the editor has for it.
+	facts.WhyReadOnly = [] (FStringView Mount) { return FString::Format("{} is somebody else's", Mount); };
+	EXPECT_EQ(RefuseBrowserFolder(facts, "/Engine"), "/Engine is read-only: Engine is somebody else's. Ask it to");
+	const SelectionEntry_D foreign = world.At(kEngineTexture);
+	EXPECT_EQ(
+		JudgeBrowserAction(facts, MakeBrowserTargets(facts, { &foreign, 1u }), Delete).Refusal,
+		"/Engine is read-only: Engine is somebody else's. Ask it to");
+	facts.FindOwnerRoot = [] (MountId) { return std::optional<uint32>(); };
+	facts.WhyReadOnly = [] (FStringView) { return FString("another editor has it open"); };
+	EXPECT_EQ(RefuseBrowserFolder(facts, "/Project"), "/Project is read-only: another editor has it open");
 	world.bOwnsEngine = true;
 	EXPECT_EQ(world.Judge({ kEngineTexture }, Delete), "");
 	EXPECT_EQ(RefuseBrowserFolder(world.Facts(), "/Engine"), "");
@@ -256,6 +267,19 @@ TEST(BrowserActionsTest, WithoutTheFocusedOneTheFirstTakesItsPlace)
 	const BrowserTargets_D targets = MakeBrowserTargets(world.Facts(), { &table, 1u }, &hidden);
 	EXPECT_TRUE(JudgeBrowserAction(world.Facts(), targets, Open).CanRun());
 	EXPECT_EQ(MakeBrowserCommand(world.Facts(), targets, EditSource)->Items[0].Asset, world.IdOf(kTable));
+}
+
+TEST(BrowserActionsTest, ASelectedFieldStandsForItsAsset)
+{
+	FRT_TEST_MEMORY_POOL();
+	ActionsWorld_T world;
+	const SelectionEntry_D whole = world.At(kMaterial);
+	const SelectionEntry_D other = world.At(kTexture);
+	const SelectionEntry_D field { whole.Asset, "albedo.texture" };
+	const std::vector<SelectionEntry_D> entries { other, field };
+	const BrowserTargets_D targets = MakeBrowserTargets(world.Facts(), entries, &field);
+	EXPECT_EQ(targets.Focused, whole) << "the name field of a tile goes by its entry";
+	EXPECT_EQ(targets.Entries, (std::vector<SelectionEntry_D> { other, whole }));
 }
 
 TEST(BrowserActionsTest, ForSeveralItDoesNotMatterWhichOneHasTheFocus)
@@ -519,6 +543,36 @@ TEST(BrowserActionsTest, ADragSaysWhatItsReleaseDoes)
 	EXPECT_EQ(world.Dropped->Items[0].To, "/Project/Models/Rock2.png");
 	EXPECT_EQ(world.Drop({ kModel }, "/Project/Models", true), "Duplicate Crate.gltf to /Project/Models");
 	EXPECT_TRUE(world.Dropped->Items[0].To.IsEmpty());   // the next free name
+}
+
+TEST(BrowserActionsTest, APartGoesWhereItsFileGoes)
+{
+	FRT_TEST_MEMORY_POOL();
+	ActionsWorld_T world;
+	using enum BrowserAction_E;
+	const auto isForFileAlone = [&] (const std::optional<SAssetCommand>& Command, const char* File)
+	{
+		return Command && Command->Items.size() == 1u && Command->Items[0].Asset == world.IdOf(File);
+	};
+	for (const auto& [file, part] : { std::pair(kModel, kSkin), std::pair(kTable, kRow) })
+	{
+		for (const BrowserAction_E action : { Duplicate, Delete })
+		{
+			EXPECT_EQ(world.Judge({ file, part }, action), "") << part;
+			EXPECT_TRUE(isForFileAlone(world.Make({ part, file }, action), file)) << part;
+		}
+		const FString name(GetMountPathLeaf(file));
+		EXPECT_EQ(world.Drop({ part, file }, "/Project"), FString::Format("Move {} to /Project", name));
+		EXPECT_TRUE(isForFileAlone(world.Dropped, file)) << part;
+		EXPECT_EQ(world.Drop({ file, part }, "/Project", true), FString::Format("Duplicate {} to /Project", name));
+		EXPECT_TRUE(isForFileAlone(world.Dropped, file)) << part;
+	}
+	EXPECT_EQ(world.Drop({ kModel, kSkin, kTexture }, "/Project"), "Move 2 assets to /Project");
+	// Beside another file it stays what it is.
+	EXPECT_EQ(world.Judge({ kTexture, kSkin }, Delete), "part of Crate.gltf");
+	EXPECT_EQ(world.Judge({ kTable, kSkin }, Delete), "part of Crate.gltf");
+	EXPECT_EQ(world.Judge({ kModel, kRow }, Delete), "rows are edited in the file for now");
+	EXPECT_EQ(world.Drop({ kTexture, kSkin }, "/Project"), "no: part of Crate.gltf");
 }
 
 TEST(BrowserActionsTest, ADragBetweenOwnersIsACopyAndEqualNamesDoNotMeet)

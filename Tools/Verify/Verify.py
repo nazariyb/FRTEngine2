@@ -3453,7 +3453,20 @@ class Gate:
         if not (project_dir / '.git').exists():
             raise StepFailed(f'FRT.bat new made no git repository in the copy, so the Git provider cannot be proven '
                              f'(the copy is kept: {root})')
+        self.check_nothing_stray(project_dir)
         return project_dir, project, shaders, retries
+
+    def check_nothing_stray(self, project_dir):
+        """FRT.bat new staged everything of the copy before it generated and built it: git status lists nothing new then, or the
+        first "git add" of whoever has the project would take what is only generated (Templates/Common/.gitignore). Raises
+        StepFailed otherwise."""
+        status = output_of(['git', '-C', str(project_dir), 'status', '--porcelain', '--untracked-files=all'])
+        if status is None:
+            raise StepFailed(f'git status failed in the copy (the copy is kept: {self.scratch_root})')
+        stray = [line[3:] for line in status.decode('utf-8', errors='replace').splitlines() if line.startswith('?? ')]
+        if stray:
+            raise StepFailed(f'a project that was only made and built has {len(stray)} file(s) that git does not ignore: '
+                             f'{", ".join(stray[:4])} (the copy is kept: {self.scratch_root})')
 
     def check_editor_state(self, run, project_dir, before, log):
         """What the editor remembers of the project at Project_Dir (its panels, its browser's folder) after Run is what it was

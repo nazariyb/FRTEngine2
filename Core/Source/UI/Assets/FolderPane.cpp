@@ -284,11 +284,13 @@ void FolderPane_T::DrawRow (const FolderPaneHost_H& Host, uint32 Place, FolderPa
 		ImGui::PushStyleColor(ImGuiCol_Text, kInheritedColor);
 		ImGui::SameLine(0.0f, em * 0.5f);
 		TextUnformatted(FString::Format("{}", folder.AssetCount));
-		if (folder.Depth == 0u && Host.IsReadOnly && Host.IsReadOnly(folder.Path))
+		if (const FString readOnly =
+			folder.Depth == 0u && Host.DescribeReadOnly ? Host.DescribeReadOnly(folder.Path) : FString();
+			!readOnly.IsEmpty())
 		{
 			ImGui::SameLine(0.0f, em * 0.5f);
 			TextUnformatted("(ro)");
-			ImGui::SetItemTooltip("Read-only here: nothing in %s can be changed", folder.Name.CStr());
+			ImGui::SetItemTooltip("%s", readOnly.CStr());
 		}
 		if (folder.bRules)
 		{

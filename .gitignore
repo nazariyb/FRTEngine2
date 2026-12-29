@@ -45,6 +45,10 @@
 /.clangd
 /Templates/*/.clangd
 
+# Written beside a file for a moment by the editor and its tools (Templates/Common/.gitignore says more)
+.*.tmp
+.frt-fence-*
+
 # The engine checkout's untracked files: remembered generation options, the editor's own files
 # (Local/Editor: layout, input overrides, project manager), what runs without a project write.
 # A project's captures and profiling sessions are in its own Local/ (see below for templates).

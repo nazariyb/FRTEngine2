@@ -665,6 +665,7 @@ void AssetPane_T::DrawTiles (const AssetPaneHost_H& Host, AssetPaneInput_D& Inpu
 				look.bPaneFocused = bPaneFocused;
 				look.bDimmed = Host.IsTouched && Host.IsTouched(tile.Entry.Asset, tile.Path);
 				look.bExpanded = OpenAssets.contains(entry.Asset);
+				look.VersionControl = Host.VersionControl;
 				look.bSelected = Scope.BeginItem(place);
 				const AssetTileClick_D click = DrawAssetTile(tile, look);
 				if (place == PlaceToFocus)

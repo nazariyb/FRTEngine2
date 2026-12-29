@@ -53,6 +53,12 @@ struct SLockOwner
 };
 
 
+/**
+ * The same process as somebody in front of the editor knows it, from the text that TryTakeOwnerLock gives as the owner:
+ * "another editor has the project open (Editor, process 1234)". What is what it holds. A text of another form is told as it is.
+ */
+[[nodiscard]] FRT_CORE_API FString DescribeOpenElsewhere (FStringView Owner, FStringView What);
+
 // <MountRoot>/Local/Assets/Owner.lock (GetMountAssetsLocalDir).
 [[nodiscard]] FRT_CORE_API std::filesystem::path GetOwnerLockPath (const std::filesystem::path& MountRoot);
 

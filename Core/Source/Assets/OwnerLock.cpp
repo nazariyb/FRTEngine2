@@ -1,5 +1,6 @@
 #include "Assets/OwnerLock.h"
 
+#include <algorithm>
 #include <chrono>
 
 #include "Platform/Platform.h"
@@ -42,6 +43,27 @@ FString SLockOwner::Describe () const
 		text.AppendFormat(", started {}", shown);
 	}
 	return text;
+}
+
+FString DescribeOpenElsewhere (FStringView Owner, FStringView What)
+{
+	constexpr FStringView kPid = ", pid ";
+	const uint32 pid = Owner.Find(kPid);
+	if (pid == FStringView::NotFound)
+	{
+		return FString::Format("another program has {} open ({})", What, Owner);
+	}
+	FStringView process = Owner.RightChop(pid + kPid.Len());
+	process = process.Left(std::min(process.Find(","), process.Len()));
+	// Its name without what the build adds to it: "Editor" of "Editor-Development-Default.exe".
+	FStringView name = Owner.Left(pid);
+	for (const FStringView end :
+		{ FStringView("-Debug-"), FStringView("-Development-"), FStringView("-Release-"), FStringView(".exe") })
+	{
+		name = name.Left(std::min(name.Find(end), name.Len()));
+	}
+	return FString::Format(
+		"another {} has {} open ({}, process {})", name == "Editor" ? "editor" : "program", What, name, process);
 }
 
 std::filesystem::path GetOwnerLockPath (const std::filesystem::path& MountRoot)

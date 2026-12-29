@@ -370,6 +370,10 @@ void AssetBrowser_T::DrawFolderMenu (FStringView Folder, const AssetBrowserHost_
 		ImGui::TextDisabled("%s", assets::RefuseBrowserFolder(Host.Facts, folder).CStr());
 		return;
 	}
+	const FStringView leaf =
+		assets::GetMountPathParent(folder).IsEmpty() ? folder.View() : assets::GetMountPathLeaf(folder);
+	ImGui::TextDisabled("%s", unicode::ToDisplayText(leaf).CStr());
+	ImGui::Separator();
 	const assets::BrowserTargets_D targets = MakeFolderTargets(folder, Host);
 	const assets::BrowserVerdict_D create = assets::JudgeBrowserAction(Host.Facts, targets, Create);
 	if (ImGui::BeginMenu("Create", create.Refusal.IsEmpty()))
@@ -872,7 +876,7 @@ void AssetBrowser_T::DrawStatus (const AssetBrowserHost_H& Host, bool bOnlyList)
 	}
 	if (hidden != 0u)
 	{
-		counts.Append(FString::Format(" ({} not shown)", DescribeNumber(hidden)));
+		counts.Append(FString::Format(" ({} elsewhere, not touched)", DescribeNumber(hidden)));
 	}
 	const bool bSelectShown = hidden != 0u && !shown.empty();
 
@@ -964,10 +968,11 @@ void AssetBrowser_T::DrawStatus (const AssetBrowserHost_H& Host, bool bOnlyList)
 				const std::optional<assets::VcsStatus_D> state = Host.Sources.VcsStatus != nullptr
 					? Host.Sources.VcsStatus->FindAsset(file.MountPath)
 					: std::nullopt;
-				if (const FString told = state ? assets::DescribeVcs(state->State, state->Owner) : FString();
+				if (const FString told =
+					state ? assets::DescribeVcs(Host.VersionControl, state->State, state->Owner) : FString();
 					!told.IsEmpty() && !Host.VersionControl.IsEmpty())
 				{
-					text.Append(FString::Format("   {}: {}", Host.VersionControl, told));
+					text.Append("   ").Append(told);
 				}
 				DrawTextCut(unicode::ToDisplayText(text), width);
 			}

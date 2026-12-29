@@ -11,18 +11,13 @@
 #include "Assets/Vcs/VcsProvider.h"
 #include "Containers/String.h"
 #include "Containers/StringView.h"
+#include "Diagnostics/Diagnostics.h"
 
 
 /**
  * What a tile, a row of a list and the inspector's head say about an asset or a folder, without how it is drawn
  * (UI/Assets/AssetTileWidget.h). Dev builds only.
  */
-namespace frt
-{
-struct SDiagnostic;
-}
-
-
 #if FRT_WITH_DEV_TOOLS
 namespace frt::assets
 {
@@ -48,8 +43,9 @@ enum class AssetBadge_E : uint8
 struct AssetTileBadge_D
 {
 	AssetBadge_E Badge = AssetBadge_E::Problems;
-	bool bError = true;   // Problems: at least one of them is an error
-	FString Tooltip;      // the word for it, then what was said, with what can be done about it
+	ESeverity Severity = ESeverity::Error;   // Problems: the highest that one of them has
+	FString Tooltip;                         // the word for it, then what was said, with what can be done about it
+	FString Problem;                         // Problems: the first one of that severity
 
 	[[nodiscard]] bool operator== (const AssetTileBadge_D&) const = default;
 };
@@ -115,6 +111,8 @@ struct AssetTileSources_H
 [[nodiscard]] FRT_CORE_API char GetVcsLetter (EVcsState State) noexcept;
 // "Modified", "Locked by Olena"; empty for clean.
 [[nodiscard]] FRT_CORE_API FString DescribeVcs (EVcsState State, FStringView Owner);
+// The same behind the name of the version control, which may be empty: "Git: modified".
+[[nodiscard]] FRT_CORE_API FString DescribeVcs (FStringView VersionControl, EVcsState State, FStringView Owner);
 }
 
 
