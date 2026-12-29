@@ -370,6 +370,10 @@ void AssetBrowser_T::DrawFolderMenu (FStringView Folder, const AssetBrowserHost_
 		ImGui::TextDisabled("%s", assets::RefuseBrowserFolder(Host.Facts, folder).CStr());
 		return;
 	}
+	const FStringView leaf =
+		assets::GetMountPathParent(folder).IsEmpty() ? folder.View() : assets::GetMountPathLeaf(folder);
+	ImGui::TextDisabled("%s", unicode::ToDisplayText(leaf).CStr());
+	ImGui::Separator();
 	const assets::BrowserTargets_D targets = MakeFolderTargets(folder, Host);
 	const assets::BrowserVerdict_D create = assets::JudgeBrowserAction(Host.Facts, targets, Create);
 	if (ImGui::BeginMenu("Create", create.Refusal.IsEmpty()))

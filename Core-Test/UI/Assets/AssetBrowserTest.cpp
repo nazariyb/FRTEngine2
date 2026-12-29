@@ -1943,6 +1943,29 @@ TEST(AssetBrowserTest, AKeyThatDoesNothingSaysWhy)
 	EXPECT_TRUE(world.Clipboard.IsEmpty());
 }
 
+TEST(AssetBrowserTest, TheMenuOfAFolderNamesIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kImages);
+	// The name, and a line below it.
+	const auto isMenuOf = [&] (FStringView Name)
+	{
+		FString said = world.Read();
+		said.RemoveAll('\r');
+		return said.View().Contains(FString::Format("{}\n---", Name));
+	};
+	EXPECT_FALSE(isMenuOf("Models"));
+	world.ClickRightOn(world.RowAt(kModels));
+	EXPECT_TRUE(isMenuOf("Models")) << world.Read().CStr();
+	world.Press(ImGuiKey_Escape);
+	world.ClickRightOn(world.RowAt("/Project"));
+	EXPECT_TRUE(isMenuOf("/Project")) << world.Read().CStr();
+	world.Press(ImGuiKey_Escape);
+	world.ClickRightOn(ImVec2(900.0f, 600.0f));   // beside the tiles: the folder that is open
+	EXPECT_TRUE(isMenuOf("Images")) << world.Read().CStr();
+}
+
 TEST(AssetBrowserTest, WhereNothingCanBeWrittenItSaysWhatHelps)
 {
 	FRT_TEST_MEMORY_POOL();
