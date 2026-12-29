@@ -18,6 +18,8 @@
 #include "Assets/Meta/ProblemList.h"
 #include "Platform/FileSystem.h"
 
+#include <Windows.h>
+
 using namespace frt;
 using namespace frt::assets;
 using namespace frt::test::files;
@@ -123,6 +125,42 @@ TEST(OpMessagesTest, WhatTheVersionControlSystemStoppedSaysWhereTheFilesAreAndWh
 	EXPECT_EQ(CountFilesIn(world, kTo), 6u);
 	EXPECT_EQ(CountFilesIn(world, kFrom), 0u);
 	EXPECT_TRUE(ListUnfinishedOperations(*world.Registry->GetRepairs()).empty());
+}
+
+// "Cannot be read" sends a person to look for a fault of the file or of the drive. Windows knows that it is open elsewhere.
+TEST(OpMessagesTest, AFileThatAnotherProgramHoldsIsNotOneThatCannotBeRead)
+{
+	for (const bool bSaved : { true, false })
+	{
+		SCOPED_TRACE(bSaved ? "saved since the registry read it" : "as the registry read it");
+		FileWorld_T world("Тримає");
+		world.WriteProject();
+		world.Open();
+		const Files_D before = world.Capture();
+		const std::filesystem::path held = world.Tree.Abs("/Project/Зброя/Bow.frt");
+		if (bSaved)
+		{
+			std::filesystem::last_write_time(held, std::filesystem::last_write_time(held) + std::chrono::seconds(2));
+		}
+		const HANDLE other =
+			CreateFileW(held.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		ASSERT_NE(other, INVALID_HANDLE_VALUE);
+		const AssetCommandOutcome_D moved =
+			world.Run(MakeCommand(AssetCommandKind_E::Move, { OfAsset(3u, "/Project/Зброя/Лук-2.frt") }));
+		const AssetCommandOutcome_D deleted = world.Run(MakeCommand(AssetCommandKind_E::Delete, { OfAsset(3u) }));
+		CloseHandle(other);
+		EXPECT_EQ(
+			moved.Text,
+			bSaved
+				? "Not renamed: another program has '/Project/Зброя/Bow.frt' open"
+				: "Not renamed: 'move' failed: cannot move '/Project/Зброя/Bow.frt': another program has it open");
+		EXPECT_EQ(
+			deleted.Text,
+			bSaved
+				? "Not deleted: another program has '/Project/Зброя/Bow.frt' open"
+				: "Not deleted: 'delete' failed: cannot delete '/Project/Зброя/Bow.frt': another program has it open");
+		EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+	}
 }
 
 TEST(OpMessagesTest, WhatAStartFinishedIsSaidUntilTheNextCommandEnds)

@@ -1553,7 +1553,7 @@ TEST(AssetWriterTest, AFileThatCannotBeReadIsNotTakenForAChangedOne)
 		const SVcsResult result = tree.Writer->Run(MakeOp({ RewriteStep("/Project/a.txt", "new", "old") }), report);
 		CloseHandle(holder);
 		EXPECT_NE(result.Error, EVcsError::None);
-		EXPECT_EQ(result.Message, "cannot write '/Project/a.txt': it cannot be read, or another program is writing it");
+		EXPECT_EQ(result.Message, "cannot write '/Project/a.txt': another program has it open");
 		EXPECT_FALSE(report.bStale);
 		EXPECT_FALSE(report.bChangedDisk);
 		EXPECT_FALSE(report.bLeftUnfinished);

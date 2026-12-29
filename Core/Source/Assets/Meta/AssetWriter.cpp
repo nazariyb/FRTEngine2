@@ -406,12 +406,19 @@ void AddToBatch (std::vector<SProviderBatch<T>>& Batches, IVcsProvider* Provider
 		: FString::Format("'{}'", ToDisplayText(Copy.Path));
 }
 
+// Why File could not be read. Windows knows of one that is open elsewhere, and that is no fault of the file or of the drive.
+[[nodiscard]] FStringView DescribeUnreadable (const std::filesystem::path& File)
+{
+	return platform::ProbeOpenSharingReadOnly(File) == platform::EFileFailure::InUse
+		? "another program has it open"
+		: "it cannot be read, or another program is writing it";
+}
+
 // Of a file that is to be written over and that nobody can read just now. It has not changed: whoever is told so would take
 // what the file holds in place of his own.
-[[nodiscard]] SVcsResult MakeUnreadableTarget (const SAssetOpStep& Step)
+[[nodiscard]] SVcsResult MakeUnreadableTarget (const SAssetOpStep& Step, const std::filesystem::path& File)
 {
-	return Failure(FString::Format(
-		"cannot write '{}': it cannot be read, or another program is writing it", ToDisplayText(Step.Path)));
+	return Failure(FString::Format("cannot write '{}': {}", ToDisplayText(Step.Path), DescribeUnreadable(File)));
 }
 }
 
@@ -770,8 +777,8 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 				const FileContent_E held = Out.Hashes.Compare(planned.From, step.Hash);
 				if (held == FileContent_E::Unreadable)
 				{
-					return Failure(FString::Format(
-						"cannot copy {}: it cannot be read, or another program is writing it", DescribeSource(step)));
+					return Failure(
+						FString::Format("cannot copy {}: {}", DescribeSource(step), DescribeUnreadable(planned.From)));
 				}
 				if (held != FileContent_E::Same)
 				{
@@ -797,8 +804,7 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 					if (prior == FileContent_E::Unreadable)
 					{
 						return Failure(FString::Format(
-							"cannot replace '{}': it cannot be read, or another program is writing it",
-							ToDisplayText(targetPath)));
+							"cannot replace '{}': {}", ToDisplayText(targetPath), DescribeUnreadable(target)));
 					}
 					if (prior == FileContent_E::Same && !bMoved && step.PriorHash == step.Hash)
 					{
@@ -818,7 +824,7 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 				const FileContent_E prior = FileHashes_T().Compare(target, step.PriorHash);
 				if (prior == FileContent_E::Unreadable)
 				{
-					return MakeUnreadableTarget(step);
+					return MakeUnreadableTarget(step, target);
 				}
 				reason = prior == FileContent_E::Same ? FString() : FString(kSavedSince);
 			}
@@ -894,8 +900,8 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 			if (held == FileContent_E::Unreadable)
 			{
 				return Failure(FString::Format(
-					"cannot {} '{}': it cannot be read, or another program is writing it",
-					step.Kind == EAssetOpStep::Move ? "move" : "delete", ToDisplayText(step.Path)));
+					"cannot {} '{}': {}", step.Kind == EAssetOpStep::Move ? "move" : "delete", ToDisplayText(step.Path),
+					DescribeUnreadable(planned.From)));
 			}
 			if (held != FileContent_E::Same)
 			{
@@ -1462,8 +1468,8 @@ SVcsResult CAssetWriter::ExecuteMovesOrTrashes (
 			if (held == FileContent_E::Unreadable)
 			{
 				return Failure(FString::Format(
-					"cannot {} '{}': it cannot be read, or another program is writing it", bMoves ? "move" : "delete",
-					ToDisplayText(step.Path)));
+					"cannot {} '{}': {}", bMoves ? "move" : "delete", ToDisplayText(step.Path),
+					DescribeUnreadable(planned.From)));
 			}
 			reasons[at - Begin] =
 				held == FileContent_E::Same ? FString() : FString("it was saved since the operation was planned");
@@ -1599,7 +1605,7 @@ SVcsResult CAssetWriter::ExecuteWrite (SPlan& Plan, size_t Index, bool bReplay, 
 		const FileContent_E prior = Plan.Hashes.Compare(planned.From, step.PriorHash, &replaced);
 		if (prior == FileContent_E::Unreadable)
 		{
-			return MakeUnreadableTarget(step);
+			return MakeUnreadableTarget(step, planned.From);
 		}
 		reason = prior == FileContent_E::Same ? FString() : FString(kSavedSince);
 	}
@@ -1664,11 +1670,10 @@ SVcsResult CAssetWriter::ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, S
 	const SAssetOpStep& step = Plan.Entry.Op.Steps[Index];
 	const SPlan::SStep& planned = Plan.Steps[Index];
 	const std::filesystem::path temp = GetCopyTempPath(planned.To, Plan.Entry.Op.Id, Index);
-	const auto unreadable = [&step]
+	const auto unreadable = [&]
 	{
-		return Failure(FString::Format(
-			"cannot copy to '{}': what is there cannot be read, or another program is writing it",
-			ToDisplayText(step.ToPath)));
+		return Failure(
+			FString::Format("cannot copy to '{}': {}", ToDisplayText(step.ToPath), DescribeUnreadable(planned.To)));
 	};
 
 	if (bReplay)

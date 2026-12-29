@@ -3996,8 +3996,15 @@ bool HashStepFiles (
 		if (!hashed.has_value())
 		{
 			bOk = false;
+			const FString name = unicode::ToDisplayText(Path);
+			const bool bInUse =
+				stat.has_value() && platform::ProbeOpenSharingReadOnly(*File) == platform::EFileFailure::InUse;
 			OutProblems.push_back(MakeOpProblem(
-				ESeverity::Error, FString::Format("'{}' cannot be read", unicode::ToDisplayText(Path)), Path));
+				ESeverity::Error,
+				bInUse
+					? FString::Format("another program has '{}' open", name)
+					: FString::Format("'{}' cannot be read", name),
+				Path));
 		}
 		return hashed.value_or(hash::SContentHash {});
 	};
