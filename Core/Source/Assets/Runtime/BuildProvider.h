@@ -45,8 +45,8 @@ public:
 	[[nodiscard]] virtual EEnsureResult Ensure (SAssetId64 Id, ELoadPriority Priority) = 0;
 	// Raises the priority of Id's queued or running build (a wait escalates what it waits for, decision 20).
 	virtual void Escalate (SAssetId64 Id, ELoadPriority Priority) = 0;
-	// Clears a crashed or failed step so the next Ensure builds it again (decision 54: the Loaded assets window's Retry,
-	// `assets build --retry`).
+	// Clears a crashed or failed step so the next Ensure builds it again (decision 54: "Retry build" in the Content Browser
+	// and the Asset problems panel, the Loaded assets window's Retry, `assets build --retry`).
 	virtual void Retry (SAssetId64 Id) = 0;
 	// Commits finished steps, restarts NeedInputs steps and resolves DDC hits for new loads. EPumpScope::Wait commits
 	// whole results unbudgeted (a PumpUntil drives it like the frame's tick, decision 52).
@@ -83,8 +83,10 @@ public:
 	 * Visits, once each, every id whose published locations changed since the last call without a catalog change - a
 	 * transient build published (RunTransient, decision 25) or a transient dropped for the stored output - or whose
 	 * published output a module reload made stale (decision 55: the game builder it was built by is registered again under
-	 * another CodeStamp), or whose build failed where its file no longer is (a move alone is no change that the catalog
-	 * lists), and forgets them. The manager drains it in its full Pump after Tick and swaps each resident slot through a
+	 * another CodeStamp or version), or whose build failed where its file no longer is (a move alone is no change that the
+	 * catalog lists), or to which a Rebuild gave other bytes or whose failure it ended, or whose failure is asked about again
+	 * (after ReconfigureTool, or after a Retry that builds its record's Translate step again), and forgets them. The manager
+	 * drains it in its full Pump after Tick and swaps each resident slot through a
 	 * shadow load, as for a catalog change (decision 37); a source edit reaches the manager through ICatalog::DrainChanged
 	 * instead. Main thread.
 	 */

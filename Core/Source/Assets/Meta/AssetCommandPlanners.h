@@ -85,9 +85,13 @@ struct PlanContext_H
 
 /**
  * Each fills Out (AssetCommandPlan_D says what stands in it, by kind) for a command of its kind, on a worker: it lists and
- * stats files, never hashes, copies or writes. False: the command cannot run as it is, and Out has no step. Out.Refusals say
- * why; without one, a line of Out.Choices waits for somebody's decision (a taken name with OnTaken_E::Ask, a label whose new
- * one nobody has named), and a dialog may ask for it.
+ * stats files and writes nothing. It reads and hashes the metas and documents that the command would write, so that their
+ * steps say what was planned over (SAssetOpStep::PriorHash), but it neither hashes nor copies what would be moved, copied or
+ * deleted: that is hashed when the operation runs (HashStepFiles).
+ *
+ * False: the command cannot run as it is, and Out has no step. Out.Refusals say why; without one, a line of Out.Choices
+ * waits for somebody's decision (a taken name with OnTaken_E::Ask, a label whose new one nobody has named), and a dialog may
+ * ask for it.
  *
  * The other kinds have no planner: an edit is planned by nobody, and PinCodeUse, Rebuild, RetryBuild, EditSource, CheckOut,
  * RetryOperation and AbandonOperation have nothing to show before they run.

@@ -20,7 +20,8 @@
 
 /**
  * The one way an asset and its meta are written (design §4.6, §4.7, §12.9): one op at a time, journalled before the first
- * disk touch, through the VCS provider as one operation. A refused call fails the op before any byte is written (VCS002).
+ * disk touch, through the VCS provider as one operation. A refused CheckOut fails the op before any byte is written; a Move or
+ * a Delete that is refused once something has changed leaves the op in the journal (VCS002, all of them).
  *
  * One instance and one log per owner root, because a project and /Engine are separate roots. Providers are per mount, and
  * /Project and every plugin share one owner root while a plugin can be its own work tree (a submodule), so one log serves N
@@ -125,8 +126,8 @@ struct SAssetWriteReport
 	bool bRefusedByVcs = false;     // a provider refused a call (VCS002); with bChangedDisk false nothing was written
 	bool bChangedDisk = false;      // a step changed a file
 	bool bLeftUnfinished = false;   // the op stays in the journal, for RollForward
-	// Planned against files that have changed since: plan it again from what is there now. On a first run nothing was
-	// written; a step skipped while running (a race, a replay) left its file as it was.
+	// Planned against files that have changed since: plan it again from what is there now. bChangedDisk says whether other
+	// steps wrote; a step that was skipped, on a first run or a replay, left its file as it was.
 	bool bStale = false;
 	uint32 StepsRun = 0u;
 	uint32 StepsSkipped = 0u;                   // already done (a replay), bytes unchanged, or stale

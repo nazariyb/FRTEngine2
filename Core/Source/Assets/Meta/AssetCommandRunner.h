@@ -25,7 +25,9 @@
  * panels, menus, keys, dialogs, the smoke test and AssetTool's verbs. Dev builds only.
  *
  * - A plan (RequestPlan, GetPlan) is made on a worker over an acquired registry view and writes nothing: it lists and stats
- *   files, it never hashes or copies. It is what a dialog and `--dry-run` show.
+ *   files. It reads and hashes the metas and documents that the command would write (SAssetOpStep::PriorHash), but it neither
+ *   hashes nor copies what would be moved, copied or deleted: that is hashed when the operation runs (HashStepFiles). It is
+ *   what a dialog and `--dry-run` show.
  * - Submit plans the command again and never trusts a plan that somebody was shown. Everything that writes files, a save
  *   included, is an operation in the queue of the owner root's CAssetRepairs, the one worker that writes under a content
  *   folder, in the order submitted; edits of open documents apply on the main thread at frame start, through CDocumentSet.
@@ -143,7 +145,7 @@ enum class AssetCommandState_E : uint8
 	Queued,
 	Running,
 	Applied,      // done; of a plan: made, and nothing refuses the command (a line may still wait for a decision)
-	Refused,      // nothing was written, and Problems say why
+	Refused,      // an error stopped it, and Problems say why; others of its files may be written (a save's Text says so)
 	NotApplied,   // given up: what it was planned over changed each time, or an operation could not be finished
 	Forgotten     // more than kMaxOutcomes tickets ago, or never a ticket
 };

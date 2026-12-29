@@ -1346,8 +1346,9 @@ struct CBuildService::SImpl
 
 	// ---- Publications and DrainChanged (BuildProvider.h) ----
 	//
-	// DrainChanged lists what changed without a catalog change: an unsaved document's transient build published, and that
-	// transient dropped for the stored (or a VCS001 in-memory) output once its file changed. A stored output replacing
+	// DrainChanged lists what changed without a catalog change (BuildProvider.h has every case). Of the publications: an
+	// unsaved document's transient build published, and that transient dropped for the stored (or a VCS001 in-memory) output
+	// once its file changed. A stored output replacing
 	// another is a source, settings or input change the manager hears from the catalog and loads itself; an in-memory
 	// output of a VCS001 source or a Transient builder answers the manager's own load. Neither is listed.
 
