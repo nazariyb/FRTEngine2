@@ -42,6 +42,7 @@
 #include "Graphics/Render/Renderer.h"
 #include "Graphics/Render/Scene/GpuGeometryPool.h"
 #include "Graphics/Render/Scene/GpuScene.h"
+#include "Hash/StableHash.h"
 #include "Input/InputSystem.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -256,6 +257,9 @@ void AddFiles (
 	return files;
 }
 
+// Files by name, each with the hash of its bytes.
+using ContentList_D = std::map<FString, hash::SContentHash>;
+
 // The first few of them, and how many more there are.
 [[nodiscard]] FString NameSome (std::span<const FString> Names)
 {
@@ -338,6 +342,8 @@ private:
 	[[nodiscard]] std::filesystem::path FileOf (FStringView MountPath) const;
 	[[nodiscard]] bool IsOnDisk (FStringView MountPath) const;
 	[[nodiscard]] std::vector<uint8> ReadFile (FStringView MountPath) const;
+	// Every file of the project's content as it is now.
+	[[nodiscard]] ContentList_D ReadContent () const;
 	// Of the assets below Folder, their paths behind it.
 	[[nodiscard]] std::map<SAssetId, FString> ListAssets (FStringView Folder) const;
 	// The browser drew the asset or the folder in the last frame.
@@ -367,6 +373,10 @@ private:
 		Holds_T Holds,
 		std::optional<DialogAnswer_D> Answer = {},
 		double Seconds = 30.0);
+	// The same for a command that Undo takes back.
+	void GiveForUndo (FString Name, Make_T Make, Holds_T Holds, std::optional<DialogAnswer_D> Answer = {});
+	// The last command that is not taken back yet, until it is and Holds: every file of the project has the bytes then that it
+	// had before the command.
 	void Undo (FString Name, Holds_T Holds);
 	// The browser goes to Folder, and draws what is there that Text finds.
 	void GoTo (FString Name, FString Folder, FString Text, Holds_T Holds);
@@ -389,6 +399,8 @@ private:
 	// ---- the line of a part ----
 	// What does not hold stands in the part's line in place of its facts.
 	void Want (bool bHolds, FStringView What);
+	// The project's content is what it was when it was last read into Before, which lets go of it. But: a file that may differ.
+	void WantContentBefore (FStringView What, FStringView But = {});
 	// The part ends with the last step.
 	void Report (FStringLiteral Part, std::function<FString()> Facts);
 
@@ -439,6 +451,7 @@ private:
 	uint64 Translated = 0u;
 	std::map<SAssetId, FString> Listed;
 	std::map<FString, std::vector<uint8>> Bytes;   // of files, by their mount path
+	std::vector<ContentList_D> Before;             // of all that is to be put back, what was done last at the end
 	std::vector<FString> Facts;
 	FileList_D Files;
 	std::unique_ptr<ui::AssetPicker_T> Picker;
@@ -475,6 +488,23 @@ bool BrowserSmoke_T::IsOnDisk (FStringView MountPath) const
 std::vector<uint8> BrowserSmoke_T::ReadFile (FStringView MountPath) const
 {
 	return platform::ReadFileBytesUncached(FileOf(MountPath)).value_or(std::vector<uint8>());
+}
+
+ContentList_D BrowserSmoke_T::ReadContent () const
+{
+	ContentList_D content;
+	const std::filesystem::path folder = FileOf("/Project");
+	std::error_code ec;
+	for (std::filesystem::recursive_directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+	{
+		if (it->is_regular_file(ec))
+		{
+			const FString path = assets::MakeChildMountPath(
+				"/Project", FString::FromPath(it->path().lexically_relative(folder), EPathStyle::Generic));
+			content[path] = hash::HashContent(ReadFile(path));
+		}
+	}
+	return content;
 }
 
 std::map<SAssetId, FString> BrowserSmoke_T::ListAssets (FStringView Folder) const
@@ -673,6 +703,16 @@ void BrowserSmoke_T::Give (
 	Do(Name, start, isOver, finish, Seconds);
 }
 
+void BrowserSmoke_T::GiveForUndo (FString Name, Make_T Make, Holds_T Holds, std::optional<DialogAnswer_D> Answer)
+{
+	const auto make = [this, make = std::move(Make)]
+	{
+		Before.push_back(ReadContent());
+		return make();
+	};
+	Give(std::move(Name), make, std::move(Holds), std::move(Answer));
+}
+
 void BrowserSmoke_T::Undo (FString Name, Holds_T Holds)
 {
 	const auto start = [this] { Ticket = Commands.Undo(); };
@@ -686,6 +726,7 @@ void BrowserSmoke_T::Undo (FString Name, Holds_T Holds)
 		Want(
 			Ticket != 0u && outcome.State == AssetCommandState_E::Applied,
 			FString::Format("{}: {}", Name, Ticket == 0u ? FString("there is nothing to undo") : outcome.Text));
+		WantContentBefore(Name);
 	};
 	Do(Name, start, isOver, finish);
 }
@@ -819,6 +860,20 @@ void BrowserSmoke_T::Want (bool bHolds, FStringView What)
 	{
 		Wrong.Append(Wrong.IsEmpty() ? "" : "; ").Append(What);
 	}
+}
+
+void BrowserSmoke_T::WantContentBefore (FStringView What, FStringView But)
+{
+	ContentList_D now = ReadContent();
+	const ContentList_D& before = Before.back();
+	const auto mayDiffer = before.find(FString(But));
+	if (mayDiffer != before.end() && now.contains(mayDiffer->first))
+	{
+		now[mayDiffer->first] = mayDiffer->second;
+	}
+	const FString changes = DescribeChanges(before, now);
+	Want(changes.IsEmpty(), FString::Format("{}: the project's files are not as they were: {}", What, changes));
+	Before.pop_back();
 }
 
 void BrowserSmoke_T::Report (FStringLiteral Part, std::function<FString()> Line)
@@ -982,6 +1037,7 @@ void BrowserSmoke_T::AddEditing (bool bAll)
 	Trash = std::make_shared<RunTrash_T>();
 	Do("browser: what is deleted is kept from the Recycle Bin", [this]
 	{
+		Before.push_back(ReadContent());
 		Trash->Folder = paths::GetLocalDir() / "SmokeTest" / "Trash";
 		KeepFromRecycleBin(*Registry.GetRepairs()->GetWriterOf(assets::ProjectMountId), Trash);
 	}, [this] { return IsQuiet() && IsModelDrawn(ParseId(kSponzaGuid)) && IsModelDrawn(ParseId(kDuckGuid)); }, {},
@@ -1021,9 +1077,12 @@ void BrowserSmoke_T::AddEditing (bool bAll)
 		DialogAnswer_D { .Button = "Delete" });
 	Report("browser clean-up", [this]
 	{
+		const FString meta = PathOf(ParseId(kDuckMaterialGuid)) + ".meta";
+		WantContentBefore("after all of it", meta);
 		return FString::Format(
-			"{} is gone, and the {} files that the run deleted are in the project's Local folder", kRunFolder,
-			Trash->Count);
+			"{} is gone, every other file is as it was before the first step but {}, and the {} files that the run deleted "
+			"are in the project's Local folder",
+			kRunFolder, meta, Trash->Count);
 	});
 	if (bAll)
 	{
@@ -1035,12 +1094,13 @@ void BrowserSmoke_T::AddCreate ()
 {
 	constexpr FStringLiteral made = "/Project/SmokeBrowser/M_Made.frt";
 	constexpr FStringLiteral renamed = "/Project/SmokeBrowser/M_Renamed.frt";
-	Give("browser create: a material", [made] { return assets::MakeCreateCommand(made, kMaterialType); }, [this, made]
+	GiveForUndo(
+		"browser create: a material", [made] { return assets::MakeCreateCommand(made, kMaterialType); }, [this, made]
 	{
 		Made = IdAt(made);
 		return Made.IsValid() && IsOnDisk(made) && IsDrawn(Made);
 	});
-	Give(
+	GiveForUndo(
 		"browser create: it is renamed",
 		[this] { return assets::MakeRenameCommand(View(), { Made, {} }, "M_Renamed.frt"); }, [this, made, renamed]
 	{
@@ -1057,8 +1117,8 @@ void BrowserSmoke_T::AddCreate ()
 	Report("browser create", [made, renamed]
 	{
 		return FString::Format(
-			"{} was made, renamed to {} with its GUID kept, and is gone after two undos", made,
-			assets::GetMountPathLeaf(renamed));
+			"{} was made, renamed to {} with its GUID kept, and is gone after two undos, each of which put every file back",
+			made, assets::GetMountPathLeaf(renamed));
 	});
 }
 
@@ -1071,7 +1131,7 @@ void BrowserSmoke_T::AddImport ()
 	const std::filesystem::path red = outside / "First" / "T_Taken.png";
 	const std::filesystem::path blue = outside / "Second" / "T_Taken.png";
 	const std::filesystem::path other = outside / "Second" / "T_Fresh.png";
-	Give("browser import: a texture", [this, red, blue, other]
+	GiveForUndo("browser import: a texture", [this, red, blue, other]
 	{
 		Want(
 			platform::WriteFileBytes(red, kRedPng) && platform::WriteFileBytes(blue, kBluePng)
@@ -1083,7 +1143,7 @@ void BrowserSmoke_T::AddImport ()
 	answer.Button = "Import";
 	answer.Lines.push_back(
 		{ .Subject = FString::FromPath(blue, EPathStyle::Generic), .Proposed = "Keep both, as T_Taken_1.png" });
-	Give("browser import: two more, one with a name that is taken", [blue, other]
+	GiveForUndo("browser import: two more, one with a name that is taken", [blue, other]
 	{
 		const std::filesystem::path files[] = { blue, other };
 		return assets::MakeImportCommand(files, kRunFolder);
@@ -1112,7 +1172,7 @@ void BrowserSmoke_T::AddImport ()
 	{
 		return FString(
 			"of two files the one with a taken name stands beside the first as T_Taken_1.png, T_Taken.png kept its bytes, "
-			"and both are gone after an undo");
+			"and both are gone after an undo, all else as it was");
 	});
 }
 
@@ -1144,7 +1204,7 @@ void BrowserSmoke_T::AddRename ()
 			Facts.size() == 1u && Facts.front() == PathOf(model),
 			FString::Format("{} file(s) are named as using it by its path, not {} alone", Facts.size(), PathOf(model)));
 	});
-	Give("browser rename: it is renamed all the same", rename, [this, texture]
+	GiveForUndo("browser rename: it is renamed all the same", rename, [this, texture]
 	{
 		const FString to = PathOf(texture);
 		return assets::GetMountPathLeaf(to) == "T_SmokeBrowser.jpg" && IsOnDisk(to) && !IsOnDisk(From);
@@ -1186,7 +1246,7 @@ void BrowserSmoke_T::AddRename ()
 	{
 		return FString::Format(
 			"the plan for {} warned that {} names it by its path; renamed, the model was read {} time(s) more and is drawn, "
-			"without BUILD001",
+			"without BUILD001; undone, every file has its old bytes",
 			assets::GetMountPathLeaf(From), Facts.empty() ? PathOf(model) : Facts.front(), Translated);
 	});
 }
@@ -1208,7 +1268,7 @@ void BrowserSmoke_T::AddMove ()
 		Want(Listed.size() > 1u, "the folder has nothing to move");
 		Test.WatchFiles(Engine, true, { paths::GetProjectDir() });
 	});
-	Give("browser move: a folder", [this]
+	GiveForUndo("browser move: a folder", [this]
 	{
 		SAssetCommand command;
 		command.Kind = AssetCommandKind_E::Move;
@@ -1227,7 +1287,7 @@ void BrowserSmoke_T::AddMove ()
 	Report("browser move", [this]
 	{
 		return FString::Format(
-			"{} with its {} assets went to {} and back by undo, each with its GUID, while the file watcher was on",
+			"{} with its {} assets went to {} and back by undo, each with its GUID and its bytes, while the file watcher was on",
 			From, Listed.size(), To);
 	});
 }
@@ -1248,10 +1308,8 @@ void BrowserSmoke_T::AddReplace ()
 	{
 		Slot = FindSlot(model, material);
 		Want(Slot != ~0u, "the model does not show the material");
-		for (const FString& path : { PathOf(model) + ".meta", PathOf(material), PathOf(material) + ".meta" })
-		{
-			Bytes[path] = ReadFile(path);
-		}
+		Bytes[PathOf(material) + ".meta"] = ReadFile(PathOf(material) + ".meta");
+		Before.push_back(ReadContent());
 		SAssetCommand command = forAsset(AssetCommandKind_E::Duplicate, material);
 		command.Items.back().To = FString(copy);
 		return command;
@@ -1284,24 +1342,20 @@ void BrowserSmoke_T::AddReplace ()
 	Report("browser replace", [this, model, material, copy]
 	{
 		const FString kept = FString::Format("  - {}\n", copy);
-		for (auto& [path, before] : Bytes)
-		{
-			std::vector<uint8> now = ReadFile(path);
-			if (path == PathOf(material) + ".meta")
-			{
-				const auto line = std::ranges::search(now, FStringView(kept));
-				Want(!line.empty(), FString::Format("{} does not keep the path of the copy", path));
-				now.erase(line.begin(), line.end());
-				// An earlier run in the same project has left the line there already.
-				const auto lineBefore = std::ranges::search(before, FStringView(kept));
-				before.erase(lineBefore.begin(), lineBefore.end());
-			}
-			Want(now == before, FString::Format("{} is not as it was", path));
-		}
-		Bytes.clear();
+		const FString meta = PathOf(material) + ".meta";
+		std::vector<uint8> now = ReadFile(meta);
+		const auto line = std::ranges::search(now, FStringView(kept));
+		Want(!line.empty(), FString::Format("{} does not keep the path of the copy", meta));
+		now.erase(line.begin(), line.end());
+		// An earlier run in the same project has left the line there already.
+		std::vector<uint8>& before = Bytes[meta];
+		const auto lineBefore = std::ranges::search(before, FStringView(kept));
+		before.erase(lineBefore.begin(), lineBefore.end());
+		Want(now == before, FString::Format("{} is not as it was, but for the path of the copy", meta));
+		WantContentBefore("the model's meta and all else", meta);
 		return FString::Format(
 			"slot {} of {} showed a copy of {} that took its place, and the material again when the copy was deleted with "
-			"\"Replace with\"; at the end the material's meta keeps the copy's path, and nothing else is changed",
+			"\"Replace with\"; at the end the material's meta keeps the copy's path, and no other file is changed",
 			Slot, PathOf(model), assets::GetMountPathLeaf(PathOf(material)));
 	});
 }
@@ -1497,7 +1551,8 @@ void BrowserSmoke_T::AddKeys ()
 		[this] { return GetBrowser()->GetPane().IsPaneFocused() && Context.Selection.IsSelected({ Made, {} }); });
 	Press(
 		"browser keys: F2 opens its name", kF2, false,
-		[this] { return GetBrowser()->GetNameField().IsOpen() && ImGui::GetIO().WantTextInput; });
+		[this] { return GetBrowser()->GetNameField().IsOpen() && ImGui::GetIO().WantTextInput; },
+		[this] { Before.push_back(ReadContent()); });
 	Type("browser keys: another name is typed", "M_Typed", [this]
 	{
 		const ui::NameEdit_D* const edit = GetBrowser()->GetNameField().GetEdit();
@@ -1509,11 +1564,12 @@ void BrowserSmoke_T::AddKeys ()
 		[this, first, typed] { return IsQuiet() && PathOf(Made) == typed && IsOnDisk(typed) && !IsOnDisk(first); });
 	Press(
 		"browser keys: Ctrl+Z brings it back", kZ, true,
-		[this, first, typed] { return IsQuiet() && PathOf(Made) == first && IsOnDisk(first) && !IsOnDisk(typed); });
+		[this, first, typed] { return IsQuiet() && PathOf(Made) == first && IsOnDisk(first) && !IsOnDisk(typed); },
+		[this] { WantContentBefore("Ctrl+Z"); });
 	Report("browser keys", [first, typed]
 	{
 		return FString::Format(
-			"Ctrl+F, a name, Down, F2, a name and Enter moved {} to {}, and Ctrl+Z moved it back", first,
+			"Ctrl+F, a name, Down, F2, a name and Enter moved {} to {}, and Ctrl+Z moved it back with its bytes", first,
 			assets::GetMountPathLeaf(typed));
 	});
 }

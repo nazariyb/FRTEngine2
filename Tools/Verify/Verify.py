@@ -3107,18 +3107,21 @@ class Gate:
     # files go another way there: a rename, a folder's move, a deletion that replaces, a copy.
     SCRATCH_BROWSER_CHECKS = (
         ('a material made, renamed and undone', False, re.compile(
-            r'^\[smoke\]\s+ok\s+browser create: (/Project/\S+) was made, renamed to \S+ with its GUID kept, and is gone after two undos\s*$', re.MULTILINE)),
+            r'^\[smoke\]\s+ok\s+browser create: (/Project/\S+) was made, renamed to \S+ with its GUID kept, and is gone after two undos, '
+            r'each of which put every file back\s*$', re.MULTILINE)),
         ('an import with a taken name', False, re.compile(
-            r'^\[smoke\]\s+ok\s+browser import: of two files the one with a taken name stands beside the first as \S+_1\.png, ', re.MULTILINE)),
+            r'^\[smoke\]\s+ok\s+browser import: of two files the one with a taken name stands beside the first as \S+_1\.png, '
+            r'\S+ kept its bytes, and both are gone after an undo, all else as it was\s*$', re.MULTILINE)),
         ('the rename of a texture that a model names by its path', True, re.compile(
             r'^\[smoke\]\s+ok\s+browser rename: the plan for 8773302468495022225\.jpg warned that /Project/Models/Sponza/Sponza\.gltf names it by its '
-            r'path; renamed, the model was read [1-9]\d* time\(s\) more and is drawn, without BUILD001\s*$', re.MULTILINE)),
+            r'path; renamed, the model was read [1-9]\d* time\(s\) more and is drawn, without BUILD001; undone, every file has its old '
+            r'bytes\s*$', re.MULTILINE)),
         ('the move of a folder and its undo', True, re.compile(
-            r'^\[smoke\]\s+ok\s+browser move: (/Project/\S+) with its ([1-9]\d*) assets went to /Project/\S+ and back by undo, each with its GUID, '
-            r'while the file watcher was on\s*$', re.MULTILINE)),
+            r'^\[smoke\]\s+ok\s+browser move: (/Project/\S+) with its ([1-9]\d*) assets went to /Project/\S+ and back by undo, each with its GUID and '
+            r'its bytes, while the file watcher was on\s*$', re.MULTILINE)),
         ('a deletion with "Replace with"', True, re.compile(
             r'^\[smoke\]\s+ok\s+browser replace: slot \d+ of /Project/\S+ showed a copy of \S+ that took its place, and the material again when the copy '
-            r'was deleted with "Replace with"; at the end the material\'s meta keeps the copy\'s path, and nothing else is changed\s*$', re.MULTILINE)),
+            r'was deleted with "Replace with"; at the end the material\'s meta keeps the copy\'s path, and no other file is changed\s*$', re.MULTILINE)),
         ('a copy of a folder', True, re.compile(
             r'^\[smoke\]\s+ok\s+browser duplicate: /Project/Models/Duck and its ([1-9]\d*) assets were copied to /Project/\S+: [1-9]\d* references stay in '
             r'the copy, \d+ go elsewhere and none to the original\s*$', re.MULTILINE)),
@@ -3126,8 +3129,8 @@ class Gate:
             r"^\[smoke\]\s+ok\s+browser problems: the panel lists the [1-9]\d* problem\(s\) that validate finds, REF001 of \S+ among them; the browser's "
             r'is:problem lists the [1-9]\d* asset\(s\) of /Project that have one ', re.MULTILINE)),
         ('the keys of a rename', False, re.compile(
-            r'^\[smoke\]\s+ok\s+browser keys: Ctrl\+F, a name, Down, F2, a name and Enter moved /Project/\S+ to \S+, and Ctrl\+Z moved it back\s*$',
-            re.MULTILINE)),
+            r'^\[smoke\]\s+ok\s+browser keys: Ctrl\+F, a name, Down, F2, a name and Enter moved /Project/\S+ to \S+, and Ctrl\+Z moved it back with its '
+            r'bytes\s*$', re.MULTILINE)),
         ('the drag onto a folder', False, re.compile(
             r'^\[smoke\]\s+ok\s+browser drag: /Project/\S+ stayed where it was after Esc, and is /Project/\S+ after the drop\s*$', re.MULTILINE)),
         ('Delete beside a dialog', False, re.compile(
@@ -3138,8 +3141,8 @@ class Gate:
             r'^\[smoke\]\s+ok\s+browser closing: "Save and close" could not save /Project/\S+ \(.*changed on disk.*\), so the dialog came again; '
             r'after "Cancel" the editor is open\s*$', re.MULTILINE)),
         ('the clean-up', True, re.compile(
-            r"^\[smoke\]\s+ok\s+browser clean-up: /Project/\S+ is gone, and the \d+ files that the run deleted are in the project's Local folder\s*$",
-            re.MULTILINE)),
+            r"^\[smoke\]\s+ok\s+browser clean-up: /Project/\S+ is gone, every other file is as it was before the first step but /Project/\S+\.meta, "
+            r"and the \d+ files that the run deleted are in the project's Local folder\s*$", re.MULTILINE)),
     )
     # The last line and the last step of a run with a repository: the step answers the closing dialog with "Discard all and
     # close", after "[smoke] PASSED", and the editor ends with exit code 0.

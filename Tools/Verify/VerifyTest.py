@@ -1547,28 +1547,30 @@ class SmokeBrowserLines(unittest.TestCase):
             "/Project/Models/Duck/Duck_mat0.frt was picked and is open; none of the 129 files of the project and the engine's content changed\n")
     # By part, the lines of a run with a repository, in its order; those of EVERYWHERE are a run's without one.
     PARTS = {
-        'create': 'browser create: /Project/SmokeBrowser/M_Made.frt was made, renamed to M_Renamed.frt with its GUID kept, and is gone after two undos',
+        'create': 'browser create: /Project/SmokeBrowser/M_Made.frt was made, renamed to M_Renamed.frt with its GUID kept, and is gone after two undos, '
+                  'each of which put every file back',
         'import': 'browser import: of two files the one with a taken name stands beside the first as T_Taken_1.png, T_Taken.png kept its bytes, and '
-                  'both are gone after an undo',
+                  'both are gone after an undo, all else as it was',
         'rename': 'browser rename: the plan for 8773302468495022225.jpg warned that /Project/Models/Sponza/Sponza.gltf names it by its path; renamed, '
-                  'the model was read 1 time(s) more and is drawn, without BUILD001',
-        'move': 'browser move: /Project/Models/Duck with its 5 assets went to /Project/SmokeBrowser/Duck and back by undo, each with its GUID, while '
-                'the file watcher was on',
+                  'the model was read 1 time(s) more and is drawn, without BUILD001; undone, every file has its old bytes',
+        'move': 'browser move: /Project/Models/Duck with its 5 assets went to /Project/SmokeBrowser/Duck and back by undo, each with its GUID and '
+                'its bytes, while the file watcher was on',
         'replace': 'browser replace: slot 0 of /Project/Models/Duck/Duck.gltf showed a copy of Duck_mat0.frt that took its place, and the material '
-                   'again when the copy was deleted with "Replace with"; at the end the material\'s meta keeps the copy\'s path, and nothing else is changed',
+                   'again when the copy was deleted with "Replace with"; at the end the material\'s meta keeps the copy\'s path, and no other file is changed',
         'duplicate': 'browser duplicate: /Project/Models/Duck and its 5 assets were copied to /Project/SmokeBrowser/Copied: 6 references stay in the '
                      'copy, 0 go elsewhere and none to the original',
         'problems': "browser problems: the panel lists the 3 problem(s) that validate finds, REF001 of M_Broken.frt among them; the browser's "
                     'is:problem lists the 1 asset(s) of /Project that have one (2 problem(s) are of no such asset)',
         'keys': 'browser keys: Ctrl+F, a name, Down, F2, a name and Enter moved /Project/SmokeBrowser/M_Keys.frt to M_Typed.frt, and Ctrl+Z moved it '
-                'back',
+                'back with its bytes',
         'drag': 'browser drag: /Project/SmokeBrowser/M_Keys.frt stayed where it was after Esc, and is /Project/SmokeBrowser/Box/M_Keys.frt after the '
                 'drop',
         'dialog': 'browser dialog: Delete left /Project/SmokeBrowser/M_Picked.frt alone while a dialog was open',
         'open': 'browser open: Ctrl+T opened /Project/SmokeBrowser/Box/M_Keys.frt, and a name and Enter in a picker M_Picked.frt',
         'closing': 'browser closing: "Save and close" could not save /Project/SmokeBrowser/M_Picked.frt (it changed on disk since it was read), so the '
                    'dialog came again; after "Cancel" the editor is open',
-        'clean-up': "browser clean-up: /Project/SmokeBrowser is gone, and the 9 files that the run deleted are in the project's Local folder",
+        'clean-up': 'browser clean-up: /Project/SmokeBrowser is gone, every other file is as it was before the first step but '
+                    "/Project/Models/Duck/Duck_mat0.frt.meta, and the 9 files that the run deleted are in the project's Local folder",
     }
     EVERYWHERE = ('rename', 'move', 'replace', 'duplicate', 'clean-up')
     DISCARD = ('[smoke]   ok    browser discard: /Project/Models/Duck/Duck_mat0.frt is open with an edit that is not saved: "Discard all and close" is '
@@ -1625,15 +1627,18 @@ class SmokeBrowserLines(unittest.TestCase):
 
     def test_a_line_that_says_something_else_is_no_line_of_its_part(self):
         for part, old, new in (
-                ('create', 'is gone after two undos', 'is there after two undos'), ('import', '_1.png', '.png'),
+                ('create', 'is gone after two undos', 'is there after two undos'), ('create', 'put every file back', 'left a file'),
+                ('import', '_1.png', '.png'), ('import', 'all else as it was', 'something else gone too'), ('rename', 'its old bytes', 'other bytes'),
                 ('rename', '8773302468495022225', 'Another'), ('rename', 'Sponza/Sponza.gltf', 'Duck/Duck.gltf'), ('rename', 'read 1 time', 'read 0 time'),
                 ('rename', 'without BUILD001', 'with BUILD001'), ('move', 'its 5 assets', 'its 0 assets'), ('move', 'and back by undo', 'and stayed'),
-                ('replace', 'nothing else is changed', 'something else is changed'), ('duplicate', 'its 5 assets', 'its 0 assets'), ('duplicate', ' 6 references', ' 0 references'),
+                ('move', ' and its bytes', ''),
+                ('replace', 'no other file is changed', 'another file is changed'), ('duplicate', 'its 5 assets', 'its 0 assets'), ('duplicate', ' 6 references', ' 0 references'),
                 ('duplicate', 'none to the original', 'one to the original'), ('problems', 'the 3 problem', 'the 0 problem'),
                 ('problems', 'the 1 asset', 'the 0 asset'), ('problems', 'REF001', 'REF002'), ('keys', 'Ctrl+Z moved it back', 'Ctrl+Z did nothing'),
+                ('keys', ' with its bytes', ''),
                 ('drag', 'stayed where it was', 'moved'), ('dialog', 'alone', 'gone'), ('open', 'Ctrl+T opened', 'Ctrl+T found'),
                 ('closing', 'changed on disk', 'is read-only'), ('closing', 'the editor is open', 'the editor is closed'),
-                ('clean-up', 'is gone', 'is there')):
+                ('clean-up', 'is gone', 'is there'), ('clean-up', 'every other file is', 'not every other file is')):
             with self.subTest(part=part, new=new):
                 self.assertIn(old, self.PARTS[part])
                 with mock.patch.dict(self.PARTS, {part: self.PARTS[part].replace(old, new)}), self.assertRaisesRegex(verify.StepFailed, '^no check of '):
