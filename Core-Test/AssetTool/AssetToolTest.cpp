@@ -79,6 +79,8 @@
 #include "Reflect/SchemaLock.h"
 #include "Reflect/TypeRegistry.h"
 
+#include <Windows.h>
+
 using namespace frt;
 
 
@@ -2242,8 +2244,49 @@ TEST_F(AssetToolRegistryTest, FixPrintsARefusedRepairAsRefused)
 		}
 	}
 	EXPECT_EQ(repairs, 1u) << fixed.Output.CStr();
-	EXPECT_TRUE(text.Output.Contains("(refused: VCS002)")) << text.Output.CStr();
+	EXPECT_TRUE(text.Output.Contains("(refused: its operation failed)")) << text.Output.CStr();
+	EXPECT_FALSE(text.Output.Contains("VCS002")) << text.Output.CStr();
 	EXPECT_TRUE(std::filesystem::is_directory(meta));
+}
+
+// Two copies get GUIDs of their own in one operation, while another program has the meta of the first one open: the operation
+// fails, and nothing is written. fix says so, and not VCS002: no version control system has refused anything.
+TEST_F(AssetToolRegistryTest, FixSaysOfARefusedRepairThatItsOperationFailed)
+{
+	const std::filesystem::path content = ProjectDir / "Content";
+	std::error_code ec;
+	std::filesystem::copy(content / "Textures", content / "Textures2", std::filesystem::copy_options::recursive, ec);
+	ASSERT_FALSE(ec) << ec.message();
+	const std::filesystem::path meta = content / FStringView("Textures2/Камінь.png.meta").ToPath();
+	const std::optional<FString> before = platform::ReadFileText(meta);
+	const HANDLE holder = CreateFileW(
+		meta.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+	const test::SProcessResult text = RunOnProject({ "fix" });
+	const test::SProcessResult json = RunOnProject({ "fix", "--json" });
+	CloseHandle(holder);
+
+	EXPECT_EQ(text.ExitCode, 1) << text.Output.CStr() << text.Errors.CStr();
+	for (const FStringView path : { "/Project/Textures2/Камінь.png.meta", "/Project/Textures2/Трава.png.meta" })
+	{
+		EXPECT_TRUE(text.Output.Contains(FString(path) + "  (refused: its operation failed)")) << text.Output.CStr();
+	}
+	const std::vector<FStringView> lines = SplitLines(text.Output);
+	EXPECT_NE(std::find(lines.begin(), lines.end(), "Repaired 0, refused 2"), lines.end()) << text.Output.CStr();
+	EXPECT_FALSE(text.Output.Contains("VCS002")) << text.Output.CStr();
+	EXPECT_TRUE(text.Output.Contains("cannot write '/Project/Textures2/Камінь.png.meta'")) << "what stopped it";
+	uint32 repairs = 0u;
+	for (const reflect::CDataTree& line : ParseJsonLines(json.Output))
+	{
+		if (JsonText(line, "kind") == "repair")
+		{
+			++repairs;
+			EXPECT_EQ(JsonText(line, "outcome"), "refused");
+			EXPECT_EQ(JsonText(line, "reason"), "its operation failed");
+		}
+	}
+	EXPECT_EQ(repairs, 2u) << json.Output.CStr();
+	EXPECT_EQ(platform::ReadFileText(meta), before);
 }
 
 // validate --staged, the pre-commit hook's check 6, over what a commit stages outside every mount's content, which the

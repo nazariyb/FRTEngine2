@@ -1415,6 +1415,11 @@ void RecordOutcomes (const SOpsOutput& Output, SRepairReport& Report)
 		const bool bApplied = result.Result.Vcs.Error == EVcsError::None;
 		std::vector<SLifecycleAction>& into = bApplied ? Report.AppliedActions : Report.RefusedActions;
 		into.insert(into.end(), result.Actions.begin(), result.Actions.end());
+		if (!bApplied && result.Result.Report.bRefusedByVcs)
+		{
+			Report.VcsRefusedActions.insert(
+				Report.VcsRefusedActions.end(), result.Actions.begin(), result.Actions.end());
+		}
 	}
 }
 
@@ -3448,20 +3453,31 @@ bool CAssetRepairs::Settle (uint64 NowMs, double TimeoutSeconds)
 	return false;
 }
 
+
+namespace
+{
+[[nodiscard]] bool HasAction (std::span<const SLifecycleAction> Actions, FStringView Key)
+{
+	return std::any_of(
+		Actions.begin(), Actions.end(), [&] (const SLifecycleAction& Done) { return MakeActionKey(Done) == Key; });
+}
+}
+
+
 ERepairOutcome GetRepairOutcome (const SRepairReport& Report, const SLifecycleAction& Action)
 {
 	const FString key = MakeActionKey(Action);
-	const auto contains = [&] (std::span<const SLifecycleAction> Actions)
-	{
-		return std::any_of(
-			Actions.begin(), Actions.end(), [&] (const SLifecycleAction& Done) { return MakeActionKey(Done) == key; });
-	};
 	// Applied first: an action refused in one round and applied in a later one was applied.
-	if (contains(Report.AppliedActions))
+	if (HasAction(Report.AppliedActions, key))
 	{
 		return ERepairOutcome::Applied;
 	}
-	return contains(Report.RefusedActions) ? ERepairOutcome::Refused : ERepairOutcome::NotRun;
+	return HasAction(Report.RefusedActions, key) ? ERepairOutcome::Refused : ERepairOutcome::NotRun;
+}
+
+FStringView DescribeRefusal (const SRepairReport& Report, const SLifecycleAction& Action)
+{
+	return HasAction(Report.VcsRefusedActions, MakeActionKey(Action)) ? "VCS002" : "its operation failed";
 }
 
 SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)

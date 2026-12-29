@@ -1305,6 +1305,7 @@ TEST(AssetRepairs, RunNowsReportSaysWhetherEachPlannedRepairWasAppliedRefusedOrN
 	EXPECT_EQ(refused.Applied, 0u);
 	EXPECT_EQ(refused.Refused, 1u);
 	EXPECT_EQ(GetRepairOutcome(refused, refused.Planned[0]), ERepairOutcome::Refused);
+	EXPECT_EQ(DescribeRefusal(refused, refused.Planned[0]), "VCS002");
 	EXPECT_FALSE(tree.Exists("a.png.meta"));
 
 	rig.Vcs.Refuse("CheckOut", EVcsError::None);

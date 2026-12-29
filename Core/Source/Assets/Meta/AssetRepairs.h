@@ -123,6 +123,7 @@ struct SRepairReport
 	// carried it. An action in neither is NotRun (GetRepairOutcome).
 	std::vector<SLifecycleAction> AppliedActions;
 	std::vector<SLifecycleAction> RefusedActions;
+	std::vector<SLifecycleAction> VcsRefusedActions;   // of RefusedActions, RunNow's: the VCS refused the op (VCS002)
 	std::vector<SDiagnostic> Problems;
 };
 
@@ -141,6 +142,10 @@ enum class ERepairOutcome : uint8
 [[nodiscard]] FRT_CORE_API ERepairOutcome GetRepairOutcome (
 	const SRepairReport& Report,
 	const SLifecycleAction& Action);
+
+// Why RunNow's Report has Action as Refused, in a few words: "VCS002", or what became of its op. What stopped the op is among
+// the Problems.
+[[nodiscard]] FRT_CORE_API FStringView DescribeRefusal (const SRepairReport& Report, const SLifecycleAction& Action);
 
 
 // What the runtime holds now (Core-Test; the Stats panel may show it).
