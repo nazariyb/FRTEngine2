@@ -426,6 +426,13 @@ void CInspectorPanel::Sync (assets::CDocumentSet& Documents)
 	{
 		return;
 	}
+	// Its file may have been mended since: a new revision of the registry tries again.
+	const assets::CAssetRegistry* const registry = Engine.GetAssetRegistry();
+	if (const uint64 revision = registry != nullptr ? registry->Live().GetRevision() : 0u;
+		std::exchange(OpenErrorRevision, revision) != revision)
+	{
+		OpenError.Clear();
+	}
 	assets::CDataDocument* document = Documents.Find(Target.Id);
 	if (document == nullptr && OpenError.IsEmpty())
 	{

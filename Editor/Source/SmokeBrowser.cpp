@@ -1528,6 +1528,7 @@ void BrowserSmoke_T::AddDuplicate ()
 void BrowserSmoke_T::AddProblems ()
 {
 	constexpr FStringLiteral broken = "/Project/SmokeBrowser/M_Broken.frt";
+	constexpr FStringLiteral mended = "/Project/SmokeBrowser/M_Mended.frt";
 	Do("browser problems: a material whose texture is not there", [this, broken]
 	{
 		const FString text =
@@ -1591,6 +1592,32 @@ void BrowserSmoke_T::AddProblems ()
 		Facts = { FString::Format("{}", Editor.GetProblemsPanel().GetEntries().size()) };
 		Editor.GetProblemsPanel().SetFilter({});
 	});
+	// Marks of a merge in the file, which somebody takes out in another program while the inspector says that it cannot read it.
+	const auto write = [this, mended] (FStringView Text)
+	{
+		const FString folder(kRunFolder);
+		Want(
+			platform::WriteFileText(FileOf(mended), Text)
+				&& Registry.ScanPathsSynchronous(std::span(&folder, 1u), 30.0),
+			"the file could not be written and read");
+	};
+	Do("browser problems: another material", [write] { write("$type: frt.Material\n$version: 4\nroughness: 0.2\n"); },
+		[this, mended] { return IsQuiet() && IdAt(mended).IsValid() && IsOnDisk(FString::Format("{}.meta", mended)); });
+	Do("browser problems: the inspector cannot read it", [this, write, mended]
+	{
+		write("$type: frt.Material\n$version: 4\n<<<<<<< HEAD\nroughness: 0.2\n=======\nroughness: 0.7\n>>>>>>> x\n");
+		Editor.GetInspector().Open(SelectionEntry_D { IdAt(mended), {} });
+	}, [this, mended]
+	{
+		CInspectorPanel& inspector = Editor.GetInspector();
+		return IsQuiet() && inspector.GetTarget().Id == IdAt(mended) && inspector.GetAccess() == nullptr;
+	});
+	Do("browser problems: the inspector reads it once it is mended",
+		[write] { write("$type: frt.Material\n$version: 4\nroughness: 0.7\n"); }, [this, mended]
+	{
+		Missing = "the fields of the mended material in the inspector";
+		return IsQuiet() && IsInspected(mended);
+	}, [this] { Editor.GetInspector().bOpen = false; });
 	GoTo("browser problems: the browser lists what has one", "/Project", "is:problem", [this, broken]
 	{
 		return IsQuiet() && IsDrawn(IdAt(broken))
