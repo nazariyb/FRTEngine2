@@ -109,6 +109,23 @@ std::vector<FString> GetUses (const AssetCommandPlan_D& Plan)
 	return uses;
 }
 
+// What a plan says of files that lose their comments: "'a', 'b'".
+FString NameLostComments (FStringView Files)
+{
+	return FString::Format(
+		"The # comments go in {}: a file that the engine writes keeps none, only what stands under $note.", Files);
+}
+
+// The command's name with one note, as whoever was asked nothing reads it, and the note as a problem.
+void ExpectNoted (const AssetCommandOutcome_D& Outcome, FStringView Note)
+{
+	EXPECT_EQ(Outcome.State, AssetCommandState_E::Applied) << FileWorld_T::Describe(Outcome).CStr();
+	EXPECT_TRUE(Outcome.Text.Contains(FString::Format(" Note: {}", Note))) << Outcome.Text.CStr();
+	ASSERT_EQ(Outcome.Problems.size(), 1u) << FileWorld_T::Describe(Outcome).CStr();
+	EXPECT_EQ(Outcome.Problems[0].Severity, ESeverity::Warning);
+	EXPECT_EQ(Outcome.Problems[0].Message, Note);
+}
+
 
 // The planner of Command's kind, for a test that has to stand between it and the operation.
 bool PlanFiles (
@@ -839,6 +856,45 @@ TEST(PlanFilesTest, AMoveSaysWhenAnotherAssetHadTheNameToo)
 		"'/Project/Зброя/Спис.frt': former name 'FileWeapon:Меч' is the name of /Project/Зброя/Меч.frt now: it finds that "
 		"asset, never this one");
 	EXPECT_TRUE(taken.Refusals.empty());
+}
+
+// A move writes a meta anew that has to remember the old path, and its `#` comments go: the plan names it, and so does what
+// came of the command. A file that goes with its bytes as they are keeps them, and nothing is said of it. (Fails when a move
+// does not say it.)
+TEST(PlanFilesTest, AMoveNamesTheMetasThatLoseTheirComments)
+{
+	FileWorld_T world("Коментарі");
+	world.WriteProject();
+	const FString bow = "/Project/Зброя/Лук.frt";
+	world.WriteAsset(bow, "# Його власний коментар\n$type: FilesTest.Weapon\n", 4u, "# Зробив Остап\n");
+	world.WriteAsset("/Project/Зброя/Меч.frt", "$type: FilesTest.Weapon\n", 7u, "Labels:\n  - Стара  # ще від діда\n");
+	world.WriteAsset("/Project/Зброя/Спис.frt", "$type: FilesTest.Weapon\n", 8u, "Labels:\n  - 'Дошка #2'\n");
+	world.Tree.Write("/Project/Зламане.png", MakePngText(1u));
+	world.Tree.Write("/Project/Зламане.png.meta", "# чия вона\nGuid: [\n");
+	world.Open();
+	const Files_D before = world.Capture();
+	const auto getNotes = [&world] (AssetCommandItem_D Item)
+	{
+		const AssetCommandPlan_D plan = world.Plan(MakeCommand(AssetCommandKind_E::Move, { std::move(Item) }));
+		EXPECT_TRUE(plan.Refusals.empty()) << world.Describe(plan).CStr();
+		return plan.Notes;
+	};
+	const FString lost = NameLostComments("'/Project/Зброя/Лук.frt.meta'");
+	EXPECT_EQ(getNotes(OfAsset(4u, "/Project/Зброя/Сагайдак.frt")), std::vector<FString> { lost });
+	EXPECT_EQ(
+		getNotes(OfPath("/Project/Зброя", "/Project/Сховище")),
+		std::vector<FString> { NameLostComments("'/Project/Зброя/Лук.frt.meta', '/Project/Зброя/Меч.frt.meta'") })
+		<< "one note for them all";
+	EXPECT_EQ(getNotes(OfAsset(8u, "/Project/Зброя/Дротик.frt")), std::vector<FString> {}) << "a # in a name is none";
+	const std::vector<FString> broken = getNotes(OfPath("/Project/Зламане.png", "/Project/Інше.png"));
+	ASSERT_EQ(broken.size(), 1u);
+	EXPECT_TRUE(broken[0].Contains("so it moves unchanged")) << broken[0].CStr();
+
+	ExpectNoted(world.Run(MakeCommand(AssetCommandKind_E::Move, { OfAsset(4u, "/Project/Зброя/Сагайдак.frt") })), lost);
+	EXPECT_FALSE(world.Tree.Read("/Project/Зброя/Сагайдак.frt.meta").Contains("#"));
+	EXPECT_EQ(world.Tree.Read("/Project/Зброя/Сагайдак.frt"), before.at(bow)) << "only the meta is written";
+	world.Undo();
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "") << "they are back";
 }
 
 
@@ -1625,5 +1681,38 @@ TEST(PlanFilesTest, AMetaKeepsWhateverAnEditDoesNotName)
 	broken.Items = { OfPath("/Project/Зламане.png") };
 	EXPECT_EQ(world.Run(broken).State, AssetCommandState_E::Refused);
 	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+}
+
+// Of the metas that an edit writes, the ones that lose a `#` comment by it, and none that it leaves as it is. A repair, which
+// writes metas as well, names them the same way. (Fails when either does not say it.)
+TEST(PlanFilesTest, AnEditAndARepairNameTheMetasThatLoseTheirComments)
+{
+	FileWorld_T world("Коментарі мети");
+	world.WriteProject();
+	world.WriteAsset("/Project/Дерево.png", MakePngText(10u), 1u, "# з лісу\n");
+	world.WriteAsset("/Project/Зброя/Bow.frt", "$type: FilesTest.Weapon\n", 3u, "Labels:\n  - Нова\n# має її вже\n");
+	world.Open();
+	SAssetCommand edit = MakeCommand(AssetCommandKind_E::SetMeta, { OfAsset(1u), OfAsset(4u) });
+	edit.Edit.Op = reflect::EReflectedEditOp::AddKey;
+	edit.Edit.FieldPath = "Labels.Нова";
+	const FString lost = NameLostComments("'/Project/Дерево.png.meta'");
+	EXPECT_EQ(world.Plan(edit).Notes, std::vector<FString> { lost });
+
+	SAssetCommand repair = MakeCommand(AssetCommandKind_E::Repair);
+	SLifecycleAction& action = repair.Repairs.emplace_back();
+	action.Kind = ELifecycleAction::ReGuid;
+	action.Path = "/Project/Дерево.png.meta";
+	action.Guid = MakeId(9u);
+	action.Remap = { { MakeId(1u), action.Guid } };
+	const AssetCommandPlan_D plan = world.Plan(repair);
+	EXPECT_EQ(plan.Op.Steps.size(), 1u) << world.Describe(plan).CStr();
+	EXPECT_EQ(plan.Notes, std::vector<FString> { lost });
+
+	const Files_D before = world.Capture();
+	ExpectNoted(world.Run(edit), lost);
+	EXPECT_FALSE(world.Tree.Read("/Project/Дерево.png.meta").Contains("#"));
+	EXPECT_EQ(world.Plan(repair).Notes, std::vector<FString> {}) << "it has none any more";
+	world.Undo();
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "") << "they are back";
 }
 #endif

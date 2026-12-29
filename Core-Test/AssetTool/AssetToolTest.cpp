@@ -1669,6 +1669,26 @@ TEST_F(AssetToolRegistryTest, TheReferenceVerbsWriteWhatTheyPlannedAndTellEachTh
 	EXPECT_FALSE(replaced.View().RightChop(first + 1u).Contains(kNote)) << "said twice: " << replaced.CStr();
 }
 
+// A move writes the meta anew, and what somebody wrote beside its fields goes: the verb says so, and so does a dry run of it.
+TEST_F(AssetToolRegistryTest, AMoveNamesTheMetaThatLosesItsComments)
+{
+	const std::filesystem::path meta = ProjectDir / "Content" / FStringView("Textures/Трава.png.meta").ToPath();
+	WriteText(meta, FString::Format("# З галявини\nFormatVersion: 1\nGuid: {}\n", Metas[1].Guid));
+	constexpr FStringLiteral kNote =
+		"The # comments go in '/Project/Textures/Трава.png.meta': a file that the engine writes keeps none, only what "
+		"stands under $note.";
+	const std::vector<std::vector<FString>> ways = { { "--dry-run" }, { "--dry-run", "--json" }, {} };
+	for (const std::vector<FString>& options : ways)
+	{
+		std::vector<FString> arguments = { "move", "/Project/Textures/Трава.png", "/Project/Textures/Мох.png" };
+		arguments.insert(arguments.end(), options.begin(), options.end());
+		const test::SProcessResult result = RunOnProject(arguments);
+		EXPECT_EQ(result.ExitCode, 0) << result.Output.CStr() << result.Errors.CStr();
+		EXPECT_TRUE(result.Output.Contains(kNote)) << result.Output.CStr();
+	}
+	EXPECT_FALSE(std::filesystem::exists(meta));
+}
+
 // explain: every effective value with the rule file and line that set it, for a mount path or a disk path.
 TEST_F(AssetToolRegistryTest, ExplainNamesTheRuleFileAndLineOfEveryValue)
 {

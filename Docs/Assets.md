@@ -3416,12 +3416,10 @@ journal"). "Undo" says whether the command is an entry of the history. A **part*
 
 More on some of them:
 
-- **A file that the engine writes keeps no `#` comment**, whether it is a `.frt` or a `.meta`, and whether a command, a
-  repair or a save writes it. So a rename or a move takes the comments out of an asset's `.meta`, where the old path is
-  noted. What shall stay in a document stands under `$note`. The commands on references, "Replace with", "Extract
-  materials...", "Confirm rename..." and `Drop <name>` name the files that lose comments, in their dialog or with what
-  came of them, and so do their verbs; the others do not. An undo brings back the file that was replaced, with its
-  comments; that of an edit does not.
+- **A file that the engine writes keeps no `#` comment**, whether it is a `.frt` or a `.meta`: a rename or a move takes
+  them out of an asset's `.meta`, where the old path is noted. A command, as a verb too, names the files that lose
+  comments, in its dialog or with what came of it; a save and a repair do not. What shall stay in a document stands under
+  `$note`. An undo brings back the file that was replaced, with its comments; that of an edit does not.
 - **Moving what is used by its path.** Whatever names a moved file by its GUID goes on finding it, and so does a file
   that names it by its path, as a glTF does its images: the old path leads to the asset, whose `.meta` keeps it
   (`FormerPaths`). It is a glTF that moves without its images that loses them, since it looks for them from its new

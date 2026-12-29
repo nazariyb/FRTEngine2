@@ -37,6 +37,7 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/DocumentImporter.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
+#include "Assets/Pipeline/Importers/LegacyMaterialTree.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryTables.h"
@@ -252,11 +253,18 @@ struct NameChange_D
 };
 
 
+[[nodiscard]] bool HasComments (std::span<const uint8> Bytes)
+{
+	return HasLegacyMaterialComments(FStringView(reinterpret_cast<const char*>(Bytes.data()), Bytes.size()));
+}
+
+
 // What becomes of the meta of a file that moves.
 struct MovedMeta_D
 {
 	std::vector<SGuid> Guids;              // whose file it is
 	std::optional<SAssetOpStep> Rewrite;   // written once the move has put it at its new path
+	bool bCommented = false;               // a `#` comment of it goes with Rewrite
 	FString Warning;                       // why it moves with every byte as it is
 	FString Error;                         // why the file cannot move
 };
@@ -322,6 +330,7 @@ struct MovedMeta_D
 		rewrite.Bytes.assign(newBytes.begin(), newBytes.end());
 		rewrite.Prior = EAssetOpPrior::Holds;
 		rewrite.PriorHash = hash::HashContent(*bytes);
+		out.bCommented = HasComments(*bytes);
 	}
 	return out;
 }
@@ -783,6 +792,10 @@ public:
 		if (Out.Refusals.empty() && !FitsOpJournal(SOpJournalEntry { Out.Op, {} }))
 		{
 			Refuse({}, "too many files for one operation: do it in parts");
+		}
+		if (Out.Refusals.empty() && !Commented.empty())
+		{
+			Note(DescribeLostComments(Commented));
 		}
 		return Out.Refusals.empty();
 	}
@@ -1573,6 +1586,7 @@ public:
 	const PlanContext_H& Context;
 	const SAssetCommand& Command;
 	AssetCommandPlan_D& Out;
+	std::vector<FString> Commented;   // files that are written anew and lose a `#` comment by it
 
 protected:
 	CFolderListings Listings;
@@ -2091,6 +2105,10 @@ private:
 			{
 				rewrites.push_back(std::move(*meta.Rewrite));
 			}
+			if (meta.bCommented)
+			{
+				Commented.push_back(*moved.Meta);
+			}
 		}
 		std::ranges::move(rewrites, std::back_inserter(Out.Op.Steps));
 		// The folders that are empty now, those within others first.
@@ -2601,6 +2619,10 @@ void PlanMetaEdit (FilePlanner_T& Planner, const FilePlanner_T::Item_D& Item)
 	step->Prior = EAssetOpPrior::Holds;
 	step->PriorHash = hash::HashContent(*bytes);
 	Planner.Out.Op.Steps.push_back(std::move(*step));
+	if (HasComments(*bytes))
+	{
+		Planner.Commented.push_back(*path);
+	}
 }
 
 // ---- Copies ----
@@ -4167,6 +4189,10 @@ bool PlanRepair (const PlanContext_H& Context, const SAssetCommand& Command, Ass
 			std::ranges::move(op.Steps, std::back_inserter(Out.Op.Steps));
 			std::ranges::move(op.PlannedGuids, std::back_inserter(Out.Op.PlannedGuids));
 		}
+	}
+	if (const std::vector<FString> lost = FindLostComments(*Context.Mounts, Out.Op); !lost.empty())
+	{
+		planner.Note(DescribeLostComments(lost));
 	}
 	return Out.Refusals.empty();
 }
