@@ -344,8 +344,8 @@ int32 RunAssetTool ()
 			return context.Fail(
 				ExitOwned,
 				FString::Format(
-					"{} owns {}: close it, or {}", owner, context.GetMountName(),
-					bReads ? "run with --ci" : "give the command there"),
+					"{} owns {}: close it{}", owner, context.GetMountName(),
+					bReads ? ", or run with --ci" : commandlet->bInEditor ? ", or give the command there" : ""),
 				CJsonObject().AddString("owner", owner).AddString("mount", context.GetMountName()));
 		}
 		else if (ownership.Role == assets::EOwnerRole::Failed)

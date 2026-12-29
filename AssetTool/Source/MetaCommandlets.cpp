@@ -437,15 +437,17 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 		const assets::CRegistryView& view = run.View();
 		for (const assets::SLifecycleAction& action : report.Planned)
 		{
-			// Each as what it was: a refused one wrote nothing (its VCS002 is among what remains), and one no op ran neither.
+			// Each as what it was: a refused one's op was refused (VCS002) or failed, perhaps with a part written, and what
+			// stopped it is among what remains.
 			const assets::ERepairOutcome outcome = assets::GetRepairOutcome(report, action);
 			const bool bApplied = outcome == assets::ERepairOutcome::Applied;
 			const bool bRefused = outcome == assets::ERepairOutcome::Refused;
 			const FStringView outcomeName = bApplied ? FStringView("applied")
 				: bRefused ? FStringView("refused")
 				: FStringView("not-run");
+			const FStringView reason = bRefused ? assets::DescribeRefusal(report, action) : FStringView();
 			const FString note =
-				bApplied ? FString() : FString::Format("  ({}{})", outcomeName, bRefused ? ": VCS002" : "");
+				bApplied ? FString() : FString::Format("  ({}{}{})", outcomeName, bRefused ? ": " : "", reason);
 			Context.Print(
 				FString::Format("  {:<12} {}{}", enum_::ToString(action.Kind), ToDisplayText(action.Path), note));
 			const FString guid =
@@ -456,7 +458,8 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 				.AddString("path", action.Path)
 				.AddString("to", action.ToPath)
 				.AddString("outcome", outcomeName)
-				.AddString("guid", guid));
+				.AddString("guid", guid)
+				.AddString("reason", reason));
 		}
 		// The REF002 row pins (the problems panel's Apply), then the id ledgers, which list the pins just written. A
 		// limited run that names nothing (`--staged` with nothing staged) has nothing to pin and no ledger to append.
@@ -466,8 +469,7 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 				Context, run, bLimited ? std::optional<std::span<const FString>>(paths) : std::nullopt, report);
 			AppendIdLedgers(Context, run);
 		}
-		Context.Print(FString::Format(
-			"Repaired {}, refused {} (the VCS or the writer refused: VCS002)", report.Applied, report.Refused));
+		Context.Print(FString::Format("Repaired {}, refused {}", report.Applied, report.Refused));
 	}
 
 	assets::SValidateOptions options;

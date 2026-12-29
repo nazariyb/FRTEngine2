@@ -29,6 +29,7 @@
 #include "TestProcess.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <fcntl.h>
 #include <filesystem>
@@ -79,6 +80,8 @@
 #include "Reflect/SchemaLock.h"
 #include "Reflect/TypeRegistry.h"
 
+#include <Windows.h>
+
 using namespace frt;
 
 
@@ -114,6 +117,12 @@ std::vector<FStringView> SplitLines (FStringView Text)
 		lines.push_back(line);
 	}
 	return lines;
+}
+
+bool HasLineThatEndsWith (FStringView Text, FStringView End)
+{
+	const std::vector<FStringView> lines = SplitLines(Text);
+	return std::any_of(lines.begin(), lines.end(), [End] (FStringView Line) { return Line.EndsWith(End); });
 }
 
 bool IsLowerHex (FStringView Text)
@@ -687,8 +696,7 @@ TEST_F(AssetToolTest, TheEnginesOwnerTakesTheEnginesLock)
 	const test::SProcessResult refused =
 		test::RunProcess(engineTool, std::vector<FString> { "--engine", "lock" }, ProjectDir);
 	EXPECT_EQ(refused.ExitCode, 4) << refused.Errors.CStr();
-	EXPECT_TRUE(refused.Errors.Contains(owner + " owns /Engine: close it, or give the command there"))
-		<< refused.Errors.CStr();
+	EXPECT_TRUE(HasLineThatEndsWith(refused.Errors, owner + " owns /Engine: close it")) << refused.Errors.CStr();
 
 	const test::SProcessResult refusedJson =
 		test::RunProcess(engineTool, std::vector<FString> { "--engine", "lock", "--json" });
@@ -712,8 +720,7 @@ TEST_F(AssetToolTest, AWritingRunExitsWithFourWhileAnotherProcessOwnsTheProject)
 
 	const test::SProcessResult refused = Run({ ProjectArgument(), "lock" });
 	EXPECT_EQ(refused.ExitCode, 4) << refused.Errors.CStr();
-	EXPECT_TRUE(refused.Errors.Contains(owner + " owns /Project: close it, or give the command there"))
-		<< refused.Errors.CStr();
+	EXPECT_TRUE(HasLineThatEndsWith(refused.Errors, owner + " owns /Project: close it")) << refused.Errors.CStr();
 	EXPECT_TRUE(refused.Output.IsEmpty()) << refused.Output.CStr();
 
 	const test::SProcessResult refusedJson = Run({ ProjectArgument(), "lock", "--json" });
@@ -1188,8 +1195,9 @@ TEST_F(AssetToolTest, TheReadmesAssetsRowNamesEveryVerbHelpLists)
 	}
 }
 
-// What a refused verb tells somebody to do can be done: it says --ci where a run with it is one, and to close the other program
-// or to give the command there where --ci is a usage error. (Fails when a verb that only writes says --ci.)
+// What a refused verb tells somebody to do can be done: it says --ci where a run with it is one, and where --ci is a usage
+// error to give the command in the other program, if that is an editor's command too, and else to close that program alone.
+// A new verb has to be in one of the lists. (Fails when a verb that only writes says --ci.)
 TEST_F(AssetToolTest, AVerbBesideAnotherOwnerSaysOnlyWhatHelps)
 {
 	std::vector<std::vector<FString>> commands = { { "validate", "--fix" } };
@@ -1216,10 +1224,16 @@ TEST_F(AssetToolTest, AVerbBesideAnotherOwnerSaysOnlyWhatHelps)
 		}
 	}
 	ASSERT_GT(commands.size(), 16u);
+	// The browser's menus and dialogs, and the Problems panel, which makes a missing meta too.
+	const std::set<FString> editors = {
+		"validate", "fix", "new-meta", "move", "duplicate", "delete", "replace", "consolidate", "fix-hints",
+		"fix-references"
+	};
+	const std::set<FString> nowhereElse = { "lock", "migrate", "resave", "prune-aliases" };
 	FString error;
 	const std::optional<platform::CExclusiveFileLock> owned = assets::TryTakeOwnerLock(ProjectDir, nullptr, &error);
 	ASSERT_TRUE(owned.has_value()) << error.CStr();
-	const FString owns = assets::GetThisProcessAsOwner().Describe() + " owns /Project: close it, or ";
+	const FString owns = assets::GetThisProcessAsOwner().Describe() + " owns /Project: close it";
 	uint32 readers = 0u;
 	for (std::vector<FString>& command : commands)
 	{
@@ -1230,8 +1244,12 @@ TEST_F(AssetToolTest, AVerbBesideAnotherOwnerSaysOnlyWhatHelps)
 		command.emplace_back("--ci");
 		const bool bReads = Run(command).ExitCode != 2;
 		readers += bReads ? 1u : 0u;
-		EXPECT_TRUE(refused.Errors.Contains(owns + (bReads ? "run with --ci" : "give the command there")))
-			<< refused.Errors.CStr();
+		EXPECT_TRUE(bReads || editors.contains(command[0]) != nowhereElse.contains(command[0]))
+			<< "does the editor have it?";
+		const FStringView orElse = bReads ? ", or run with --ci"
+			: editors.contains(command[0]) ? ", or give the command there"
+			: "";
+		EXPECT_TRUE(HasLineThatEndsWith(refused.Errors, owns + orElse)) << refused.Errors.CStr();
 	}
 	EXPECT_EQ(readers, 4u) << "scan, validate, build and cook";
 }
@@ -2242,8 +2260,111 @@ TEST_F(AssetToolRegistryTest, FixPrintsARefusedRepairAsRefused)
 		}
 	}
 	EXPECT_EQ(repairs, 1u) << fixed.Output.CStr();
-	EXPECT_TRUE(text.Output.Contains("(refused: VCS002)")) << text.Output.CStr();
+	EXPECT_TRUE(text.Output.Contains("(refused: its operation failed)")) << text.Output.CStr();
+	EXPECT_FALSE(text.Output.Contains("VCS002")) << text.Output.CStr();
 	EXPECT_TRUE(std::filesystem::is_directory(meta));
+}
+
+// Two copies get GUIDs of their own in one operation, while another program has the meta of the first one open: the operation
+// fails, and nothing is written. fix says so, and not VCS002: no version control system has refused anything.
+TEST_F(AssetToolRegistryTest, FixSaysOfARefusedRepairThatItsOperationFailed)
+{
+	const std::filesystem::path content = ProjectDir / "Content";
+	std::error_code ec;
+	std::filesystem::copy(content / "Textures", content / "Textures2", std::filesystem::copy_options::recursive, ec);
+	ASSERT_FALSE(ec) << ec.message();
+	const std::filesystem::path meta = content / FStringView("Textures2/Камінь.png.meta").ToPath();
+	const std::optional<FString> before = platform::ReadFileText(meta);
+	const HANDLE holder = CreateFileW(
+		meta.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+	const test::SProcessResult text = RunOnProject({ "fix" });
+	const test::SProcessResult json = RunOnProject({ "fix", "--json" });
+	CloseHandle(holder);
+
+	EXPECT_EQ(text.ExitCode, 1) << text.Output.CStr() << text.Errors.CStr();
+	for (const FStringView path : { "/Project/Textures2/Камінь.png.meta", "/Project/Textures2/Трава.png.meta" })
+	{
+		EXPECT_TRUE(text.Output.Contains(FString(path) + "  (refused: its operation failed)")) << text.Output.CStr();
+	}
+	const std::vector<FStringView> lines = SplitLines(text.Output);
+	EXPECT_NE(std::find(lines.begin(), lines.end(), "Repaired 0, refused 2"), lines.end()) << text.Output.CStr();
+	EXPECT_FALSE(text.Output.Contains("VCS002")) << text.Output.CStr();
+	EXPECT_TRUE(text.Output.Contains("cannot write '/Project/Textures2/Камінь.png.meta'")) << "what stopped it";
+	uint32 repairs = 0u;
+	for (const reflect::CDataTree& line : ParseJsonLines(json.Output))
+	{
+		if (JsonText(line, "kind") == "repair")
+		{
+			++repairs;
+			EXPECT_EQ(JsonText(line, "outcome"), "refused");
+			EXPECT_EQ(JsonText(line, "reason"), "its operation failed");
+		}
+	}
+	EXPECT_EQ(repairs, 2u) << json.Output.CStr();
+	EXPECT_EQ(platform::ReadFileText(meta), before);
+}
+
+// The same operation stops halfway where the folder of the second copy takes no new file, which nothing can ask beforehand: a
+// write puts a temporary file beside its target. Then a part is written, fix says that the next run finishes it, and it does.
+TEST_F(AssetToolRegistryTest, FixSaysOfARepairThatStoppedHalfwayThatTheNextRunFinishesIt)
+{
+	const std::filesystem::path content = ProjectDir / "Content";
+	const std::array<std::filesystem::path, 2u> files = { "Rock.png", std::filesystem::path("Skins") / "Skin.png" };
+	static constexpr FStringLiteral kGuids[] = {
+		"8f3b405c6d7e4f809b1c2d3e4f506172", "904c516d7e8f40918c2d3e4f50617283"
+	};
+	std::array<std::filesystem::path, 2u> metas;
+	for (size_t i = 0u; i < files.size(); ++i)
+	{
+		WritePng(content / "Twins" / files[i], 32u + static_cast<uint32>(i));
+		std::filesystem::path name = files[i];
+		name += ".meta";
+		WriteText(content / "Twins" / name, FString::Format("FormatVersion: 1\nGuid: {}\n", kGuids[i]));
+		metas[i] = content / "Twins2" / name;
+	}
+	std::error_code ec;
+	std::filesystem::copy(content / "Twins", content / "Twins2", std::filesystem::copy_options::recursive, ec);
+	ASSERT_FALSE(ec) << ec.message();
+	const auto isWritten = [&metas] (size_t Index)
+	{
+		return !platform::ReadFileText(metas[Index]).value_or(FString()).Contains(kGuids[Index]);
+	};
+	const auto runIcacls = [&content] (const std::vector<FString>& Change)
+	{
+		std::vector<FString> arguments = { FString::FromPath(content / "Twins2" / "Skins") };
+		arguments.insert(arguments.end(), Change.begin(), Change.end());
+		const std::filesystem::path windows = platform::GetEnvironmentPath("SystemRoot");
+		return test::RunProcess(windows / "System32" / "icacls.exe", arguments).ExitCode;
+	};
+	// Everyone, by the SID, which has the same text in every language: no new file in the folder.
+	ASSERT_EQ(runIcacls({ "/deny", "*S-1-1-0:(WD)" }), 0);
+	const test::SProcessResult halfway = RunOnProject({ "fix", "--json" });
+	ASSERT_EQ(runIcacls({ "/remove:d", "*S-1-1-0" }), 0);
+
+	EXPECT_EQ(halfway.ExitCode, 1) << halfway.Output.CStr() << halfway.Errors.CStr();
+	uint32 repairs = 0u;
+	for (const reflect::CDataTree& line : ParseJsonLines(halfway.Output))
+	{
+		if (JsonText(line, "kind") == "repair")
+		{
+			++repairs;
+			EXPECT_EQ(JsonText(line, "outcome"), "refused") << JsonText(line, "path").CStr();
+			EXPECT_EQ(JsonText(line, "reason"), "its operation stopped halfway, and the next run finishes it");
+		}
+		else if (JsonText(line, "kind") == "summary")
+		{
+			EXPECT_EQ(JsonInt(line, "repaired"), 0);
+			EXPECT_EQ(JsonInt(line, "refused"), 2);
+		}
+	}
+	EXPECT_GE(repairs, 2u) << halfway.Output.CStr();
+	EXPECT_TRUE(isWritten(0u)) << halfway.Output.CStr();
+	EXPECT_FALSE(isWritten(1u)) << halfway.Output.CStr();
+
+	const test::SProcessResult finished = RunOnProject({ "fix" });
+	EXPECT_EQ(finished.ExitCode, 0) << finished.Output.CStr() << finished.Errors.CStr();
+	EXPECT_TRUE(isWritten(1u)) << finished.Output.CStr();
 }
 
 // validate --staged, the pre-commit hook's check 6, over what a commit stages outside every mount's content, which the

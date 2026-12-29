@@ -226,6 +226,9 @@ private:
  *                   run that writes then ends with exit code 1 and MIG001 before the verb starts, while the
  *                   gate is on (assets::IsMigrationGateOn); a run that does not write runs, and the verbs
  *                   that report problems (scan, status, validate) report MIG001 among them.
+ *   bInEditor       the editor does it too, by a menu, a dialog or a button: a run that the mount's owner keeps
+ *                   out says then to give the command there, beside closing it. Core-Test has a list of the
+ *                   verbs of each kind, so a new verb that writes has to answer.
  */
 struct SCommandlet
 {
@@ -239,6 +242,7 @@ struct SCommandlet
 	FStringLiteral ReadOnlyOption;
 	FStringLiteral WriteOption;
 	bool bRunsBehind = false;
+	bool bInEditor = false;
 };
 
 

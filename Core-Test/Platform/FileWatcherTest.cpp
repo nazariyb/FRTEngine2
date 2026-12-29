@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "Containers/String.h"
+#include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
 #include "Platform/FileWatcher.h"
 #include "Platform/Platform.h"
@@ -384,8 +385,8 @@ TEST_F(FileWatcherTest, ADirectoryMovedInIsOneEventThatSaysItIsADirectory)
 	WriteText(outside / FStringView("Вкладене/b.txt").ToPath(), "b");
 	Start();
 
-	std::filesystem::rename(outside, File("Пакунок 包"), ec);
-	ASSERT_FALSE(ec);
+	FString error;
+	ASSERT_TRUE(platform::MoveFolderNoReplace(outside, File("Пакунок 包"), &error)) << error.CStr();
 	ASSERT_TRUE(Log->WaitFor([] (const auto& Events)
 	{
 		return Has(Events, platform::EFileEventKind::Added, "Пакунок 包");
@@ -476,9 +477,8 @@ TEST_F(FileWatcherTest, ARenamedRootIsLostAndComesBackWhenItsPathIsADirectoryAga
 
 	// Windows says nothing when a watched root is renamed (measured): the final-path check notices.
 	const std::filesystem::path renamed = Dir / FStringView("Перейменований").ToPath();
-	std::error_code ec;
-	std::filesystem::rename(Root, renamed, ec);
-	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
+	FString error;
+	ASSERT_TRUE(platform::MoveFolderNoReplace(Root, renamed, &error)) << error.CStr();
 	ASSERT_TRUE(Log->WaitFor([] (const auto& Events) { return HasKind(Events, platform::EFileEventKind::RootLost); }))
 		<< Describe(Log->Events).CStr();
 
@@ -488,8 +488,7 @@ TEST_F(FileWatcherTest, ARenamedRootIsLostAndComesBackWhenItsPathIsADirectoryAga
 	Log->Collect(200ms);
 	EXPECT_FALSE(Has(Log->Events, platform::EFileEventKind::Added, "a.txt")) << Describe(Log->Events).CStr();
 
-	std::filesystem::rename(renamed, Root, ec);
-	ASSERT_FALSE(ec);
+	ASSERT_TRUE(platform::MoveFolderNoReplace(renamed, Root, &error)) << error.CStr();
 	ASSERT_TRUE(Log->WaitFor([] (const auto& Events) { return HasKind(Events, platform::EFileEventKind::Overflow); }))
 		<< Describe(Log->Events).CStr();
 }

@@ -1523,13 +1523,45 @@ TEST(AssetBrowserTest, ANameFieldThatWasHiddenIsClosed)
 	world.ClickOn(world.TileAt(kRock2));
 	world.Do(BrowserAction_E::Rename);
 	world.Type("Mine");
+	EXPECT_TRUE(world.Browser.GetNameField().IsDrawn());
 	// Another tab stands in front, with Ctrl+Tab.
 	const std::function<void()> content = std::exchange(world.DrawContent, [] {});
-	world.Run(5u);
+	world.Run();
+	EXPECT_TRUE(world.Browser.GetNameField().IsOpen());
+	EXPECT_FALSE(world.Browser.GetNameField().IsDrawn()) << "not in the frame that did not show it";
+	world.Run(4u);
 	world.DrawContent = content;
 	world.Run(3u);
+	EXPECT_FALSE(world.Browser.GetNameField().IsDrawn()) << "nor once it is closed";
 	EXPECT_FALSE(world.Browser.GetNameField().IsOpen());
 	EXPECT_TRUE(world.Commands.empty());
+}
+
+// The frame that closes it has drawn it, and nothing may take it for one that is there still.
+TEST(AssetBrowserTest, ANameFieldIsNotDrawnAnyMoreAsSoonAsItIsClosed)
+{
+	FRT_TEST_MEMORY_POOL();
+	for (const ImGuiKey key : { ImGuiKey_Escape, ImGuiKey_Enter })
+	{
+		SCOPED_TRACE(ImGui::GetKeyName(key));
+		BrowserWorld_T world;
+		world.GoTo(kImages);
+		world.ClickOn(world.TileAt(kRock2));
+		world.Do(BrowserAction_E::Rename);
+		world.Type("Mine");
+		const ui::NameField_T& field = world.Browser.GetNameField();
+		ASSERT_TRUE(field.IsOpen());
+		EXPECT_TRUE(field.IsDrawn());
+		ImGui::GetIO().AddKeyEvent(key, true);
+		for (uint32 frame = 0u; frame < 5u && field.IsOpen(); ++frame)
+		{
+			world.Run();
+		}
+		EXPECT_FALSE(field.IsOpen());
+		EXPECT_FALSE(field.IsDrawn());
+		ImGui::GetIO().AddKeyEvent(key, false);
+		world.Run();
+	}
 }
 
 TEST(AssetBrowserTest, TheFolderThatIsShownIsRenamedWhereItsNameStands)

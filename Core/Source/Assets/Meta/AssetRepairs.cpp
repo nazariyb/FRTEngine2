@@ -1401,20 +1401,56 @@ struct SOpsOutput
 };
 
 
+// An op of a RunNow that stopped with a part written, for the next op of its writer to finish.
+struct HalfwayOp_D
+{
+	SGuid Id;
+	std::vector<SLifecycleAction> Actions;
+	std::vector<SDiagnostic> Problems;   // why it stopped
+};
+
+
 // Each op's actions into Report's AppliedActions or RefusedActions, before ApplyOps moves the refused ones away. A
 // stale op (the disk moved on since its plan) is in neither: ApplyOps counts it as neither, and the run that follows
-// plans it again from what is there now, so it was not run.
-void RecordOutcomes (const SOpsOutput& Output, SRepairReport& Report)
+// plans it again from what is there now, so it was not run. One that stopped halfway, which ApplyOps takes for stale too, waits
+// in InOutHalfway: its actions are applied once an op of a later round has finished it.
+void RecordOutcomes (const SOpsOutput& Output, SRepairReport& Report, std::vector<HalfwayOp_D>& InOutHalfway)
 {
 	for (const SOpResult& result : Output.Results)
 	{
+		if (const std::shared_ptr<const RolledOp_D>& rolled = result.Result.Report.Rolled; rolled != nullptr)
+		{
+			const auto finished = std::find_if(
+				InOutHalfway.begin(), InOutHalfway.end(),
+				[&rolled] (const HalfwayOp_D& Op) { return Op.Id == rolled->Entry.Op.Id; });
+			if (finished != InOutHalfway.end())
+			{
+				// With a file that it left as it was, the next round plans what is still to do.
+				if (!rolled->Report.bStale)
+				{
+					Report.Applied += static_cast<uint32>(finished->Actions.size());
+					Report.AppliedActions.insert(
+						Report.AppliedActions.end(), finished->Actions.begin(), finished->Actions.end());
+				}
+				InOutHalfway.erase(finished);
+			}
+		}
 		if (result.Result.Report.bStale)
 		{
+			if (result.Result.Report.bLeftUnfinished)
+			{
+				InOutHalfway.push_back(HalfwayOp_D { result.Result.Op.Id, result.Actions, result.Result.Problems });
+			}
 			continue;
 		}
 		const bool bApplied = result.Result.Vcs.Error == EVcsError::None;
 		std::vector<SLifecycleAction>& into = bApplied ? Report.AppliedActions : Report.RefusedActions;
 		into.insert(into.end(), result.Actions.begin(), result.Actions.end());
+		if (!bApplied && result.Result.Report.bRefusedByVcs)
+		{
+			Report.VcsRefusedActions.insert(
+				Report.VcsRefusedActions.end(), result.Actions.begin(), result.Actions.end());
+		}
 	}
 }
 
@@ -3448,20 +3484,34 @@ bool CAssetRepairs::Settle (uint64 NowMs, double TimeoutSeconds)
 	return false;
 }
 
+
+namespace
+{
+[[nodiscard]] bool HasAction (std::span<const SLifecycleAction> Actions, FStringView Key)
+{
+	return std::any_of(
+		Actions.begin(), Actions.end(), [&] (const SLifecycleAction& Done) { return MakeActionKey(Done) == Key; });
+}
+}
+
+
 ERepairOutcome GetRepairOutcome (const SRepairReport& Report, const SLifecycleAction& Action)
 {
 	const FString key = MakeActionKey(Action);
-	const auto contains = [&] (std::span<const SLifecycleAction> Actions)
-	{
-		return std::any_of(
-			Actions.begin(), Actions.end(), [&] (const SLifecycleAction& Done) { return MakeActionKey(Done) == key; });
-	};
 	// Applied first: an action refused in one round and applied in a later one was applied.
-	if (contains(Report.AppliedActions))
+	if (HasAction(Report.AppliedActions, key))
 	{
 		return ERepairOutcome::Applied;
 	}
-	return contains(Report.RefusedActions) ? ERepairOutcome::Refused : ERepairOutcome::NotRun;
+	return HasAction(Report.RefusedActions, key) ? ERepairOutcome::Refused : ERepairOutcome::NotRun;
+}
+
+FStringView DescribeRefusal (const SRepairReport& Report, const SLifecycleAction& Action)
+{
+	const FString key = MakeActionKey(Action);
+	return HasAction(Report.HalfwayActions, key) ? "its operation stopped halfway, and the next run finishes it"
+		: HasAction(Report.VcsRefusedActions, key) ? "VCS002"
+		: "its operation failed";
 }
 
 SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)
@@ -3496,6 +3546,7 @@ SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)
 		mounts = impl.HasWriter() ? impl.GetWritableMounts() : impl.GetAllMounts();
 	}
 	const bool bHold = Options.bCommand ? false : impl.ComputeHold(now);
+	std::vector<HalfwayOp_D> halfway;
 	for (uint32 round = 0u; round < MaxCommandRounds; ++round)
 	{
 		std::shared_ptr<SCycleInput> input = impl.MakeInput(now, Options.bCommand, bHold, !Options.bDryRun);
@@ -3513,7 +3564,7 @@ SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)
 			break;
 		}
 		SOpsOutput ops = impl.RunOpsNow(std::move(output.Ops));
-		RecordOutcomes(ops, report);
+		RecordOutcomes(ops, report, halfway);
 		uint32 applied = 0u;
 		uint32 refused = 0u;
 		impl.ApplyOps(ops, applied, refused);
@@ -3522,6 +3573,31 @@ SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)
 		if (!ops.Set.Touched.IsEmpty())
 		{
 			(void)impl.Desc.Host->ScanNow(ops.Set.Touched);
+		}
+	}
+	for (const HalfwayOp_D& op : halfway)
+	{
+		bool bTold = false;
+		for (const SLifecycleAction& action : op.Actions)
+		{
+			// The rest of it may have been planned again and refused, for it could not be finished first: the refusal says why.
+			if (HasAction(report.RefusedActions, MakeActionKey(action)))
+			{
+				bTold = true;
+			}
+			else
+			{
+				report.RefusedActions.push_back(action);
+				++report.Refused;
+			}
+			report.HalfwayActions.push_back(action);
+		}
+		// Where all that is left is no repair of its own (a document's references, once each meta has its new GUID), no later
+		// round had anything to refuse.
+		for (SDiagnostic problem : bTold ? std::vector<SDiagnostic>() : op.Problems)
+		{
+			problem.Severity = ESeverity::Error;   // also where the op was stale when it stopped: a part of it is written
+			report.Problems.push_back(std::move(problem));
 		}
 	}
 	impl.bDirty = false;
