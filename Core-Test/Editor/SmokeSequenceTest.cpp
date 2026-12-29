@@ -4,6 +4,7 @@
 // - what a step waits for is asked from the frame after its start on, since until then it may seem to hold;
 // - a step that is done in the frame in which its time is up has passed; one that is not fails, and those after it are named
 //   and never started;
+// - a step that is late says how things stand then, if it can;
 // - the step that closes the editor is the last whatever the order of Add, waits for CloseEditor, is not started after a
 //   failure, and fails like any other when the editor is still there after its time.
 #include <gtest/gtest.h>
@@ -140,6 +141,50 @@ TEST(SmokeSequence, AStepThatIsNotDoneInTimeFailsAndTheOnesAfterItAreNamedAndNev
 	EXPECT_FALSE(run.CloseEditor(12.0));
 	run.Update(13.0);
 	EXPECT_TRUE(run.Take().empty());
+}
+
+TEST(SmokeSequence, AStepThatIsLateSaysHowThingsStandThen)
+{
+	SequenceRun_T run;
+	const bool bNever = false;
+	const bool bAlways = true;
+	FString state = "nothing is given yet";
+	uint32 asked = 0u;
+	const auto describe = [&state, &asked]
+	{
+		++asked;
+		return state;
+	};
+	SmokeStep_D done = run.MakeStep("the first", bAlways);
+	done.Describe = describe;
+	run.Sequence.Add(std::move(done));
+	SmokeStep_D late = run.MakeStep("the second", bNever, 2.0);
+	late.Describe = describe;
+	run.Sequence.Add(std::move(late));
+
+	run.Update(1.0);
+	run.Update(2.0);
+	run.Update(3.0);
+	run.Update(4.0);
+	EXPECT_EQ(asked, 0u) << "a step in time is not asked, however long it still has";
+	(void)run.Take();
+	state = "a dialog is open";
+	run.Update(5.0);
+	EXPECT_EQ(run.Take(), (Lines_D { "FAIL the second: not within 2 s; a dialog is open" }));
+	EXPECT_EQ(asked, 1u);
+}
+
+TEST(SmokeSequence, AStepThatIsLateAndHasNothingToSaySaysOnlyThat)
+{
+	SequenceRun_T run;
+	const bool bNever = false;
+	SmokeStep_D late = run.MakeStep("the only one", bNever, 2.0);
+	late.Describe = [] { return FString(); };
+	run.Sequence.Add(std::move(late));
+	run.Update(1.0);
+	(void)run.Take();
+	run.Update(3.0);
+	EXPECT_EQ(run.Take(), (Lines_D { "FAIL the only one: not within 2 s" }));
 }
 
 TEST(SmokeSequence, AStepThatIsDoneInTheFrameInWhichItsTimeIsUpHasPassed)

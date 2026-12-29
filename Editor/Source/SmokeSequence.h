@@ -30,6 +30,8 @@ struct SmokeStep_D
 	 * run like any other; IsDone and Finish are not asked.
 	 */
 	bool bClosesEditor = false;
+	// How things stand, asked when the step was not done in time: it follows in the line that says so. Empty: nothing does.
+	std::function<FString()> Describe;
 };
 
 

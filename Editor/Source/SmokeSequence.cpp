@@ -59,7 +59,10 @@ void SmokeSequence_T::Update (double Now, Check_T Check, Log_T Log)
 	{
 		return;
 	}
-	Check(false, FString::Format("{}: not within {} s", step.Name, step.TimeoutSeconds));
+	const FString state = step.Describe ? step.Describe() : FString();
+	Check(
+		false,
+		FString::Format("{}: not within {} s{}{}", step.Name, step.TimeoutSeconds, state.IsEmpty() ? "" : "; ", state));
 	for (size_t i = Current + 1u; i < Steps.size(); ++i)
 	{
 		Log(FString::Format("  not run: {}", Steps[i].Name));

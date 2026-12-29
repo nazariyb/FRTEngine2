@@ -45,7 +45,6 @@
 #include "Input/InputSystem.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
-#include "Platform/Timestamp.h"
 #include "Reflect/DataTreeYaml.h"
 #include "UI/Assets/AssetBrowser.h"
 #include "UI/Assets/AssetPane.h"
@@ -87,8 +86,6 @@ constexpr FStringLiteral kDuckMaterialGuid = "a5737728d59f41aa91114cc08654f84b";
 
 // Building a model again, and loading what it changes.
 constexpr double kBuildSeconds = 120.0;
-// A step that waits this long says for what.
-constexpr double kTellAfterSeconds = 10.0;
 
 // Two pictures of one pixel, a red and a blue one: two files of the same name are told apart by their bytes.
 constexpr uint8 kRedPng[] = {
@@ -298,6 +295,8 @@ private:
 	[[nodiscard]] uint32 FindSlot (const SAssetId& Model, const SAssetId& Material) const;
 	// Nothing is asked, planned, written or read any more.
 	[[nodiscard]] bool IsQuiet () const;
+	// All that a step may wait for, for the line of one that was not done in time.
+	[[nodiscard]] FString DescribeState () const;
 
 	// ---- steps ----
 	void Do (
@@ -343,8 +342,6 @@ private:
 	void ReadFrame ();
 	// The registry reads the run's folder again when a command that is over deleted files there.
 	void TellOfDeleted ();
-	// A step that takes long says once what it waits for.
-	void TellOfWaiting ();
 
 	// ---- the parts ----
 	void AddCreate ();
@@ -374,8 +371,6 @@ private:
 	uint64 Ticket = 0u;   // of the command that was given
 	uint32 Stage = 0u;
 	bool bButton = false;   // the mouse button is down
-	double Began = 0.0;
-	bool bToldOfWaiting = false;
 
 	// ---- what a part hands from one step to the next ----
 	SAssetId Made;
@@ -491,6 +486,68 @@ bool BrowserSmoke_T::IsQuiet () const
 	return !Context.Dialogs.IsOpen() && !Context.Dialogs.IsWorking() && Commands.CountCommands() == 0u
 		&& !Context.Documents.HasPending() && (repairs == nullptr || !repairs->IsWorking()) && Registry.IsIdle()
 		&& Registry.AreRecordsSettled();
+}
+
+FString BrowserSmoke_T::DescribeState () const
+{
+	const auto name = [this] (const SelectionEntry_D& Entry)
+	{
+		const FString path = PathOf(Entry.Asset);
+		return !path.IsEmpty() ? path : !Entry.Path.IsEmpty() ? Entry.Path : FString("nothing");
+	};
+	const assets::CAssetRepairs* const repairs = Registry.GetRepairs();
+	FString text = FString::Format(
+		"{} command(s) under way, the last says '{}'", Commands.CountCommands(), Commands.GetStatus().Text);
+	text.Append(Context.Dialogs.IsOpen() || Context.Dialogs.IsWorking() ? "; a dialog is open" : "")
+		.Append(Context.Dialogs.HasAnswer() ? "; an answer to a dialog was not taken" : "")
+		.Append(Context.Documents.HasPending() ? "; a document has something to do" : "")
+		.Append(repairs != nullptr && repairs->IsWorking() ? "; the project's writer works" : "")
+		.Append(!Registry.IsIdle() || !Registry.AreRecordsSettled() ? "; the registry works" : "")
+		.Append(!GetBuilds().IsIdle() ? "; something is being built" : "")
+		.Append(!Engine.GetRenderer()->GetScene().IsStreamingIdle() ? "; something is being loaded" : "")
+		.Append(Engine.GetRenderer()->HasPendingCaptures() ? "; a picture is being written" : "");
+
+	const ImGuiIO& io = ImGui::GetIO();
+	text += ImGui::IsMousePosValid()
+		? FString::Format("; the mouse is at {:.0f} {:.0f}", io.MousePos.x, io.MousePos.y)
+		: FString("; the mouse is nowhere");
+	text += FString::Format(
+		"{}{}, the keyboard is in {}", ImGui::IsMouseDown(ImGuiMouseButton_Left) ? ", its button down" : "",
+		ImGui::GetDragDropPayload() != nullptr ? ", with something dragged" : "",
+		io.WantTextInput ? "a text field"
+			: Editor.GetContentBrowser().HasFocus() ? "the browser"
+			: "neither the browser nor a text field");
+	if (const ui::AssetBrowser_T* const browser = GetBrowser())
+	{
+		const ui::AssetPane_T& pane = browser->GetPane();
+		text += FString::Format(
+			"; the browser shows {} folder(s) and {} asset(s) of {} for '{}'", pane.GetFolderCount(),
+			pane.GetAssetCount(), pane.GetShownSearch().Folder, pane.GetShownSearch().Text);
+		text.Append(pane.GetError().IsEmpty() ? "" : ", with the error ").Append(pane.GetError());
+	}
+	const std::vector<SelectionEntry_D>& selected = Context.Selection.GetEntries();
+	text += FString::Format(
+		"; {} selected, first {}; the inspector shows {}", selected.size(),
+		selected.empty() ? FString("nothing") : name(selected.front()),
+		name({ Editor.GetInspector().GetTarget().Id, {} }));
+	if (Picker != nullptr)
+	{
+		text += FString::Format("; the picker marks {}", name({ Picker->GetMarked(), {} }));
+	}
+
+	text += FString::Format("; the registry has in {}:", kRunFolder);
+	for (const auto& [asset, path] : ListAssets(kRunFolder))
+	{
+		text.Append(" ").Append(path);
+	}
+	text += "; on the disk are there:";
+	const std::filesystem::path folder = FileOf(kRunFolder);
+	std::error_code ec;
+	for (std::filesystem::recursive_directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+	{
+		text.Append(" /").Append(FString::FromPath(it->path().lexically_relative(folder), EPathStyle::Generic));
+	}
+	return text.Append(Wrong.IsEmpty() ? "" : "; before that: ").Append(Wrong);
 }
 
 
@@ -731,8 +788,6 @@ void BrowserSmoke_T::Take (SmokeSequence_T& Sequence)
 		// Its first function holds what all of them work with. One of the two runs in every frame.
 		step.Start = [self = shared_from_this(), start = std::move(step.Start)]
 		{
-			self->Began = platform::TimestampToSeconds(platform::ReadTimestamp());
-			self->bToldOfWaiting = false;
 			self->DrawPicker();
 			if (start)
 			{
@@ -743,13 +798,9 @@ void BrowserSmoke_T::Take (SmokeSequence_T& Sequence)
 		{
 			DrawPicker();
 			TellOfDeleted();
-			const bool bDone = !isDone || isDone();
-			if (!bDone)
-			{
-				TellOfWaiting();
-			}
-			return bDone;
+			return !isDone || isDone();
 		};
+		step.Describe = [this] { return DescribeState(); };
 		Sequence.Add(std::move(step));
 	}
 	Steps.clear();
@@ -765,29 +816,6 @@ void BrowserSmoke_T::TellOfDeleted ()
 	Want(
 		Registry.ScanPathsSynchronous(std::span(&folder, 1u), 20.0),
 		"the registry does not read the run's folder again");
-}
-
-void BrowserSmoke_T::TellOfWaiting ()
-{
-	if (bToldOfWaiting || platform::TimestampToSeconds(platform::ReadTimestamp()) - Began < kTellAfterSeconds)
-	{
-		return;
-	}
-	bToldOfWaiting = true;
-	const assets::CAssetRepairs* const repairs = Registry.GetRepairs();
-	FString line = FString::Format(
-		"  waits {} command(s), the last says '{}'", Commands.CountCommands(), Commands.GetStatus().Text);
-	line.Append(Context.Dialogs.IsOpen() || Context.Dialogs.IsWorking() ? "; a dialog" : "")
-		.Append(Context.Documents.HasPending() ? "; a document" : "")
-		.Append(repairs != nullptr && repairs->IsWorking() ? "; the project's writer" : "")
-		.Append(!Registry.IsIdle() || !Registry.AreRecordsSettled() ? "; the registry" : "")
-		.Append(!GetBuilds().IsIdle() ? "; a build" : "");
-	for (const auto& [asset, path] : ListAssets(kRunFolder))
-	{
-		line.Append("; ").Append(path);
-	}
-	line.Append(Wrong.IsEmpty() ? "" : "; before that: ").Append(Wrong);
-	Test.Log(line);
 }
 
 void BrowserSmoke_T::DrawPicker ()
