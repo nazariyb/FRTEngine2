@@ -132,8 +132,9 @@ struct CodeReading_D
 
 
 /**
- * The table, kept current in a live host: the files are read on a worker, one again only when its size or time changed, and
- * nothing is cached on disk. Until the first scan has ended it answers "nothing known", which is no answer about a use.
+ * The table, kept current in a live host: the files are read on a worker, one again only when its size or time changed or
+ * another file took its place, and nothing is cached on disk. Until the first scan has ended it answers "nothing known",
+ * which is no answer about a use.
  *
  * Main thread only, every function. The registry and the pool must outlive it, or its Quiesce. Tools, which have no frame,
  * scan with the function that this one's workers run (CodeUseScan.h).

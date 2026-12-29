@@ -553,7 +553,8 @@ private:
 	{
 		FString name = FString::FromPath(Path, EPathStyle::Generic);
 		const CodeFile_D* const known = Find(name);
-		if (known != nullptr && known->Size == Stat.Size && known->LastWriteTime == Stat.LastWriteTime)
+		if (known != nullptr && known->Size == Stat.Size && known->LastWriteTime == Stat.LastWriteTime
+			&& known->Identity == Stat.Identity)
 		{
 			Scan.Files.emplace(std::move(name), *known);
 			return;
@@ -577,7 +578,9 @@ private:
 				{
 					break;
 				}
-				CodeFile_D file { Stat.Size, Stat.LastWriteTime, hash::HashContent(text.View().AsBytes()), {} };
+				CodeFile_D file {
+					Stat.Size, Stat.LastWriteTime, Stat.Identity, hash::HashContent(text.View().AsBytes()), {}
+				};
 				file.Uses = ScanCodeUses(text);
 				for (CodeUse_D& use : file.Uses)
 				{
