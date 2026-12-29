@@ -447,7 +447,8 @@ private:
 	void Report (FStringLiteral Part, std::function<FString()> Facts);
 
 	// ---- in every frame of a step ----
-	// Drawn is what the editor writes in the frame that begins, its dialogs included.
+	// Drawn is what the editor writes in the frame that begins, its dialogs included, and also what has no room on the screen:
+	// while ImGui copies words it leaves nothing out.
 	void ReadFrame ();
 
 	// ---- the parts ----
@@ -1537,25 +1538,44 @@ void BrowserSmoke_T::AddProblems ()
 		// Other rows would push it out of what the panel has room for.
 		panel.SetFilter({ .Folder = FString(kRunFolder) });
 		ImGui::SetWindowFocus(CAssetProblemsPanel::Name);
-		Drawn.Clear();
+		Stage = 0u;
 	}, [this, broken]
 	{
 		const CAssetProblemsPanel& panel = Editor.GetProblemsPanel();
+		const bool bRead = std::exchange(Stage, 0u) != 0u;   // Drawn has the words of the last frame
 		Missing = CompareProblems();
 		if (!IsQuiet() || !Missing.IsEmpty())
 		{
 			return false;
 		}
-		// The header of the file, and below it the line with the code.
-		const uint32 file = Drawn.Find(assets::GetMountPathLeaf(broken));
-		if (file != FStringView::NotFound && Drawn.View().Mid(file).Contains(FormatDiagnosticCode(assets::kRef001)))
+		if (bRead)
 		{
-			return true;
+			// The header of the file, and below it the line with the code.
+			const uint32 file = Drawn.Find(assets::GetMountPathLeaf(broken));
+			if (file != FStringView::NotFound && Drawn.View().Mid(file).Contains(FormatDiagnosticCode(assets::kRef001)))
+			{
+				return true;
+			}
 		}
-		Missing = FString::Format(
-			"the row of the broken material in what is drawn (the problems panel {}, and drew {} row(s) when it last showed)",
-			panel.bOpen ? "is open" : "is closed", panel.GetRowsDrawn());
-		ReadFrame();
+		else
+		{
+			// The last frame was an ordinary one: it drew only the rows that have room on the screen.
+			size_t rows = 0u;
+			for (const assets::SProblemGroup& group : panel.GetGroups())
+			{
+				rows += 1u + group.Entries.size();
+			}
+			if (panel.GetRowsDrawn() < rows)
+			{
+				Missing = FString::Format(
+					"room for the row of the broken material: the problems panel drew {} of {} rows",
+					panel.GetRowsDrawn(), rows);
+				return false;
+			}
+			Stage = 1u;
+			ReadFrame();
+		}
+		Missing = "the row of the broken material among the words that the editor draws";
 		return false;
 	}, [this]
 	{
