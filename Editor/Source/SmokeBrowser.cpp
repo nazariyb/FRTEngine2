@@ -1747,6 +1747,14 @@ void BrowserSmoke_T::AddDrag ()
 
 void BrowserSmoke_T::AddKeysBesideDialogs ()
 {
+	// Where Delete means something: a key that goes nowhere would leave the file alone too.
+	const auto canDelete = [this]
+	{
+		return IsDrawn(Other) && Editor.GetContentBrowser().HasFocus() && Context.Selection.IsSelected({ Other, {} });
+	};
+	GoTo(
+		"browser dialog: the browser is drawn and has the keyboard", FString(kRunFolder), "",
+		[this] { return IsDrawn(Other) && Editor.GetContentBrowser().HasFocus(); });
 	Do("browser dialog: one is open", [this]
 	{
 		// Busy: it waits for something, so that no answer closes it before the key comes.
@@ -1768,10 +1776,41 @@ void BrowserSmoke_T::AddKeysBesideDialogs ()
 				&& Commands.GetStatus().Ticket == TicketBefore,
 			"Delete gave a command beside the dialog");
 		Context.Dialogs.ShutDown();
-	}, [this] { return IsQuiet(); }, [this] { Want(IsOnDisk(PathOf(Other)), "the selected asset is gone"); });
-	Report(
-		"browser dialog",
-		[this] { return FString::Format("Delete left {} alone while a dialog was open", PathOf(Other)); });
+	}, [this, canDelete] { return IsQuiet() && canDelete(); }, [this]
+	{
+		Want(IsOnDisk(PathOf(Other)), "the selected asset is gone");
+		Context.Dialogs.SetAttended(true);   // the next dialog stays until it was read
+	});
+	Press(
+		"browser dialog: Delete is pressed once more, and asks", kDelete, false,
+		[this] { return Context.Dialogs.IsOpen(); });
+	Do("browser dialog: it asks about the selected asset", [this] { Drawn.Clear(); }, [this]
+	{
+		const FString title = FString::Format("Delete 1 asset: {}", assets::GetMountPathLeaf(PathOf(Other)));
+		const bool bAsked = Drawn.Contains(title);
+		Missing = bAsked ? FString() : FString::Format("a dialog '{}'", title);
+		if (!bAsked)
+		{
+			ReadFrame();
+		}
+		return bAsked;
+	}, [this]
+	{
+		Context.Dialogs.Answer({ .Button = "Cancel" });
+		Context.Dialogs.SetAttended(false);
+	});
+	Do("browser dialog: \"Cancel\" keeps it", {}, [this] { return IsQuiet() && !Context.Dialogs.HasAnswer(); }, [this]
+	{
+		Want(
+			Commands.GetStatus().Ticket == TicketBefore && IsOnDisk(PathOf(Other)),
+			"the asset was deleted after \"Cancel\"");
+	});
+	Report("browser dialog", [this]
+	{
+		return FString::Format(
+			"Delete left {} alone while a dialog was open; without one it asked, and \"Cancel\" kept the file",
+			PathOf(Other));
+	});
 
 	const auto isOpen = [this] (const SAssetId& Asset)
 	{

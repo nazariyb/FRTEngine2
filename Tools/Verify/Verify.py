@@ -3134,7 +3134,8 @@ class Gate:
         ('the drag onto a folder', False, re.compile(
             r'^\[smoke\]\s+ok\s+browser drag: /Project/\S+ stayed where it was after Esc, and is /Project/\S+ after the drop\s*$', re.MULTILINE)),
         ('Delete beside a dialog', False, re.compile(
-            r'^\[smoke\]\s+ok\s+browser dialog: Delete left /Project/\S+ alone while a dialog was open\s*$', re.MULTILINE)),
+            r'^\[smoke\]\s+ok\s+browser dialog: Delete left /Project/\S+ alone while a dialog was open; without one it asked, and '
+            r'"Cancel" kept the file\s*$', re.MULTILINE)),
         ('Ctrl+T and a picker', False, re.compile(
             r'^\[smoke\]\s+ok\s+browser open: Ctrl\+T, a name and Enter in the editor\'s own picker opened /Project/\S+\s*$', re.MULTILINE)),
         ('the closing that a refused save stops', False, re.compile(

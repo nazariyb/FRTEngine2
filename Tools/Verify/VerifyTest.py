@@ -1565,7 +1565,8 @@ class SmokeBrowserLines(unittest.TestCase):
                 'back with its bytes',
         'drag': 'browser drag: /Project/SmokeBrowser/M_Keys.frt stayed where it was after Esc, and is /Project/SmokeBrowser/Box/M_Keys.frt after the '
                 'drop',
-        'dialog': 'browser dialog: Delete left /Project/SmokeBrowser/M_Picked.frt alone while a dialog was open',
+        'dialog': 'browser dialog: Delete left /Project/SmokeBrowser/M_Picked.frt alone while a dialog was open; without one it asked, and '
+                  '"Cancel" kept the file',
         'open': "browser open: Ctrl+T, a name and Enter in the editor's own picker opened /Project/SmokeBrowser/Box/M_Keys.frt",
         'closing': 'browser closing: "Save and close" could not save /Project/SmokeBrowser/M_Picked.frt (it changed on disk since it was read), so the '
                    'dialog came again; after "Cancel" the editor is open',
@@ -1638,7 +1639,8 @@ class SmokeBrowserLines(unittest.TestCase):
                 ('problems', 'the 1 asset', 'the 0 asset'), ('problems', 'REF001', 'REF002'), ('problems', ' by itself', ''),
                 ('problems', 'draws REF001', 'lists REF001'), ('keys', 'Ctrl+Z moved it back', 'Ctrl+Z did nothing'),
                 ('keys', ' with its bytes', ''),
-                ('drag', 'stayed where it was', 'moved'), ('dialog', 'alone', 'gone'), ('open', "the editor's own picker opened", "a picker of the run's own opened"),
+                ('drag', 'stayed where it was', 'moved'), ('dialog', 'alone', 'gone'), ('dialog', '; without one it asked, and "Cancel" kept the file', ''),
+                ('dialog', 'kept the file', 'deleted the file'), ('open', "the editor's own picker opened", "a picker of the run's own opened"),
                 ('closing', 'changed on disk', 'is read-only'), ('closing', 'the editor is open', 'the editor is closed'),
                 ('clean-up', 'is gone', 'is there'), ('clean-up', 'every other file is', 'not every other file is'), ('clean-up', 'the 9 files', 'the 0 files')):
             with self.subTest(part=part, new=new):

@@ -4805,8 +4805,9 @@ with `-Editor:SmokeTestEdits=1` it creates, imports, renames, moves, replaces, d
 commands whose dialogs get their answers beforehand, and compares the bytes of every file of the project's content after
 each undo. With a broken material in the project it brings the problems panel to the front and waits until the panel, by its
 own refresh, lists what `validate` finds and draws the material's row. It then renames, drags and opens by keys and mouse
-messages posted to the editor's own window, and closes the editor twice: a save that is refused keeps it open, and "Discard
-all and close" ends the run with exit code 0.
+messages posted to the editor's own window. Delete does nothing to the selected asset while a dialog is open, and without one
+it asks. The run closes the editor twice: a save that is refused keeps it open, and "Discard all and close" ends it with
+exit code 0.
 `-Editor:SmokeTestBrowser=1` runs these steps alone, and fails when the run may not write the copy or
 `Content/SmokeBrowser` is there already. What the commands delete goes to the copy's `Local/SmokeTest/Trash`, not to the
 Recycle Bin. A step that is not done in time says how things stand: the commands, the dialog, the mouse and the
