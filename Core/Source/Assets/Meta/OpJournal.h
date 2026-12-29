@@ -130,6 +130,9 @@ struct SOpJournalContents
 	std::optional<SOpJournalEntry> Unfinished;   // begun, every step logged, no End
 	// Not empty: that op stopped because of something that a person has to look at first, in a sentence (COpJournal::Hold).
 	FString Held;
+	// Of that op, by step: noted as done (COpJournal::Note), and not as undone since. Empty where nothing was noted, as in the
+	// log of an engine that notes nothing.
+	std::vector<bool> Done;
 	bool bEmpty = true;          // no byte at all
 	bool bDroppedTail = false;   // bytes after the last whole frame, or an op whose frames were incomplete
 	// The log cannot be read, because a frame in the middle of it is damaged. Nobody can finish that op or say what it did:
@@ -162,6 +165,9 @@ public:
 	// that holds anything first, since a reader stops at a torn tail and would never reach the frames after it
 	// (CAssetWriter::Run does).
 	bool Begin (const SOpJournalEntry& Entry, FString* OutError = nullptr);
+	// Notes, not flushed, that a step of the op Begin logged is done, or is undone again. A process that ends does not lose it,
+	// a power cut may: then a step is done that the log does not know of, which is no harm.
+	bool Note (const SGuid& OpId, size_t Step, bool bDone, FString* OutError = nullptr);
 	// Notes, flushed, that the op Begin logged has stopped for Why: nothing finishes it by itself from then on, no start and
 	// no later op. A person goes on with it or ends it.
 	bool Hold (const SGuid& OpId, FStringView Why, FString* OutError = nullptr);

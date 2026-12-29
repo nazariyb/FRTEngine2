@@ -242,6 +242,10 @@ void OpWatch_T::After (size_t Step)
 	const WatchedStep_D& step = Steps[Step];
 	State_D& state = States[Step];
 	state.bDone = true;
+	if (OnStep)
+	{
+		OnStep(Step, true);
+	}
 	if (!MakesFile(*step.Step))
 	{
 		return;
@@ -274,6 +278,10 @@ void OpWatch_T::After (size_t Step)
 void OpWatch_T::AfterBack (size_t Step)
 {
 	States[Step] = { StatFile(Steps[Step].From), std::nullopt, false };
+	if (OnStep)
+	{
+		OnStep(Step, false);
+	}
 }
 
 VcsFailure_E OpWatch_T::OnFailure (size_t Step)

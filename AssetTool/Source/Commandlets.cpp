@@ -24,6 +24,7 @@ constexpr FStringLiteral QueryOptions[] = { "rows", "columns", "limit", "cooked"
 constexpr FStringLiteral ReferencersOptions[] = { "transitive" };
 constexpr FStringLiteral DumpOptions[] = { "text", "mount", "target", "cooked" };
 constexpr FStringLiteral ValidateOptions[] = { "staged", "quick", "fix" };
+constexpr FStringLiteral kFixOptions[] = { "retry", "abandon" };
 constexpr FStringLiteral MigrateOptions[] = { "all", "dry-run", "material-uses" };
 // No --references (M7 decision 17): `migrate material-refs` converts legacy references, so it is an unknown option.
 constexpr FStringLiteral ResaveOptions[] = { "metas", "redirected", "type", "drop-unknown" };
@@ -151,15 +152,17 @@ constexpr SCommandlet Commandlets[] = {
 		"says what it could not check; "
 		"--staged only what the VCS has staged, --quick hashes nothing for the lifecycle and reads no text source but the paths asked for "
 		"(the scan still hashes new and changed files), --fix applies the safe repairs first (as fix); exit 1 on an error, "
-		"with --ci also on a warning",
+		"with --ci also on a warning; an unfinished operation that waits for a person is an error (fix --retry, fix --abandon)",
 		true, ValidateOptions, false, true, {}, "fix", false, true
 	},
 	{
 		"fix", &RunFix,
 		"fix [paths]: validate --fix: creates missing metas, restores verified copies, fixes a meta's case, re-GUIDs "
 		"duplicates (with Safety.AutoResolveDuplicates; a .frt copy's references to the other copies follow), pins the row a REF002 names "
-		"and appends the id ledger (Safety.IdLedger), then prints what remains; never relinks, aliases or rewrites a meta by hand",
-		true, {}, false, false, {}, {}, false, true
+		"and appends the id ledger (Safety.IdLedger), then prints what remains; never relinks, aliases or rewrites a meta by hand; "
+		"fix --retry: goes on with an operation that was interrupted, with the files that are there now, and does nothing else; "
+		"fix --abandon: ends it where it stands and leaves every file as it is",
+		true, kFixOptions, false, false, {}, {}, false, true
 	},
 	{
 		"new-meta", &RunNewMeta,

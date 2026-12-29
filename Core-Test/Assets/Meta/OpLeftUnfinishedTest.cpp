@@ -1,0 +1,349 @@
+// An operation that an earlier run left unfinished, and what becomes of it at the next start (CAssetWriter::FinishByItself):
+// it is finished where the tree is as that run left it, or was only worked in since, and it waits for a person where somebody
+// has put the tree back, by `git reset --hard` or by hand. And how such an operation is named to a person (OpSummary.h).
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include "AssetWriterTestUtils.h"
+#include "TestCommon.h"
+
+#include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/OpJournal.h"
+#include "Assets/Meta/OpSummary.h"
+#include "Containers/String.h"
+#include "Platform/FileMove.h"
+#include "Platform/FileSystem.h"
+
+using namespace frt;
+using namespace frt::assets;
+using frt::test::meta::CopyStep;
+using frt::test::meta::CWriterTree;
+using frt::test::meta::FileStep;
+using frt::test::meta::MakeOp;
+using frt::test::meta::PathStep;
+using frt::test::meta::RewriteStep;
+using frt::test::meta::WriteStep;
+
+
+namespace
+{
+constexpr uint32 kFiles = 6u;
+
+FString GetText (uint32 File)
+{
+	return FString::Format("вміст {}", File);
+}
+
+FString GetPath (FStringView Folder, uint32 File)
+{
+	return FString::Format("/Project/{}/{}.txt", Folder, File);
+}
+
+
+class OpLeftUnfinishedTest_T : public ::testing::Test
+{
+protected:
+	virtual void SetUp () override
+	{
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			Tree.Write(GetPath("Каміння", file), GetText(file));
+		}
+	}
+
+	// The move of the whole folder, as the editor plans it.
+	[[nodiscard]] static SAssetOp MakeMove ()
+	{
+		std::vector<SAssetOpStep> steps = { PathStep(EAssetOpStep::MakeFolder, "/Project/Склад") };
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			steps.push_back(
+				FileStep(EAssetOpStep::Move, GetPath("Каміння", file), GetText(file), GetPath("Склад", file)));
+		}
+		steps.push_back(PathStep(EAssetOpStep::RemoveEmptyFolder, "/Project/Каміння"));
+		return MakeOp(std::move(steps));
+	}
+
+	// Op as a killed process leaves it, with its first Steps steps done.
+	void LeaveUnfinished (const SAssetOp& Op, size_t Steps)
+	{
+		const std::unique_ptr<CAssetWriter> killed = Tree.MakeWriter();
+		killed->SetStopAfterStepForTest(Steps);
+		SAssetWriteReport report;
+		(void)killed->Run(Op, report);
+		ASSERT_TRUE(killed->GetUnfinished().has_value());
+	}
+
+	void MoveFile (FStringView From, FStringView To) const
+	{
+		(void)platform::MakeFolder(Tree.Abs(To).parent_path());
+		ASSERT_TRUE(platform::MoveFileNoReplace(Tree.Abs(From), Tree.Abs(To))) << FString(From).CStr();
+	}
+
+	[[nodiscard]] uint32 CountIn (FStringView Folder) const
+	{
+		uint32 count = 0u;
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			count += Tree.Exists(GetPath(Folder, file)) ? 1u : 0u;
+		}
+		return count;
+	}
+
+	// The next start finds the op waiting for a person, for the reason Why, and touches nothing.
+	void ExpectWaits (FStringView Why)
+	{
+		SAssetWriteReport report;
+		FString error;
+		uint32 begun = 0u;
+		EXPECT_FALSE(Tree.Writer->FinishByItself(report, &error, ~0u, [&begun] (const SAssetOp&) { ++begun; }));
+		EXPECT_EQ(error, Why);
+		EXPECT_EQ(report.WhyUnfinished, Why);
+		EXPECT_TRUE(report.bAsksPerson);
+		EXPECT_TRUE(report.bLeftUnfinished);
+		EXPECT_FALSE(report.bChangedDisk);
+		EXPECT_EQ(begun, 0u);
+		EXPECT_TRUE(Tree.Writer->GetUnfinished().has_value());
+		SAssetOp op;
+		EXPECT_EQ(Tree.MakeWriter(false)->GetWhyItWaits(&op), Why) << "a reader without the lock says the same";
+		EXPECT_EQ(op.Steps.size(), Tree.Writer->GetUnfinished()->Op.Steps.size());
+	}
+
+	void ExpectFinishes ()
+	{
+		EXPECT_EQ(Tree.Writer->GetWhyItWaits(), "");
+		SAssetWriteReport report;
+		FString error;
+		uint32 begun = 0u;
+		EXPECT_TRUE(Tree.Writer->FinishByItself(report, &error, ~0u, [&begun] (const SAssetOp&) { ++begun; }))
+			<< error.CStr();
+		EXPECT_EQ(begun, 1u);
+		EXPECT_FALSE(Tree.Writer->GetUnfinished().has_value());
+	}
+
+	CWriterTree Tree { "Недороблене" };
+};
+}
+
+
+TEST_F(OpLeftUnfinishedTest_T, AStartFinishesWhatNobodyHasTouched)
+{
+	LeaveUnfinished(MakeMove(), 4u);
+	EXPECT_EQ(CountIn("Склад"), 3u);
+	ExpectFinishes();
+	EXPECT_EQ(CountIn("Склад"), kFiles);
+	EXPECT_EQ(CountIn("Каміння"), 0u);
+}
+
+// `git reset --hard && git clean -fd`, or `git switch`, after a crash: the person wants his tree as it was.
+TEST_F(OpLeftUnfinishedTest_T, FilesThatAreBackAtTheirOldPlaceAreNotMovedAgain)
+{
+	LeaveUnfinished(MakeMove(), 4u);
+	for (uint32 file = 0u; file < 3u; ++file)
+	{
+		MoveFile(GetPath("Склад", file), GetPath("Каміння", file));
+	}
+	ExpectWaits("the files that it had moved are back at their old place");
+	EXPECT_EQ(CountIn("Каміння"), kFiles);
+
+	// Neither does an operation that finds it: that one is refused, with the reason.
+	SAssetWriteReport report;
+	const SVcsResult result = Tree.Writer->Run(MakeOp({ WriteStep("/Project/нове.txt", "x") }), report);
+	EXPECT_NE(result.Error, EVcsError::None);
+	EXPECT_EQ(
+		result.Message,
+		"the move of /Project/Каміння to /Project/Склад (6 files) has to be finished or abandoned first: the files that it had "
+		"moved are back at their old place");
+	EXPECT_EQ(CountIn("Каміння"), kFiles);
+
+	// Who is asked and says so gets the rest.
+	SAssetWriteReport retried;
+	EXPECT_TRUE(Tree.Writer->RollForward(retried));
+	EXPECT_EQ(CountIn("Склад"), kFiles);
+}
+
+TEST_F(OpLeftUnfinishedTest_T, FilesThatWereCopiedBackAreNotMovedAgain)
+{
+	LeaveUnfinished(MakeMove(), 4u);
+	Tree.Write(GetPath("Каміння", 1u), GetText(1u));   // the new file of `git clean` would go; `git checkout -- .` leaves it
+	ExpectWaits("the files that it had moved are back at their old place");
+}
+
+TEST_F(OpLeftUnfinishedTest_T, FilesThatAreGoneFromTheirNewPlaceStopAStart)
+{
+	LeaveUnfinished(MakeMove(), 4u);
+	// The second names of the files go too: they are not there where a file system has none.
+	std::error_code ec;
+	std::filesystem::remove_all(Tree.Tree.ProjectDir() / "Local" / "Assets" / "Undo", ec);
+	ASSERT_TRUE(platform::RemoveFile(Tree.Abs(GetPath("Склад", 0u))));
+	ExpectWaits("files that it had moved are gone");
+	EXPECT_EQ(CountIn("Каміння"), 3u);
+}
+
+// Work in the files is no putting back.
+TEST_F(OpLeftUnfinishedTest_T, FilesThatWereSavedSinceStopNothing)
+{
+	LeaveUnfinished(MakeMove(), 4u);
+	Tree.Write(GetPath("Склад", 0u), "збережено");
+	Tree.Write(GetPath("Каміння", 1u), "інший файл із тим іменем");
+	ExpectFinishes();
+	EXPECT_EQ(Tree.Read(GetPath("Склад", 0u)), "збережено");
+	EXPECT_EQ(Tree.Read(GetPath("Каміння", 1u)), "інший файл із тим іменем");
+	EXPECT_EQ(CountIn("Склад"), kFiles);
+}
+
+TEST_F(OpLeftUnfinishedTest_T, DeletedFilesThatAreBackAreNotDeletedAgain)
+{
+	std::vector<SAssetOpStep> steps;
+	for (uint32 file = 0u; file < kFiles; ++file)
+	{
+		steps.push_back(FileStep(EAssetOpStep::Trash, GetPath("Каміння", file), GetText(file)));
+	}
+	LeaveUnfinished(MakeOp(std::move(steps)), 3u);
+	EXPECT_EQ(CountIn("Каміння"), 3u);
+	for (uint32 file = 0u; file < 3u; ++file)
+	{
+		Tree.Write(GetPath("Каміння", file), GetText(file));
+	}
+	ExpectWaits("the files that it had deleted are back");
+	EXPECT_EQ(CountIn("Каміння"), kFiles);
+}
+
+TEST_F(OpLeftUnfinishedTest_T, WrittenFilesThatAreAsBeforeAreNotWrittenAgain)
+{
+	Tree.Write("/Project/a.txt", "старе");
+	Tree.Write("/Project/b.txt", "старе");
+	const SAssetOp op = MakeOp({
+		RewriteStep("/Project/a.txt", "нове", "старе"), WriteStep("/Project/c.txt", "нове"),
+		RewriteStep("/Project/b.txt", "нове", "старе")
+	});
+	LeaveUnfinished(op, 2u);
+	Tree.Write("/Project/a.txt", "старе");
+	ExpectWaits("the files that it had written are as they were before");
+	EXPECT_EQ(Tree.Read("/Project/a.txt"), "старе");
+	EXPECT_EQ(Tree.Read("/Project/b.txt"), "старе");
+	Tree.Write("/Project/a.txt", "нове");
+	ASSERT_TRUE(platform::RemoveFile(Tree.Abs("/Project/c.txt")));
+	ExpectWaits("files that it had written are gone");
+}
+
+// An engine that notes nothing has left it, or a power cut took the notes: it is finished, as ever.
+TEST_F(OpLeftUnfinishedTest_T, AnOperationWithoutNotesIsFinishedAsBefore)
+{
+	SOpJournalEntry entry;
+	entry.Op = MakeMove();
+	const std::vector<uint8> bytes = EncodeOpJournalBegin(entry);
+	ASSERT_TRUE(platform::MakeFolder(Tree.Writer->GetJournalPath().parent_path()));
+	ASSERT_TRUE(platform::WriteFileBytes(Tree.Writer->GetJournalPath(), bytes));
+	ASSERT_TRUE(Tree.Writer->GetUnfinished().has_value());
+	MoveFile(GetPath("Каміння", 0u), GetPath("Склад", 0u));
+	MoveFile(GetPath("Склад", 0u), GetPath("Каміння", 0u));
+	ExpectFinishes();
+	EXPECT_EQ(CountIn("Склад"), kFiles);
+}
+
+// The host that takes the lock says what it finishes before it does, and what waits, with the ways on.
+TEST_F(OpLeftUnfinishedTest_T, TheClaimSaysWhatItFinishesAndWhatWaits)
+{
+	const auto claim = [this] (std::vector<FString>& OutFinishing)
+	{
+		return TakeOwnership(
+			Tree.Tree.ProjectDir(), Tree.Mounts, std::span<const std::pair<MountId, IVcsProvider*>>(),
+			[&] (const SAssetOp& Op)
+		{
+			EXPECT_EQ(CountIn("Склад"), 3u) << "before the first step";
+			OutFinishing.push_back(DescribeOp(Op));
+		});
+	};
+	LeaveUnfinished(MakeMove(), 4u);
+	std::vector<FString> finishing;
+	{
+		const SOwnership ownership = claim(finishing);
+		EXPECT_TRUE(ownership.bRolledForward);
+		EXPECT_EQ(ownership.Waits, "");
+	}
+	ASSERT_EQ(finishing.size(), 1u);
+	EXPECT_EQ(finishing[0], "the move of /Project/Каміння to /Project/Склад (6 files)");
+
+	MoveFile(GetPath("Склад", 0u), GetPath("Каміння", 0u));
+	const SAssetOp again = MakeOp({
+		FileStep(EAssetOpStep::Move, GetPath("Каміння", 0u), GetText(0u), GetPath("Склад", 0u)),
+		FileStep(EAssetOpStep::Move, GetPath("Склад", 1u), GetText(1u), GetPath("Каміння", 1u))
+	});
+	LeaveUnfinished(again, 1u);
+	MoveFile(GetPath("Склад", 0u), GetPath("Каміння", 0u));
+	const SOwnership ownership = claim(finishing);
+	EXPECT_EQ(finishing.size(), 1u);
+	EXPECT_FALSE(ownership.bRolledForward);
+	EXPECT_TRUE(ownership.bUnfinished);
+	EXPECT_EQ(
+		ownership.Waits,
+		"The move of 2 assets in /Project to /Project (2 files) is not finished: the files that it had moved are back at "
+		"their old place. \"Retry\" in the Asset problems panel, or \"assets fix --retry\", goes on with what is there now; "
+		"\"Abandon\", or \"assets fix --abandon\", leaves everything as it is");
+}
+
+TEST(OpSummaryTest, AnOperationIsNamedByWhatAPersonKnows)
+{
+	const auto move = [] (FStringView From, FStringView To) { return FileStep(EAssetOpStep::Move, From, "x", To); };
+	const auto trash = [] (FStringView Path) { return FileStep(EAssetOpStep::Trash, Path, "x"); };
+	const auto gone = [] (FStringView Path) { return PathStep(EAssetOpStep::RemoveEmptyFolder, Path); };
+	const struct
+	{
+		std::vector<SAssetOpStep> Steps;
+		FStringView Said;
+		FStringView Command;
+	} cases[] = {
+		{
+			{
+				move("/Project/Rock.png", "/Project/Stone.png"),
+				move("/Project/Rock.png.meta", "/Project/Stone.png.meta")
+			},
+			"the move of /Project/Rock.png to /Project/Stone.png (2 files)", "Rename Rock.png to Stone.png (2 files)"
+		},
+		{
+			{ move("/Project/A/Rock.png", "/Project/B/Rock.png") },
+			"the move of /Project/A/Rock.png to /Project/B/Rock.png (1 file)", "Move Rock.png to B (1 file)"
+		},
+		{
+			{
+				move("/Project/A/x.png", "/Project/B/x.png"), move("/Project/A/In/y.png", "/Project/B/In/y.png"),
+				gone("/Project/A/In"), gone("/Project/A")
+			},
+			"the move of /Project/A to /Project/B (2 files)", "Rename A to B (2 files)"
+		},
+		{
+			{ move("/Project/A/In/y.png", "/Project/B/In/y.png"), gone("/Project/A/In"), gone("/Project/A") },
+			"the move of /Project/A to /Project/B (1 file)", "Rename A to B (1 file)"
+		},
+		{
+			{ move("/Project/A/x.png", "/Project/B/x.png"), move("/Project/A/y.png", "/Project/B/y.png") },
+			"the move of 2 assets in /Project/A to /Project/B (2 files)", "Move 2 assets to B (2 files)"
+		},
+		{
+			{ trash("/Project/A/x.png"), trash("/Project/A/x.png.meta") },
+			"the deletion of /Project/A/x.png (2 files)", "Delete x.png (2 files)"
+		},
+		{
+			{ trash("/Project/A/x.png"), trash("/Project/A/In/y.png"), gone("/Project/A/In"), gone("/Project/A") },
+			"the deletion of /Project/A (2 files)", "Delete A (2 files)"
+		},
+		{
+			{ WriteStep("/Project/x.frt", "x"), WriteStep("/Project/x.frt.meta", "x") },
+			"the operation \"test\" (2 files)", "test (2 files)"
+		},
+	};
+	for (const auto& one : cases)
+	{
+		const SAssetOp op = MakeOp(one.Steps);
+		EXPECT_EQ(DescribeOp(op), one.Said);
+		EXPECT_EQ(DescribeOpAsCommand(op), one.Command);
+	}
+}

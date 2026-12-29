@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -189,9 +190,22 @@ public:
 	// (bStale): a meta a pull or a teammate put there after the crash is theirs. The op is finished all the same.
 	bool RollForward (FString* OutError = nullptr);
 	bool RollForward (SAssetWriteReport& OutReport, FString* OutError = nullptr);
-	// RollForward for whoever was not asked to: a start, and a Run that finds an earlier op. False, with nothing changed, for an
-	// op that a person has to decide about (bAsksPerson). LongestWaitMs: how long a command of the VCS is waited for at most.
-	bool FinishByItself (SAssetWriteReport& OutReport, FString* OutError = nullptr, uint32 LongestWaitMs = ~0u);
+	/**
+	 * RollForward for whoever was not asked to: a start, and a Run that finds an earlier op. False, with nothing changed, for an
+	 * op that a person has to decide about (bAsksPerson): one that stopped because of its VCS, and one of which a step is
+	 * undone that the log has as done, since then somebody has put the tree back, by `git reset --hard` for one, and to go on
+	 * would undo what he did. The log of an engine that notes no steps says nothing of that, and neither does one that lost its
+	 * last notes in a power cut: such an op is finished. OnBegin: called right before the first step.
+	 * LongestWaitMs: how long a command of the VCS is waited for at most.
+	 */
+	bool FinishByItself (
+		SAssetWriteReport& OutReport,
+		FString* OutError = nullptr,
+		uint32 LongestWaitMs = ~0u,
+		const std::function<void(const SAssetOp&)>& OnBegin = {});
+	// Why the op that the log holds waits for a person: empty for one that a start finishes, and where there is none. Reads
+	// only, so also without the lock.
+	[[nodiscard]] FString GetWhyItWaits (SAssetOp* OutOp = nullptr) const;
 	// As long as a start waits, which may be on the main thread.
 	static constexpr uint32 kStartWaitMs = 3000u;
 
@@ -262,7 +276,13 @@ private:
 	[[nodiscard]] SVcsResult CheckNothingStops (const SPlan& Plan, FStringView Verb) const;
 	[[nodiscard]] SVcsResult CheckOutPlanned (const SPlan& Plan, SAssetWriteReport& Report);
 	// RollForward (bAsked) and FinishByItself.
-	bool FinishLogged (bool bAsked, uint32 LongestWaitMs, SAssetWriteReport& OutReport, FString* OutError);
+	bool FinishLogged (
+		bool bAsked,
+		uint32 LongestWaitMs,
+		const std::function<void(const SAssetOp&)>& OnBegin,
+		SAssetWriteReport& OutReport,
+		FString* OutError);
+	[[nodiscard]] FString DescribeUndone (const SAssetOp& Op, const std::vector<bool>& Done) const;
 	[[nodiscard]] SVcsResult Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& Report, uint32 LongestWaitMs = ~0u);
 	[[nodiscard]] SVcsResult StopForVcs (const SPlan& Plan, bool bReplay, bool bMayWait, SAssetWriteReport& Report);
 	// Of an unfinished op that is not gone on with: puts back what it had moved and the VCS took away without having it. Not

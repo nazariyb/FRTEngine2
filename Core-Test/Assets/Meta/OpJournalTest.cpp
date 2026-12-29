@@ -317,6 +317,41 @@ TEST_F(OpJournalTest, AHeldOpKeepsItsReasonUntilItEnds)
 	EXPECT_TRUE(contents.Held.IsEmpty());
 }
 
+// Which steps were done, also by a process that ended without a word; one that went back again is not.
+TEST_F(OpJournalTest, ADoneStepIsNotedUntilItIsUndone)
+{
+	const SOpJournalEntry entry = MakeEntry();
+	FString error;
+	COpJournal journal(File);
+	ASSERT_TRUE(journal.Begin(entry, &error)) << error.CStr();
+	EXPECT_TRUE(ReadBack().Done.empty()) << "nothing is said of any step";
+	for (const size_t step : { size_t(1), size_t(0), size_t(3), size_t(6) })
+	{
+		ASSERT_TRUE(journal.Note(entry.Op.Id, step, true, &error)) << error.CStr();
+	}
+	ASSERT_TRUE(journal.Note(entry.Op.Id, 3u, false, &error)) << error.CStr();
+	const std::vector<bool> done = { true, true, false, false, false, false, true };
+	SOpJournalContents contents = ReadBack();
+	ASSERT_TRUE(contents.Unfinished.has_value());
+	ExpectSameEntry(*contents.Unfinished, entry);
+	EXPECT_EQ(contents.Done, done);
+	EXPECT_FALSE(contents.bDroppedTail);
+
+	// Beside the reason that it stopped for, in either order.
+	ASSERT_TRUE(journal.Hold(entry.Op.Id, "чому", &error)) << error.CStr();
+	ASSERT_TRUE(journal.Note(entry.Op.Id, 3u, true, &error)) << error.CStr();
+	contents = ReadBack();
+	EXPECT_EQ(contents.Held, "чому");
+	EXPECT_TRUE(contents.Done.at(3u));
+
+	// A step that the op does not have, or a note of another op: the log ends there, and what it said before holds.
+	ASSERT_TRUE(journal.Note(entry.Op.Id, entry.Op.Steps.size(), true, &error)) << error.CStr();
+	contents = ReadBack();
+	ASSERT_TRUE(contents.Unfinished.has_value());
+	EXPECT_EQ(contents.Done.size(), entry.Op.Steps.size());
+	EXPECT_TRUE(contents.bDroppedTail);
+}
+
 TEST_F(OpJournalTest, FramesOfAnotherOpAreNeverTakenForThisOnes)
 {
 	const SOpJournalEntry a = MakeEntry();

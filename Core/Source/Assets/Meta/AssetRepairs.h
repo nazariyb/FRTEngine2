@@ -523,13 +523,18 @@ struct SOwnership
 	FString Error;                 // any other failure: of the lock, or of the roll-forward
 	bool bRolledForward = false;   // an unfinished operation was finished
 	bool bUnfinished = false;      // one is left in the journal (not owned, or the roll-forward failed)
+	// Not empty: a person has to decide about that one, so no start finishes it (CAssetWriter::FinishByItself). What it is,
+	// why, and the ways on, in a line (DescribeWaitingOp).
+	FString Waits;
 };
 
 
+// OnFinishing: called with an unfinished operation right before it is finished.
 [[nodiscard]] FRT_CORE_API SOwnership TakeOwnership (
 	const std::filesystem::path& Root,
 	const CMountTable& Mounts,
-	std::span<const std::pair<MountId, IVcsProvider*>> Providers);
+	std::span<const std::pair<MountId, IVcsProvider*>> Providers,
+	const std::function<void(const SAssetOp&)>& OnFinishing = {});
 
 // The providers of a roll-forward, asked for only when one is due: detecting them spawns git once per mount, which a process
 // that does not hold the lock, or holds it over a finished journal, never needs (edit [55]). Called at most once per root,
@@ -540,7 +545,8 @@ using FRollForwardProviders = std::function<std::span<const std::pair<MountId, I
 [[nodiscard]] FRT_CORE_API SOwnership TakeOwnership (
 	const std::filesystem::path& Root,
 	const CMountTable& Mounts,
-	const FRollForwardProviders& DetectProviders);
+	const FRollForwardProviders& DetectProviders,
+	const std::function<void(const SAssetOp&)>& OnFinishing = {});
 
 /**
  * How a host stands to the mounts it opens (design §4.7, §5.9), decided once at start-up, before a registry exists: the
@@ -592,6 +598,7 @@ struct SAssetOwnershipRequest
 	// (FRollForwardProviders), and Providers is not read. A host that will not own the root, a refused second writer or a
 	// guest, spawns no git for it.
 	FRollForwardProviders DetectProviders;
+	std::function<void(const SAssetOp&)> OnFinishing;   // TakeOwnership's: a host that a person reads says what it does
 };
 
 
@@ -631,9 +638,10 @@ struct SAssetOwnership
 
 // The lines a host reports at start-up (edit [15]) for each root of a claim whose OpJournal.log holds an unfinished
 // operation, the project's or --engine's root and, in engine-owner mode, the engine's: one this process does not own waits
-// for its owner (named when known); one it owns whose roll-forward failed names the error; one it owns that nothing has
-// rolled forward yet (SAssetOwnershipRequest::Mounts null) waits for the lifecycle, unless bLifecycleRollsForward says the
-// host's registry starts a repairing lifecycle, which finishes it at its Start (CAssetRepairs::Start). Empty: nothing waits.
+// for its owner (named when known); one that a person has to decide about says that; one it owns whose roll-forward failed
+// names the error; one it owns that nothing has rolled forward yet (SAssetOwnershipRequest::Mounts null) waits for the
+// lifecycle, unless bLifecycleRollsForward says the host's registry starts a repairing lifecycle, which finishes it at its
+// Start (CAssetRepairs::Start). Empty: nothing waits.
 [[nodiscard]] FRT_CORE_API std::vector<FString> DescribeUnfinishedOperations (
 	const SAssetOwnershipRequest& Request,
 	const SAssetOwnership& Ownership,

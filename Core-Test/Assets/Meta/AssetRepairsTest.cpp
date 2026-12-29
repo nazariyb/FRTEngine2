@@ -3966,7 +3966,9 @@ TEST(AssetRepairs, AnUnfinishedOperationKeepsItsOwnReason)
 	ASSERT_EQ(told.Outcomes.size(), 1u);
 	EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Refused);
 	const FString refused = GetLastProblem(told.Outcomes[0]);
-	EXPECT_TRUE(refused.Contains("'move'") && refused.Contains("'delete'") && refused.Contains("locked by Оля"))
+	EXPECT_TRUE(
+		refused.Contains("'move'") && refused.Contains("the deletion of /Project/a.png (2 files)")
+		&& refused.Contains("locked by Оля"))
 		<< refused.CStr();
 	checkLine();
 	(void)repairs.SubmitRetry(ProjectMountId, unfinished, told.Listen());

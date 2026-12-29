@@ -21,6 +21,7 @@
 #include "Assets/Meta/Lifecycle.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/OpSummary.h"
 #include "Assets/Meta/OpUndo.h"
 #include "Assets/MountPaths.h"
 #include "Assets/OwnerLock.h"
@@ -3972,15 +3973,17 @@ bool HashStepFiles (
 SOwnership TakeOwnership (
 	const std::filesystem::path& Root,
 	const CMountTable& Mounts,
-	std::span<const std::pair<MountId, IVcsProvider*>> Providers)
+	std::span<const std::pair<MountId, IVcsProvider*>> Providers,
+	const std::function<void(const SAssetOp&)>& OnFinishing)
 {
-	return TakeOwnership(Root, Mounts, [Providers] { return Providers; });
+	return TakeOwnership(Root, Mounts, [Providers] { return Providers; }, OnFinishing);
 }
 
 SOwnership TakeOwnership (
 	const std::filesystem::path& Root,
 	const CMountTable& Mounts,
-	const FRollForwardProviders& DetectProviders)
+	const FRollForwardProviders& DetectProviders,
+	const std::function<void(const SAssetOp&)>& OnFinishing)
 {
 	SOwnership out;
 	FString owner;
@@ -4009,23 +4012,28 @@ SOwnership TakeOwnership (
 	desc.bHoldsLock = true;
 	CAssetWriter writer(std::move(desc));
 	FString rollError;
-	if (!writer.GetUnfinished(&rollError).has_value())
+	const std::optional<SOpJournalEntry> unfinished = writer.GetUnfinished(&rollError);
+	if (!unfinished.has_value())
 	{
 		out.bUnfinished = !rollError.IsEmpty();
 		out.Error = std::move(rollError);
 		return out;
 	}
 	SAssetWriteReport report;
-	if (writer.FinishByItself(report, &rollError, CAssetWriter::kStartWaitMs))
+	if (writer.FinishByItself(report, &rollError, CAssetWriter::kStartWaitMs, OnFinishing))
 	{
 		out.bRolledForward = true;
 		log::Info(
-			log::Assets, "finished an operation a previous run left unfinished ({})",
+			log::Assets, "finished an operation a previous run left unfinished: {} ({})", DescribeOp(unfinished->Op),
 			FString::FromPath(writer.GetJournalPath()));
 	}
 	else
 	{
 		out.bUnfinished = true;
+		if (report.bAsksPerson)
+		{
+			out.Waits = DescribeWaitingOp(unfinished->Op, rollError);
+		}
 		out.Error = std::move(rollError);
 	}
 	return out;
@@ -4046,8 +4054,8 @@ namespace
 	if (Request.Mounts != nullptr)
 	{
 		return Request.DetectProviders
-			? TakeOwnership(Root, *Request.Mounts, Request.DetectProviders)
-			: TakeOwnership(Root, *Request.Mounts, Request.Providers);
+			? TakeOwnership(Root, *Request.Mounts, Request.DetectProviders, Request.OnFinishing)
+			: TakeOwnership(Root, *Request.Mounts, Request.Providers, Request.OnFinishing);
 	}
 	SOwnership out;
 	FString owner;
@@ -4127,21 +4135,31 @@ std::vector<FString> DescribeUnfinishedOperations (
 			return;
 		}
 		const FString journal = FString::FromPath(GetOpJournalPath(Root));
-		if (!Claim.Lock.has_value())
+		SOpJournalContents contents;
+		const bool bRead = ReadOpJournal(GetOpJournalPath(Root), contents) && contents.Unfinished.has_value();
+		const FString what = bRead
+			? FString::Format("{} is not finished (its journal is {})", DescribeOp(contents.Unfinished->Op), journal)
+			: FString::Format("an unfinished operation waits in {}", journal);
+		if (!Claim.Waits.IsEmpty())
+		{
+			lines.push_back(Claim.Waits);
+		}
+		else if (bRead && !contents.Held.IsEmpty() && !(Claim.Lock.has_value() && bLifecycleRollsForward))
+		{
+			lines.push_back(DescribeWaitingOp(contents.Unfinished->Op, contents.Held));
+		}
+		else if (!Claim.Lock.has_value())
 		{
 			lines.push_back(FString::Format(
-				"an unfinished operation waits in {}: {} finishes it", journal,
-				Claim.Owner.IsEmpty() ? FString("its owner") : Claim.Owner));
+				"{}: {} finishes it", what, Claim.Owner.IsEmpty() ? FString("its owner") : Claim.Owner));
 		}
 		else if (!Claim.Error.IsEmpty())
 		{
-			lines.push_back(FString::Format(
-				"an unfinished operation waits in {}: it could not be finished ({})", journal, Claim.Error));
+			lines.push_back(FString::Format("{}: it could not be finished ({})", what, Claim.Error));
 		}
 		else if (!bLifecycleRollsForward)
 		{
-			lines.push_back(FString::Format(
-				"an unfinished operation waits in {}: it is finished when the lifecycle starts", journal));
+			lines.push_back(FString::Format("{}: it is finished when the lifecycle starts", what));
 		}
 	};
 	describe(Request.Root, Ownership.Root);

@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -52,6 +53,9 @@ enum class WatchStop_E : uint8
 class OpWatch_T
 {
 public:
+	// Set: called of a step that is done, and of a Move that is undone again.
+	std::function<void(size_t Step, bool bDone)> OnStep;
+
 	// LongestWaitMs: where nobody may wait for as long as a provider would (IVcsProvider::GetPatienceMs).
 	OpWatch_T (std::vector<WatchedStep_D> InSteps, std::filesystem::path InUndoFolder, uint32 InLongestWaitMs = ~0u);
 
