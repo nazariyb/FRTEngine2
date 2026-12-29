@@ -80,12 +80,17 @@ bool DrawButton (const ButtonLabel_D& Label, bool bIcon, FStringView Refusal)
 	return bPressed;
 }
 
-bool DrawArrow (const char* Id, ImGuiDir Direction, bool bEnabled, const char* Tooltip)
+// Its tooltip is "Back (Alt+Left)", or "Back" where no key is bound.
+bool DrawArrow (const AssetBrowserHost_H& Host, const char* Id, ImGuiDir Direction, bool bEnabled, const char* Tooltip)
 {
 	ImGui::BeginDisabled(!bEnabled);
 	const bool bPressed = ImGui::ArrowButton(Id, Direction);
 	ImGui::EndDisabled();
-	ImGui::SetItemTooltip("%s", Tooltip);
+	if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+	{
+		const FString keys = Host.DescribeArrowKeys ? Host.DescribeArrowKeys(Direction) : FString();
+		ImGui::SetTooltip("%s", (keys.IsEmpty() ? FString(Tooltip) : FString::Format("{} ({})", Tooltip, keys)).CStr());
+	}
 	return bPressed;
 }
 
@@ -721,17 +726,17 @@ void AssetBrowser_T::DrawTop (const AssetBrowserHost_H& Host, bool bNarrow)
 	{
 		return Place.Folder.IsEmpty() || Host.View->FindFolder(Place.Folder).has_value();
 	};
-	if (DrawArrow("##back", ImGuiDir_Left, History.CanGoBack(exists), "Back (Alt+Left)"))
+	if (DrawArrow(Host, "##back", ImGuiDir_Left, History.CanGoBack(exists), "Back"))
 	{
 		GoBack(Host);
 	}
 	ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
-	if (DrawArrow("##forward", ImGuiDir_Right, History.CanGoForward(exists), "Forward (Alt+Right)"))
+	if (DrawArrow(Host, "##forward", ImGuiDir_Right, History.CanGoForward(exists), "Forward"))
 	{
 		GoForward(Host);
 	}
 	ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
-	if (DrawArrow("##up", ImGuiDir_Up, !Search.Folder.IsEmpty(), "To the folder above (Backspace)"))
+	if (DrawArrow(Host, "##up", ImGuiDir_Up, !Search.Folder.IsEmpty(), "To the folder above"))
 	{
 		GoToParent(Host);
 	}

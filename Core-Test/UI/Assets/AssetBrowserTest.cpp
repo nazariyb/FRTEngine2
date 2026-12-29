@@ -92,6 +92,10 @@ struct BrowserWorld_T : test::BrowserHands_A
 			return true;
 		};
 		host.OpenFile = [this] (FStringView MountPath) { OpenedFiles.emplace_back(MountPath); };
+		host.DescribeArrowKeys = [this] (ImGuiDir Arrow)
+		{
+			return Arrow == ImGuiDir_Left ? BackKeys : Arrow == ImGuiDir_Up ? UpKeys : FString();
+		};
 		host.Save = [this] (const SDataViewSettings& Search)
 		{
 			Saved.push_back(Search);
@@ -280,6 +284,8 @@ struct BrowserWorld_T : test::BrowserHands_A
 	bool bInspectable = true;
 	bool bScanning = false;
 	FString EngineHint;
+	FString BackKeys;   // what is bound to two of the arrows
+	FString UpKeys;
 };
 
 
@@ -1662,6 +1668,229 @@ TEST(AssetBrowserTest, AFolderThatIsOpenedSelectsNothing)
 	// The keyboard is on its first tile, and the next arrow goes on from there.
 	world.Press(ImGuiKey_RightArrow);
 	EXPECT_EQ(world.SelectedNames(), (Names_T { "Crate" }));
+}
+
+// Enter presses the button that has the keyboard, as Space does: the same press runs no command of the browser. Any other key
+// presses nothing, and runs its command as ever.
+TEST(AssetBrowserTest, AKeyThatPressesAButtonDoesNothingElse)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kModels);
+	ImGuiContext& context = *ImGui::GetCurrentContext();
+	// The keyboard comes to what stands there, as the arrow keys bring it.
+	const auto focus = [&] (ImVec2 Point)
+	{
+		world.MoveTo(Point);
+		const ImGuiID item = context.HoveredId;
+		ASSERT_NE(item, 0u);
+		ImGui::FocusWindow(context.HoveredWindow);
+		ImGui::SetNavID(item, ImGuiNavLayer_Main, 0u, ImRect());
+		ImGui::SetNavCursorVisible(true);
+		world.MoveTo(ImVec2(world.kNowhere, world.kNowhere));
+		ASSERT_EQ(context.NavId, item);
+	};
+	// A key to which the action is bound: the editor runs it after the frame that saw the key.
+	const auto press = [&] (ImGuiKey Key, BrowserAction_E Action)
+	{
+		world.Opened.clear();
+		ImGui::GetIO().AddKeyEvent(Key, true);
+		world.Run();
+		world.Do(Action);
+		ImGui::GetIO().AddKeyEvent(Key, false);
+		world.Run(2u);
+		return world.Opened;
+	};
+	const ImVec2 pad = ImGui::GetStyle().WindowPadding;
+	const ImVec2 saved(1000.0f - pad.x - 10.0f, pad.y + 10.0f);
+	const auto expectPressed = [&] (const char* What)
+	{
+		EXPECT_EQ(context.OpenPopupStack.Size, 1) << What;   // the menu of [Saved]
+		world.Press(ImGuiKey_Escape);
+		EXPECT_EQ(context.OpenPopupStack.Size, 0) << What;
+	};
+
+	world.ClickOn(world.TileAt("/Project/Models/Old"));
+	focus(saved);
+	(void)press(ImGuiKey_Enter, BrowserAction_E::Open);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kModels);
+	expectPressed("Enter");
+
+	constexpr const char* crate = "/Project/Models/Crate.gltf";
+	world.ClickOn(world.TileAt(crate));
+	for (const ImGuiKey key : { ImGuiKey_Enter, ImGuiKey_KeypadEnter, ImGuiKey_Space })
+	{
+		focus(saved);
+		EXPECT_EQ(press(key, BrowserAction_E::Open), Names_T {}) << ImGui::GetKeyName(key);
+		EXPECT_EQ(world.Browser.GetNotice(), "") << "nor is it refused";
+		expectPressed(ImGui::GetKeyName(key));
+	}
+	focus(saved);
+	(void)press(ImGuiKey_Enter, BrowserAction_E::Rename);
+	EXPECT_FALSE(world.Browser.GetNameField().IsOpen()) << "whatever Enter is bound to";
+	expectPressed("Enter, which renames");
+	focus(saved);
+	EXPECT_EQ(press(ImGuiKey_F4, BrowserAction_E::Open), (Names_T { "Crate" })) << "F4 presses no button";
+	EXPECT_EQ(context.OpenPopupStack.Size, 0);
+
+	const std::optional<ImVec4> tile = world.Browser.GetPane().FindItem(world.At(crate));
+	ASSERT_TRUE(tile);
+	const float em = ImGui::GetFontSize();
+	const uint32 count = world.Browser.GetPane().GetCount();
+	focus(ImVec2(tile->z - 0.5f * em, tile->y + (world.State.TileSize + 0.5f) * em));
+	EXPECT_EQ(press(ImGuiKey_Enter, BrowserAction_E::Open), Names_T {});
+	EXPECT_GT(world.Browser.GetPane().GetCount(), count) << "the arrow shows what is in it";
+	focus(world.TileAt(crate));
+	EXPECT_EQ(press(ImGuiKey_Enter, BrowserAction_E::Open), (Names_T { "Crate" }));
+
+	world.State.TileSize = 0.0f;
+	world.Run(3u);
+	const std::optional<ImVec4> first = world.Browser.GetPane().FindItem(world.At("/Project/Models/Old"));
+	ASSERT_TRUE(first);
+	focus(ImVec2(world.TileAt(crate).x, first->y - 0.7f * em));   // the head of the column
+	EXPECT_EQ(press(ImGuiKey_Enter, BrowserAction_E::Open), Names_T {});
+	focus(world.TileAt(crate));
+	EXPECT_EQ(press(ImGuiKey_Enter, BrowserAction_E::Open), (Names_T { "Crate" }));
+
+	// A click leaves the keyboard where it is seen: on nothing. So Enter presses nothing, and opens.
+	focus(saved);
+	ImGui::SetNavCursorVisible(false);
+	world.Run();
+	EXPECT_EQ(press(ImGuiKey_Enter, BrowserAction_E::Open), (Names_T { "Crate" }));
+	EXPECT_EQ(context.OpenPopupStack.Size, 0);
+}
+
+// Another panel shows something in the browser, which comes to the front with it, or is opened for it.
+TEST(AssetBrowserTest, WhatIsShownFromElsewhereGetsTheKeyboard)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	ImGuiContext& context = *ImGui::GetCurrentContext();
+	const std::function<void()> content = world.DrawContent;
+	bool bOpen = false;
+	std::optional<SelectionEntry_D> going;
+	world.DrawContent = [&]
+	{
+		(void)ImGui::Button("elsewhere");
+		if (going)
+		{
+			bOpen = true;
+			ImGui::SetNextWindowFocus();
+		}
+		if (bOpen)
+		{
+			ImGui::SetNextWindowSize(ImVec2(900.0f, 700.0f));
+			if (ImGui::Begin("the browser", nullptr, ImGuiWindowFlags_NoSavedSettings))
+			{
+				if (going)
+				{
+					world.WithHost([&] (const ui::AssetBrowserHost_H& Host) { world.Browser.Show(*going, Host); });
+					going.reset();
+				}
+				content();
+			}
+			ImGui::End();
+		}
+	};
+	const auto show = [&] (FStringView Path)
+	{
+		ImGui::SetWindowFocus("Панель");
+		world.Run(2u);
+		ImGui::SetNavCursorVisible(true);
+		going = world.At(Path);
+		world.Run(5u);
+	};
+	const auto enter = [&]
+	{
+		world.Opened.clear();
+		ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
+		world.Run();
+		world.Do(BrowserAction_E::Open);
+		ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, false);
+		world.Run(2u);
+		return world.Opened;
+	};
+
+	// Opened for it, and with the keyboard on an arrow above when it had it last.
+	for (const float size : { 5.0f, 0.0f })
+	{
+		world.State.TileSize = size;
+		bOpen = false;
+		world.Run(3u);
+		for (const char* const path : { kRock2, "/Project/Models/Crate.gltf#material:Skin", kRock10 })
+		{
+			show(path);
+			const Names_T name { world.NameOf(world.IdOf(path)) };
+			EXPECT_EQ(world.SelectedNames(), name);
+			EXPECT_TRUE(world.Browser.GetPane().IsItemFocused()) << path << " " << size;
+			EXPECT_EQ(enter(), name) << path << " " << size;
+			EXPECT_EQ(world.SelectedNames(), name) << "it is still there";
+			ImGuiWindow* const window = ImGui::FindWindowByName("the browser");
+			ASSERT_NE(window, nullptr);
+			ImGui::FocusWindow(window);
+			ImGui::SetNavID(window->GetID("##back"), ImGuiNavLayer_Main, 0u, ImRect());
+			world.Run();
+		}
+	}
+	// A folder is gone into, and the first thing in it has the keyboard, as when it is opened.
+	show(kModels);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kModels);
+	EXPECT_TRUE(world.Browser.GetPane().IsItemFocused());
+}
+
+// What is shown may be listed some frames later only.
+TEST(AssetBrowserTest, WhoeverWentOnElsewhereKeepsTheKeyboard)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	const std::function<void()> content = world.DrawContent;
+	world.DrawContent = [&]
+	{
+		content();
+		ImGui::SetNextWindowPos(ImVec2(1000.0f, 0.0f));
+		ImGui::Begin("elsewhere", nullptr, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
+		(void)ImGui::Button("a button");
+		ImGui::End();
+	};
+	world.Run(2u);
+	const auto show = [&] (FStringView Path, const char* Window)
+	{
+		world.WithHost([&] (const ui::AssetBrowserHost_H& Host) { world.Browser.Show(world.EntryOf(Path), Host); });
+		ImGui::SetWindowFocus(Window);
+		world.Run(5u);
+		EXPECT_EQ(world.SelectedNames(), (Names_T { world.NameOf(world.IdOf(Path)) }));
+	};
+	show(kRock2, "Панель");
+	EXPECT_TRUE(world.Browser.GetPane().IsItemFocused());
+	show("/Project/Models/Crate.gltf", "elsewhere");
+	EXPECT_FALSE(world.Browser.GetPane().IsItemFocused());
+	EXPECT_EQ(ImGui::GetCurrentContext()->NavWindow, ImGui::FindWindowByName("elsewhere"));
+}
+
+TEST(AssetBrowserTest, AnArrowNamesTheKeyThatIsBoundToIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kModels);
+	const ImGuiStyle& style = ImGui::GetStyle();
+	const float size = ImGui::GetFrameHeight();
+	const auto expectTip = [&] (uint32 Arrow, const char* Text)
+	{
+		const float x = style.WindowPadding.x + static_cast<float>(Arrow) * (size + style.ItemInnerSpacing.x);
+		world.MoveTo(ImVec2(x + 0.5f * size, style.WindowPadding.y + 0.5f * size));
+		world.Run(30u);
+		const FString text = world.Read();
+		EXPECT_TRUE(text.View().Contains(Text)) << text.CStr();
+		EXPECT_FALSE(text.View().Contains(FString::Format("{} (", Text))) << text.CStr();
+	};
+	expectTip(0u, "Back");
+	expectTip(1u, "Forward");
+	expectTip(2u, "To the folder above");
+	world.BackKeys = "Ctrl+Left";
+	world.UpKeys = "Home";
+	expectTip(0u, "Back (Ctrl+Left)");
+	expectTip(1u, "Forward");
+	expectTip(2u, "To the folder above (Home)");
 }
 
 TEST(AssetBrowserTest, AKeyThatDoesNothingSaysWhy)

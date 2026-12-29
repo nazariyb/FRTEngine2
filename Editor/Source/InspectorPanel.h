@@ -65,7 +65,8 @@ void InspectRecord (const assets::CRegistryView& View, assets::SRecordId Record)
 void InspectPath (FStringView MountPath);
 // Whether the inspector shows Id now (the Data Browser marks that row selected).
 [[nodiscard]] bool IsInspected (const assets::SAssetId& Id) noexcept;
-// The target a record names, when it is a data asset or a row of a table.
+// The target a record names, when it is a data asset or a row of a table. This alone decides what the inspector takes: whoever
+// wants to know, or opens something else for the rest, asks here.
 [[nodiscard]] std::optional<SInspectorTarget> MakeInspectorTarget (
 	const assets::CRegistryView& View,
 	assets::SRecordId Record);

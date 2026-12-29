@@ -317,6 +317,52 @@ TEST(BrowserActionsTest, ForSeveralItDoesNotMatterWhichOneHasTheFocus)
 	EXPECT_EQ(world.IdOf("/Project/M_Pinned.png"), pinned);
 }
 
+// The source of a model names its materials or only counts them ("material:#1"). The one that the engine puts in the place of
+// a missing one is in no source.
+TEST(BrowserActionsTest, AMaterialWithoutANameIsExtractedToo)
+{
+	FRT_TEST_MEMORY_POOL();
+	ActionsWorld_T world;
+	SRegistryDelta delta;
+	const auto addModel = [&delta] (FStringView Path, std::initializer_list<const char*> Labels)
+	{
+		SRecordUpsert& model = ActionsWorld_T::Add(delta, Path, ActionsWorld_T::GetCore().Model, "Model.Gltf");
+		for (const char* const label : Labels)
+		{
+			model.SubEntries.push_back({ label, 0u, ActionsWorld_T::GetCore().Material, ERecordFlags::None });
+		}
+	};
+	constexpr const char* hall = "/Project/Models/Hall.gltf";
+	constexpr const char* plain = "/Project/Models/Plain.gltf";
+	addModel(hall, { "material:#0", "material:#1", "material:Door", "material:#default" });
+	addModel(plain, { "material:#default" });
+	world.Store.Commit(std::move(delta));
+	using enum BrowserAction_E;
+	const auto extracted = [&] (const char* Path)
+	{
+		std::vector<FString> names;
+		if (const std::optional<SAssetCommand> command = world.Make({ Path }, ExtractMaterials))
+		{
+			for (const AssetCommandItem_D& item : command->Items)
+			{
+				names.push_back(world.NameOf(item.Asset));
+			}
+		}
+		std::ranges::sort(names);
+		return names;
+	};
+	using Names_T = std::vector<FString>;
+	EXPECT_EQ(world.Judge({ hall }, ExtractMaterials), "");
+	EXPECT_EQ(extracted(hall), (Names_T { "material:#0", "material:#1", "material:Door" }));
+	EXPECT_EQ(world.Judge({ "/Project/Models/Hall.gltf#material:#1" }, ExtractMaterials), "");
+	EXPECT_EQ(extracted("/Project/Models/Hall.gltf#material:#1"), (Names_T { "material:#1" }));
+	for (const char* const path : { plain, "/Project/Models/Hall.gltf#material:#default" })
+	{
+		EXPECT_EQ(world.Judge({ path }, ExtractMaterials), "it has no materials") << path;
+		EXPECT_TRUE(extracted(path).empty()) << path;
+	}
+}
+
 TEST(BrowserActionsTest, EachActionMakesItsCommand)
 {
 	FRT_TEST_MEMORY_POOL();

@@ -9,6 +9,7 @@
 #include "EditorCommands.h"
 #include "EditorContext.h"
 #include "EditorDialogs.h"
+#include "EditorInput.h"
 #include "EditorPanels.h"
 #include "InspectorPanel.h"
 #include "Assets/AssetRegistry.h"
@@ -31,6 +32,7 @@
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
 #include "Platform/Timestamp.h"
+#include "UI/Assets/AssetBrowser.h"
 #include "UI/Assets/AssetStyle.h"
 #include "UI/Assets/AssetTileWidget.h"
 #include "UI/ImGuiString.h"
@@ -67,8 +69,7 @@ constexpr const char* kBlender = "Blender";
 	assets::SelectionEntry_D opened;
 	assets::SAssetData data;
 	if (record.has_value() && View.GetRecord(*record, data) && View.Find(data.Id) == record
-		&& (MakeInspectorTarget(View, *record).has_value()
-			|| (!record->IsSubEntry() && data.AssetType == assets::EAssetTypeIndex::DataTable)))
+		&& EditorPanels_T::HasPanel(View, *record))
 	{
 		opened.Asset = data.Id;
 		opened.Path = bField ? Entry.Field : FString();
@@ -368,8 +369,8 @@ void CAssetProblemsPanel::Execute (EEditorCommand Command, const EditorContext_H
 	switch (Command)
 	{
 		case EEditorCommand::Open:
-			// Of a button in the line Enter is a press.
-			if (bCurrent && bLineFocused)
+			// The key pressed a button, too: one press does one thing.
+			if (bCurrent && !bButtonPressed)
 			{
 				GoTo(Context, GetLine(static_cast<uint32>(Current)));
 			}
@@ -724,6 +725,7 @@ void CAssetProblemsPanel::Draw (const EditorContext_H& Context)
 	const assets::CAssetRegistry* const registry = Context.Engine.GetAssetRegistry();
 	bFocused = false;
 	bLineFocused = false;
+	bButtonPressed = false;
 	(void)TakeJob();
 	UpdateLines(Context);
 	UpdateFixes(Context);
@@ -756,6 +758,7 @@ void CAssetProblemsPanel::Draw (const EditorContext_H& Context)
 			DrawStatus();
 			DrawRows(Context);
 		}
+		bButtonPressed = ui::WasItemPressedByKey() && !bLineFocused;
 	}
 	ImGui::End();
 }
@@ -1070,7 +1073,7 @@ void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Inde
 	if (ImGui::BeginPopupContextItem("##menu"))
 	{
 		Current = static_cast<int32>(Index);
-		if (ImGui::MenuItem("Go to", "Enter"))
+		if (ImGui::MenuItem("Go to", Context.Input.GetShortcutText(EEditorCommand::Open).CStr()))
 		{
 			GoTo(Context, entry);
 		}
@@ -1078,7 +1081,7 @@ void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Inde
 		{
 			ShowInBrowser(Context, entry);
 		}
-		if (ImGui::MenuItem("Copy", "Ctrl+C"))
+		if (ImGui::MenuItem("Copy", Context.Input.GetShortcutText(EEditorCommand::Copy).CStr()))
 		{
 			CopyLine(entry);
 		}

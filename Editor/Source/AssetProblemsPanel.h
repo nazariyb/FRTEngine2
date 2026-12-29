@@ -232,7 +232,8 @@ private:
 	bool bRowsDirty = true;
 	bool bFocusFilter = false;
 	bool bFocused = false;
-	bool bLineFocused = false;   // Current had the keyboard when it was last drawn, and none of its buttons
-	bool bVisible = false;       // it showed in the last frame
+	bool bLineFocused = false;     // Current had the keyboard when it was last drawn, and none of its buttons
+	bool bButtonPressed = false;   // by a key, in the last frame
+	bool bVisible = false;         // it showed in the last frame
 };
 }

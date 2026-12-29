@@ -617,7 +617,7 @@ public:
 				item.Asset = data.Id;
 			}
 			// It writes nothing of the project's, so it runs in a read-only editor too.
-			Add(EProblemFixKind::Apply, "Try again", "builds it again, also where the build ended the process before",
+			Add(EProblemFixKind::Apply, "Retry build", "builds it again, also where the build ended the process before",
 				MakeCommand(AssetCommandKind_E::RetryBuild, std::move(item)));
 		}
 #endif

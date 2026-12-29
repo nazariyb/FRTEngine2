@@ -3240,6 +3240,7 @@ TEST(ProblemList, TheLinesBesideTheListAreOfTheBuildAndTheLastCook)
 	const std::vector<SProblemFixIt> fixIts = GetProblemFixIts(build[0], rig.Context());
 	ASSERT_EQ(fixIts.size(), 1u) << DescribeFixes(fixIts).CStr();
 	EXPECT_EQ(fixIts[0].Command.Kind, AssetCommandKind_E::RetryBuild);
+	EXPECT_EQ(fixIts[0].Label, "Retry build") << "as the Content Browser calls it";
 	EXPECT_EQ(fixIts[0].Command.Items.front().Asset, build[0].Id);
 	EXPECT_TRUE(ListBuildProblems(view, {}, entries).empty());
 	EXPECT_EQ(ListBuildProblems(view, std::vector<SDiagnostic>(2u, failed.back()), entries).size(), 1u)
