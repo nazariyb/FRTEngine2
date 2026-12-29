@@ -1559,7 +1559,7 @@ class SmokeBrowserLines(unittest.TestCase):
                    'again when the copy was deleted with "Replace with"; at the end the material\'s meta keeps the copy\'s path, and no other file is changed',
         'duplicate': 'browser duplicate: /Project/Models/Duck and its 5 assets were copied to /Project/SmokeBrowser/Copied: 6 references stay in the '
                      'copy, 0 go elsewhere and none to the original',
-        'problems': "browser problems: the panel lists the 3 problem(s) that validate finds, REF001 of M_Broken.frt among them; the browser's "
+        'problems': "browser problems: the panel lists by itself the 3 problem(s) that validate finds, and draws REF001 of M_Broken.frt; the browser's "
                     'is:problem lists the 1 asset(s) of /Project that have one (2 problem(s) are of no such asset)',
         'keys': 'browser keys: Ctrl+F, a name, Down, F2, a name and Enter moved /Project/SmokeBrowser/M_Keys.frt to M_Typed.frt, and Ctrl+Z moved it '
                 'back with its bytes',
@@ -1635,7 +1635,8 @@ class SmokeBrowserLines(unittest.TestCase):
                 ('move', ' and its bytes', ''),
                 ('replace', 'no other file is changed', 'another file is changed'), ('duplicate', 'its 5 assets', 'its 0 assets'), ('duplicate', ' 6 references', ' 0 references'),
                 ('duplicate', 'none to the original', 'one to the original'), ('problems', 'the 3 problem', 'the 0 problem'),
-                ('problems', 'the 1 asset', 'the 0 asset'), ('problems', 'REF001', 'REF002'), ('keys', 'Ctrl+Z moved it back', 'Ctrl+Z did nothing'),
+                ('problems', 'the 1 asset', 'the 0 asset'), ('problems', 'REF001', 'REF002'), ('problems', ' by itself', ''),
+                ('problems', 'draws REF001', 'lists REF001'), ('keys', 'Ctrl+Z moved it back', 'Ctrl+Z did nothing'),
                 ('keys', ' with its bytes', ''),
                 ('drag', 'stayed where it was', 'moved'), ('dialog', 'alone', 'gone'), ('open', "the editor's own picker opened", "a picker of the run's own opened"),
                 ('closing', 'changed on disk', 'is read-only'), ('closing', 'the editor is open', 'the editor is closed'),

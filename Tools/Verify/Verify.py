@@ -3126,7 +3126,7 @@ class Gate:
             r'^\[smoke\]\s+ok\s+browser duplicate: /Project/Models/Duck and its ([1-9]\d*) assets were copied to /Project/\S+: [1-9]\d* references stay in '
             r'the copy, \d+ go elsewhere and none to the original\s*$', re.MULTILINE)),
         ('the lists of problems', False, re.compile(
-            r"^\[smoke\]\s+ok\s+browser problems: the panel lists the [1-9]\d* problem\(s\) that validate finds, REF001 of \S+ among them; the browser's "
+            r"^\[smoke\]\s+ok\s+browser problems: the panel lists by itself the [1-9]\d* problem\(s\) that validate finds, and draws REF001 of \S+; the browser's "
             r'is:problem lists the [1-9]\d* asset\(s\) of /Project that have one ', re.MULTILINE)),
         ('the keys of a rename', False, re.compile(
             r'^\[smoke\]\s+ok\s+browser keys: Ctrl\+F, a name, Down, F2, a name and Enter moved /Project/\S+ to \S+, and Ctrl\+Z moved it back with its '
