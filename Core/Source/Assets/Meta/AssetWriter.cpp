@@ -11,6 +11,7 @@
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/FileHash.h"
 #include "Assets/Meta/LifecycleTypes.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/OpUndo.h"
 #include "Assets/MountPaths.h"
@@ -190,26 +191,8 @@ using FPathRoles = std::unordered_map<FString, PathRole_E>;   // by folded path
 	return bFound;
 }
 
-// Whether the file at Path is what Step's planner saw there (OpJournal.h's Prior). Unchecked (a format-1 journal's step)
-// passes: a replay writes it as the build that logged it would have.
-[[nodiscard]] bool HoldsPrior (const std::filesystem::path& Path, const SAssetOpStep& Step, bool bCaseSensitive)
-{
-	switch (Step.Prior)
-	{
-		case EAssetOpPrior::Absent: return !ExistsInAnySpelling(Path, bCaseSensitive);
-		case EAssetOpPrior::Holds:
-		{
-			if (!Exists(Path))
-			{
-				return false;
-			}
-			const std::optional<std::vector<uint8>> held = platform::ReadFileBytes(Path);
-			return held.has_value() && hash::HashContent(*held) == Step.PriorHash;
-		}
-		case EAssetOpPrior::Unchecked: return true;
-	}
-	return false;
-}
+// Why a file that is to be written over stays as it is.
+constexpr FStringLiteral kSavedSince = "it changed, or is gone, since it was planned";
 
 
 // Paths in the order they came, each once.
@@ -390,6 +373,14 @@ void AddToBatch (std::vector<SProviderBatch<T>>& Batches, IVcsProvider* Provider
 		? FString::Format("what was kept of '{}'", ToDisplayText(Copy.ToPath))
 		: FString::Format("'{}'", ToDisplayText(Copy.Path));
 }
+
+// Of a file that is to be written over and that nobody can read just now. It has not changed: whoever is told so would take
+// what the file holds in place of his own.
+[[nodiscard]] SVcsResult MakeUnreadableTarget (const SAssetOpStep& Step)
+{
+	return Failure(FString::Format(
+		"cannot write '{}': it cannot be read, or another program is writing it", ToDisplayText(Step.Path)));
+}
 }
 
 
@@ -557,23 +548,21 @@ void CAssetWriter::SetBeforeRunForTest (TUniqueFunction<void(const SAssetOp&)> O
 }
 
 /**
- * Why the WriteFile Step cannot be written now, empty when it can: its target (at Target) is not what its planner read, or
- * it creates a meta whose source (at Source, when given) is gone, so that the meta would pair with nothing and, since
- * no write makes a folder, perhaps have nowhere to go. A rewrite's source is never looked for: the prior bytes it
- * matched prove the meta and its folder are there, and an orphan meta's rewrite (resave --metas, a broken orphan's
+ * Why the WriteFile Step, which replaces nothing that its planner read, cannot be written now, empty when it can: a file is at
+ * its target (Target), or it creates a meta whose source (at Source, when given) is gone, so that the meta would pair with
+ * nothing and, since no write makes a folder, perhaps have nowhere to go. A rewrite's source is never looked for: the prior
+ * bytes it matched prove the meta and its folder are there, and an orphan meta's rewrite (resave --metas, a broken orphan's
  * KeepAlias) or one paired by the fold on a case-sensitive mount ("rock.PNG.meta" beside "Rock.png") is what was asked
- * for.
+ * for. A step whose prior is Unchecked (a format-1 journal's) passes: a replay writes it as the build that logged it would have.
  */
 FString CAssetWriter::GetStaleReason (
 	const SAssetOpStep& Step,
 	const std::filesystem::path& Target,
 	const std::optional<std::filesystem::path>& Source) const
 {
-	if (!HoldsPrior(Target, Step, IsCaseSensitive(Step.Path)))
+	if (Step.Prior == EAssetOpPrior::Absent && ExistsInAnySpelling(Target, IsCaseSensitive(Step.Path)))
 	{
-		return Step.Prior == EAssetOpPrior::Absent
-			? FString("another file is there now")
-			: FString("it changed, or is gone, since it was planned");
+		return "another file is there now";
 	}
 	if (Step.Prior == EAssetOpPrior::Absent && Source.has_value() && !Exists(*Source))
 	{
@@ -788,6 +777,17 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 						? FString()
 						: FString("it changed, or is gone, since it was planned");
 				}
+			}
+			else if (reason.IsEmpty() && step.Prior == EAssetOpPrior::Holds)
+			{
+				// Not kept in Out.Hashes: nothing keeps what a rewrite replaces, so Execute reads the file again and takes no
+				// unchanged stat for an unchanged file.
+				const FileContent_E prior = FileHashes_T().Compare(target, step.PriorHash);
+				if (prior == FileContent_E::Unreadable)
+				{
+					return MakeUnreadableTarget(step);
+				}
+				reason = prior == FileContent_E::Same ? FString() : FString(kSavedSince);
 			}
 			else if (reason.IsEmpty())
 			{
@@ -1095,7 +1095,7 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 				}
 				result = ExecuteMovesOrTrashes(Plan, index, end, bReplay, Report);
 				break;
-			case EAssetOpStep::WriteFile: result = ExecuteWrite(Plan, index, Report); break;
+			case EAssetOpStep::WriteFile: result = ExecuteWrite(Plan, index, bReplay, Report); break;
 			case EAssetOpStep::CopyFile: result = ExecuteCopy(Plan, index, bReplay, Report); break;
 			case EAssetOpStep::MakeFolder:
 			case EAssetOpStep::RemoveEmptyFolder: result = ExecuteFolder(Plan, index, bReplay, Report); break;
@@ -1154,6 +1154,58 @@ bool CAssetWriter::IsMoveDone (SPlan& Plan, size_t Index)
 	return Plan.Hashes.Compare(to, step.Hash) == FileContent_E::Same
 		|| (written != Plan.Written.end()
 			&& Plan.Hashes.Compare(to, Plan.Entry.Op.Steps[written->second].Hash) == FileContent_E::Same);
+}
+
+/**
+ * Why the meta that the Trash Index takes away has to stay, though it is as it was: another one was to take its identity over,
+ * and that write was left out, so that nobody would have the GUID any more. Empty: it may go. The op alone says who takes over,
+ * and the file whether it has done so by now.
+ */
+FString CAssetWriter::GetUntakenReason (const SPlan& Plan, size_t Index, const SAssetWriteReport& Report)
+{
+	const std::vector<SAssetOpStep>& steps = Plan.Entry.Op.Steps;
+	if (!GetMetaSource(steps[Index].Path).has_value())
+	{
+		return {};
+	}
+	SGuid guid;
+	const auto takes = [&guid] (std::span<const uint8> Text)
+	{
+		SMetaParseResult parsed;
+		ParseMeta(FStringView(reinterpret_cast<const char*>(Text.data()), static_cast<uint32>(Text.size())), parsed);
+		return parsed.Meta.Guid == guid || std::ranges::find(parsed.Meta.Aliases, guid) != parsed.Meta.Aliases.end();
+	};
+	for (size_t at = 0u; at < steps.size(); ++at)
+	{
+		const SAssetOpStep& write = steps[at];
+		const SPlan::SStep& planned = Plan.Steps[at];
+		if (!IsWrite(write.Kind) || !GetMetaSource(GetWriteTarget(write)).has_value()
+			|| Report.Results[planned.Origin] != AssetStepResult_E::Skipped)
+		{
+			continue;
+		}
+		if (!guid.IsValid())
+		{
+			SMetaParseResult going;
+			ParseMeta(platform::ReadFileText(Plan.Steps[Index].From).value_or(FString()), going);
+			guid = going.Meta.Guid;
+			if (!guid.IsValid())
+			{
+				return {};
+			}
+		}
+		const bool bCopy = write.Kind == EAssetOpStep::CopyFile;
+		const std::vector<uint8> bytes =
+			bCopy ? platform::ReadFileBytes(planned.From).value_or(std::vector<uint8>()) : write.Bytes;
+		// Whose identity it had is not known of a source that is gone or was written into: it may be this one.
+		const bool bLost = bCopy && hash::HashContent(bytes) != write.Hash;
+		if ((bLost || takes(bytes))
+			&& !takes(platform::ReadFileBytes(bCopy ? planned.To : planned.From).value_or(std::vector<uint8>())))
+		{
+			return FString::Format("'{}' did not take its identity over", ToDisplayText(GetWriteTarget(write)));
+		}
+	}
+	return {};
 }
 
 // Steps [Begin, End) are all Moves or all Trashes.
@@ -1245,6 +1297,10 @@ SVcsResult CAssetWriter::ExecuteMovesOrTrashes (
 			reasons[at - Begin] =
 				held == FileContent_E::Same ? FString() : FString("it was saved since the operation was planned");
 		}
+		if (reasons[at - Begin].IsEmpty() && !bMoves)
+		{
+			reasons[at - Begin] = GetUntakenReason(Plan, at, Report);
+		}
 		waiting.push_back(at);
 		byPath.emplace(step.Path, at);
 	}
@@ -1330,7 +1386,7 @@ void CAssetWriter::SetRanIfThere (
 
 // The precondition is checked right before the write, on the first run and on a replay; a create cannot replace a file that
 // lands in between; no write makes a folder.
-SVcsResult CAssetWriter::ExecuteWrite (SPlan& Plan, size_t Index, SAssetWriteReport& Report)
+SVcsResult CAssetWriter::ExecuteWrite (SPlan& Plan, size_t Index, bool bReplay, SAssetWriteReport& Report)
 {
 	const SAssetOpStep& step = Plan.Entry.Op.Steps[Index];
 	const SPlan::SStep& planned = Plan.Steps[Index];
@@ -1352,12 +1408,22 @@ SVcsResult CAssetWriter::ExecuteWrite (SPlan& Plan, size_t Index, SAssetWriteRep
 		}
 	}
 	FString reason;
+	platform::SFileStat replaced;
 	if (const auto moved = Plan.MovedBy.find(step.Path);
 		step.Prior == EAssetOpPrior::Unchecked && moved != Plan.MovedBy.end() && Exists(planned.From)
 		&& Report.Results[Plan.Steps[moved->second].Origin] == AssetStepResult_E::Skipped)
 	{
 		// The log does not say what was to be written over, but the op does: the file that this Move did not bring.
 		reason = "another file is there now";
+	}
+	else if (step.Prior == EAssetOpPrior::Holds)
+	{
+		const FileContent_E prior = Plan.Hashes.Compare(planned.From, step.PriorHash, &replaced);
+		if (prior == FileContent_E::Unreadable)
+		{
+			return MakeUnreadableTarget(step);
+		}
+		reason = prior == FileContent_E::Same ? FString() : FString(kSavedSince);
 	}
 	else
 	{
@@ -1375,6 +1441,19 @@ SVcsResult CAssetWriter::ExecuteWrite (SPlan& Plan, size_t Index, SAssetWriteRep
 		bWritten = platform::WriteFileNew(planned.From, step.Bytes, &error, &bExists);
 		reason = bExists ? FString("another file arrived there while it was written") : FString();
 	}
+	else if (reason.IsEmpty() && step.Prior == EAssetOpPrior::Holds)
+	{
+		// Whoever holds the file is waited for, and may be saving it.
+		bool bChanged = false;
+		bWritten = platform::WriteFileIfUnchanged(planned.From, step.Bytes, replaced, &error, &bChanged);
+		if (bChanged && HoldsBytes(planned.From, step.Bytes))
+		{
+			Report.Results[planned.Origin] = AssetStepResult_E::AlreadySo;
+			++Report.StepsSkipped;
+			return {};
+		}
+		reason = bChanged ? FString(kSavedSince) : FString();
+	}
 	else if (reason.IsEmpty())
 	{
 		bWritten = platform::WriteFileAtomic(planned.From, step.Bytes, false, &error);
@@ -1390,7 +1469,7 @@ SVcsResult CAssetWriter::ExecuteWrite (SPlan& Plan, size_t Index, SAssetWriteRep
 			reason += FString::Format(", and '{}' takes its identity", ToDisplayText(*own));
 		}
 		Skip(Report, planned.Origin, Plan.Entry.Op.Verb, step.Path, reason);
-		return {};
+		return !bReplay && !Report.bChangedDisk ? FailStale(Report) : SVcsResult();
 	}
 	SetRanIfThere(Plan, Index, bWritten, planned.From, Report);
 	return bWritten
@@ -1440,7 +1519,7 @@ SVcsResult CAssetWriter::ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, S
 		{
 			return unreadable();
 		}
-		reason = prior == FileContent_E::Same ? FString() : FString("it changed, or is gone, since it was planned");
+		reason = prior == FileContent_E::Same ? FString() : FString(kSavedSince);
 	}
 	else if (ExistsInAnySpelling(planned.To, IsCaseSensitive(step.ToPath)))
 	{
@@ -1704,10 +1783,24 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 	{
 		return result;
 	}
+	// Nothing changed, and the caller is told that the op did not run. A log that keeps it all the same would have the next
+	// start run it: then it is one that stopped, for a person to finish or to abandon.
+	const auto giveUp = [this, &OutReport]
+	{
+		FString why;
+		SOpJournalContents left;
+		if (!Journal.Clear(&why) && (!ReadOpJournal(Journal.GetPath(), left) || left.Unfinished.has_value()))
+		{
+			OutReport.bLeftUnfinished = true;
+			OutReport.WhyUnfinished = FString::Format(
+				"nothing was changed, but this process cannot empty the operation journal '{}': {}",
+				ToDisplayText(FString::FromPath(Journal.GetPath())), ToDisplayText(why));
+		}
+	};
 	FString error;
 	if (!Journal.Begin(plan.Entry, &error))
 	{
-		Journal.Clear();
+		giveUp();
 		return Failure(FString::Format(
 			"cannot write the operation journal '{}', so nothing was written: {}",
 			ToDisplayText(FString::FromPath(Journal.GetPath())), ToDisplayText(error)));
@@ -1724,7 +1817,7 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 			}
 			std::replace(
 				OutReport.Results.begin(), OutReport.Results.end(), AssetStepResult_E::Ran, AssetStepResult_E::NotRun);
-			Journal.Clear();
+			giveUp();
 		}
 		else
 		{

@@ -298,9 +298,11 @@ struct SBuildStepProblem
 // with - the asset had failed before, or its inputs changed since it was built - and the new output is stored.
 struct RebuildResult_D
 {
-	bool bDone = false;                  // false: it runs still, or the ticket is not known
-	bool bIdentical = false;             // the new bytes are the stored ones, of every step it built
-	uint32 Milliseconds = 0u;            // in the builders (the importer's Translate included), without the waits
+	bool bDone = false;        // false: it runs still, or the ticket is not known
+	bool bUnknown = false;     // no Rebuild has the ticket, or its result is forgotten: it will never be done
+	bool bIdentical = false;   // the new bytes are the stored ones, of every step it built
+	// In the builders, without the waits. The importer's Translate is included, once for all the Rebuilds that shared it.
+	uint32 Milliseconds = 0u;
 	std::vector<SDiagnostic> Problems;   // BUILD002 for bytes that differ, or what made the build fail; the errors first
 };
 
@@ -441,11 +443,14 @@ public:
 	/**
 	 * Builds Id's outputs once more on a worker, after its record's Translate step where it has one, and compares the bytes
 	 * with the stored ones as -Ddc:Verify=100 does; other bytes are BUILD002, and they take the stored ones' place. The record's
-	 * other sub-assets are not built. The ticket, whose result says why when nothing can be built; 0: the registry has no Id,
+	 * other sub-assets are not built. While the Translate step of one Rebuild runs or waits, others of the same record share it,
+	 * unless what it reads has changed since (or, for a step without a current output, anything in the registry); one that is
+	 * asked for later runs it anew. The ticket, whose result says why when nothing can be built; 0: the registry has no Id,
 	 * or the service has quiesced.
 	 */
 	uint64 Rebuild (SAssetId64 Id);
-	// The newest 64 results are kept.
+	// A result stays until it was read here once it was done, then as one of the newest 64. Of those that nobody reads the
+	// newest 1024 stay.
 	[[nodiscard]] RebuildResult_D GetRebuildResult (uint64 Ticket) const;
 	// Of the newest revision given to RunTransient, never of the stored output behind it. The problems have the severities
 	// their builder gave them (GetBuildProblems: the folder's).

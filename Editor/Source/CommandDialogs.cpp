@@ -1,6 +1,7 @@
 #include "CommandDialogs.h"
 
 #include <algorithm>
+#include <iterator>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -913,13 +914,20 @@ void UpdateCommandDialog (const SAssetCommand& Command, const AssetCommandPlan_D
 		case AssetCommandKind_E::Delete:
 		{
 			Dialog.Notes = { FString(kTextPaths) };
-			if (!Plan.Uses.empty() && !bTicked)
+			// A note of the plan says where the others lead.
+			const auto broken = static_cast<size_t>(
+				std::ranges::count_if(Plan.Uses, [] (const AssetUse_D& Use) { return Use.LeadsTo.IsEmpty(); }));
+			if (broken != 0u && !bTicked)
 			{
-				Dialog.Notes.push_back(
-					FString::Format("{} will be reported as REF001.", Count(Plan.Uses.size(), "reference")));
+				Dialog.Notes.push_back(FString::Format("{} will be reported as REF001.", Count(broken, "reference")));
 			}
-			Dialog.Notes.insert(Dialog.Notes.end(), Plan.Notes.begin(), Plan.Notes.end());
-			Dialog.Notes.emplace_back("The files go to the Recycle Bin. Ctrl+Z brings them back.");
+			// Where they lead is no matter once the picked one takes them over.
+			const std::vector<FString> leads =
+				bTicked ? assets::DescribeLedgerLeads(Plan.Uses) : std::vector<FString>();
+			std::ranges::copy_if(
+				Plan.Notes, std::back_inserter(Dialog.Notes),
+				[&leads] (const FString& Note) { return std::ranges::find(leads, Note) == leads.end(); });
+			Dialog.Notes.emplace_back("The files go to the Recycle Bin. Undo brings them back.");
 			first.Label = FString(bTicked ? kReplaceAndDelete : kDelete);
 			refusal = pickRefusal;
 			break;

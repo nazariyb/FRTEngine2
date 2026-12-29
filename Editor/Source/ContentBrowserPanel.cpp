@@ -158,6 +158,23 @@ FString ContentBrowserPanel_T::GetVersionControl (const EditorContext_H& Context
 	return provider == nullptr || provider->GetName() == "None" ? FString() : FString(provider->GetName());
 }
 
+assets::AssetTileSources_H ContentBrowserPanel_T::MakeTileSources (const EditorContext_H& Context)
+{
+	assets::AssetTileSources_H sources;
+	sources.VcsStatus = Context.VcsStatus;
+	sources.FindBuild = [this, &Context] (const assets::SAssetId& Asset) { return FindBuild(Context, Asset); };
+	sources.IsUnsaved = [&Context] (const assets::SAssetId& Asset)
+	{
+		const assets::CDataDocument* const document = Context.Documents.Find(Asset);
+		return document != nullptr && document->IsDirty();
+	};
+	sources.DescribeFixes = [registry = Context.Engine.GetAssetRegistry()] (const SDiagnostic& Problem)
+	{
+		return DescribeFixes(*registry, Problem);
+	};
+	return sources;
+}
+
 template <typename TUse>
 void ContentBrowserPanel_T::WithHost (const EditorContext_H& Context, TUse&& Use)
 {
@@ -213,15 +230,7 @@ void ContentBrowserPanel_T::WithHost (const EditorContext_H& Context, TUse&& Use
 			: "File > Edit engine content allows it";
 	}
 
-	assets::AssetTileSources_H sources;
-	sources.VcsStatus = Context.VcsStatus;
-	sources.FindBuild = facts.FindBuild;
-	sources.IsUnsaved = [&Context] (const assets::SAssetId& Asset)
-	{
-		const assets::CDataDocument* const document = Context.Documents.Find(Asset);
-		return document != nullptr && document->IsDirty();
-	};
-	sources.DescribeFixes = [registry] (const SDiagnostic& Problem) { return DescribeFixes(*registry, Problem); };
+	const assets::AssetTileSources_H sources = MakeTileSources(Context);
 
 	// How many files there will be is known only to a registry that was here before: from its snapshot.
 	const uint64 scanned = registry->GetCounters().Scanned;
@@ -274,6 +283,13 @@ void ContentBrowserPanel_T::WithHost (const EditorContext_H& Context, TUse&& Use
 			case CopyCppReference: return Context.Input.GetShortcutText(EEditorCommand::CopyCppReference);
 			default: return FString();
 		}
+	};
+	host.DescribeArrowKeys = [&Context] (ImGuiDir Arrow)
+	{
+		return Context.Input.GetShortcutText(
+			Arrow == ImGuiDir_Left ? EEditorCommand::HistoryBack
+				: Arrow == ImGuiDir_Right ? EEditorCommand::HistoryForward
+				: EEditorCommand::ParentFolder);
 	};
 	Use(std::as_const(host));
 }

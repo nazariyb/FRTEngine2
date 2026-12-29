@@ -78,10 +78,16 @@ struct AssetBrowserHost_H
 	std::function<FString(const assets::SDataViewSettings& Search)> Save;   // why it could not; empty: it is saved
 	// ---- what is drawn ----
 	std::function<FString(assets::BrowserAction_E Action)> DescribeKeys;   // "Ctrl+D"; empty: it has none
+	std::function<FString(ImGuiDir Arrow)> DescribeArrowKeys;              // the same for the arrows: back, forward, up
 	std::function<ImTextureID(const assets::SAssetId& Asset)> FindPicture;
 	std::function<bool()> HasCommandLine;   // there is something to say about the commands
 	std::function<void(float Width)> DrawCommandLine;
 };
+
+
+// Whether a key pressed something in this frame, up to here: Enter and Space press what has the keyboard, whatever command
+// they are bound to as well.
+[[nodiscard]] FRT_CORE_API bool WasItemPressedByKey ();
 
 
 /**
@@ -286,6 +292,7 @@ private:
 	bool bWasScanning = true;
 	bool bTyping = false;                                    // the search field has the keyboard
 	bool bWalking = false;                                   // the arrow keys go through the tree
+	bool bButtonPressed = false;                             // by a key, in the last frame
 	double GoneSince = -1.0;                                 // something selected is not in the view; -1: all is
 	std::shared_ptr<const assets::CRegistryView> LastView;   // of the last frame
 	uint64 NotedSelection = ~0ull;                           // the revision whose focused entry the history has

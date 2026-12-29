@@ -2,8 +2,8 @@
 // FRT_ASSET with their place and the bytes between the parentheses, across line ends and with comments inside, and takes
 // nothing for a use that C++ takes for a comment, a string, a raw string or the macro's own #define; it runs no
 // preprocessor; it survives every cut of a file. PinCodeArguments writes the GUID and the path and leaves every other byte.
-// ScanCodeFiles reads a folder's C++ files, one again only when its size or time changed, follows no link, and names what it
-// cannot read, a file in UTF-16 included. Dev builds only.
+// ScanCodeFiles reads a folder's C++ files, one again only when its size or time changed or another file took its place, follows
+// no link, and names what it cannot read, a file in UTF-16 included. Dev builds only.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -300,6 +300,40 @@ TEST(CodeUseScan, AFoldersSourceFilesAreReadAndAFileAgainOnlyWhenItsSizeOrTimeCh
 	std::error_code ec;
 	std::filesystem::remove(game, ec);
 	EXPECT_EQ(ScanCodeFiles(folders, &second).Files.size(), 1u) << "a file that is gone names nothing";
+}
+
+// A version control system writes many files within one tick of the clock, and a use has the same length with any GUID. The
+// names of two such files are swapped here: neither size nor time says so, only that each name has another file now.
+TEST(CodeUseScan, TwoFilesOfOneSizeAndTimeThatSwapTheirNamesAreReadAgain)
+{
+	const test::rules::CRulesTree tree("Обмін файлів");
+	const std::filesystem::path source = tree.Tree.ProjectDir() / "Source";
+	const std::filesystem::path rock = source / "Rock.cpp";
+	const std::filesystem::path sand = source / "Sand.cpp";
+	test::rules::WriteFile(rock, "FRT_ASSET(\"/Project/A.png\");\n");
+	test::rules::WriteFile(sand, "FRT_ASSET(\"/Project/B.png\");\n");
+	const std::filesystem::file_time_type time = std::filesystem::last_write_time(rock);
+	std::filesystem::last_write_time(sand, time);
+	const std::filesystem::path folders[] = { source };
+	const CodeScan_D before = ScanCodeFiles(folders);
+	ASSERT_EQ(before.Files.size(), 2u);
+	const CodeFile_D& oldRock = before.Files.begin()->second;
+	const CodeFile_D& oldSand = before.Files.rbegin()->second;
+	ASSERT_EQ(oldRock.Uses.size(), 1u);
+	ASSERT_EQ(oldRock.Uses[0].Path, "/Project/A.png");
+	ASSERT_EQ(oldRock.Size, oldSand.Size);
+	ASSERT_EQ(oldRock.LastWriteTime, oldSand.LastWriteTime);
+
+	std::filesystem::rename(rock, source / "Rock.old");
+	std::filesystem::rename(sand, rock);
+	std::filesystem::rename(source / "Rock.old", sand);
+	ASSERT_EQ(platform::Stat(rock)->LastWriteTime, oldRock.LastWriteTime) << "a rename keeps the time";
+	const CodeScan_D after = ScanCodeFiles(folders, &before);
+	EXPECT_EQ(after.Files, ScanCodeFiles(folders).Files) << "what a scan from nothing finds";
+	ASSERT_EQ(after.Files.size(), 2u);
+	EXPECT_EQ(after.Files.begin()->second.Uses[0].Path, "/Project/B.png");
+	EXPECT_EQ(after.Files.begin()->second.Hash, oldSand.Hash) << "a fix would refuse the file for good";
+	EXPECT_EQ(after.Files.rbegin()->second.Uses[0].Path, "/Project/A.png");
 }
 
 TEST(CodeUseScan, AFileThatSomebodyIsWritingIsReadAgainAndOneThatStaysBusyIsNamed)

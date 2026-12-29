@@ -18,6 +18,17 @@
 
 namespace frt::editor
 {
+namespace
+{
+// Also a table whose rows are of a type that is not loaded, which has to be seen to be put right.
+[[nodiscard]] bool IsTable (const assets::CRegistryView& View, assets::SRecordId Record)
+{
+	assets::SAssetData data;
+	return !Record.IsSubEntry() && View.GetRecord(Record, data) && data.AssetType == assets::EAssetTypeIndex::DataTable;
+}
+}
+
+
 template <typename TVisitor>
 void EditorPanels_T::ForEachShown (TVisitor&& Visit)
 {
@@ -151,8 +162,12 @@ void EditorPanels_T::OpenAsset (const assets::SelectionEntry_D& Entry)
 	{
 		return;
 	}
-	// Also a table whose rows are of a type that is not loaded, which has to be seen to be put right.
-	if (!record->IsSubEntry() && data.AssetType == assets::EAssetTypeIndex::DataTable)
+	if (!HasPanel(view, *record))
+	{
+		ShowInBrowser({ Entry.Asset, {} });
+		return;
+	}
+	if (IsTable(view, *record))
 	{
 		if constexpr (TableEditorPanel_T::kbShown)
 		{
@@ -168,6 +183,11 @@ void EditorPanels_T::OpenAsset (const assets::SelectionEntry_D& Entry)
 		return;
 	}
 	Inspector.Open(Entry);
+}
+
+bool EditorPanels_T::HasPanel (const assets::CRegistryView& View, assets::SRecordId Record)
+{
+	return IsTable(View, Record) || MakeInspectorTarget(View, Record).has_value();
 }
 
 void EditorPanels_T::ShowInBrowser (const assets::SelectionEntry_D& Entry)

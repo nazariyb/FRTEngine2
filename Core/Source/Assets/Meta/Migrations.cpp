@@ -11,6 +11,7 @@
 #include "Assets/Meta/MigrateMaterials.h"
 #include "Assets/Meta/MigrateModels.h"
 #include "Assets/Meta/MigrateTextures.h"
+#include "Assets/Vcs/VcsFileOps.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Config/Config.h"
 #include "Platform/FileSystem.h"
@@ -623,49 +624,39 @@ bool ParseMaterialUseFiles (
 
 bool RecordMigration (const std::filesystem::path& Root, FStringView Step, IVcsProvider* Provider, FString* OutError)
 {
-	const auto fail = [&] (FString Message)
+	const auto make = [&Root, Step] (FString& OutWhy) -> std::optional<FString>
 	{
-		if (OutError != nullptr)
+		SMigrationsFile file;
+		SDiagnostic error;
+		FString text;
+		if (!ReadMigrations(Root, file, &error))
 		{
-			*OutError = std::move(Message);
+			OutWhy = error.Message;
+			return std::nullopt;
 		}
-		return false;
+		if (std::any_of(
+			file.Applied.begin(), file.Applied.end(),
+			[Step] (const FString& Name) { return Name.View().Equals<ESearchCase::IgnoreCaseAscii>(Step); }))
+		{
+			return std::nullopt;
+		}
+		file.Applied.emplace_back(Step);
+		if (!EmitMigrations(file.Applied, text, &error))
+		{
+			OutWhy = error.Message;
+			return std::nullopt;
+		}
+		return text;
 	};
-	SMigrationsFile file;
-	SDiagnostic error;
-	if (!ReadMigrations(Root, file, &error))
+	// Asked once before anything is checked out: the step may be there already.
+	FString why;
+	const bool bRecorded =
+		make(why).has_value() ? AddToSharedFile(GetMigrationsPath(Root), Provider, make, why) : why.IsEmpty();
+	if (!bRecorded && OutError != nullptr)
 	{
-		return fail(error.Message);
+		*OutError = std::move(why);
 	}
-	if (std::any_of(
-		file.Applied.begin(), file.Applied.end(),
-		[&] (const FString& Name) { return Name.View().Equals<ESearchCase::IgnoreCaseAscii>(Step); }))
-	{
-		return true;
-	}
-	file.Applied.emplace_back(Step);
-	FString text;
-	if (!EmitMigrations(file.Applied, text, &error))
-	{
-		return fail(error.Message);
-	}
-	const std::filesystem::path path = GetMigrationsPath(Root);
-	if (file.bExists && Provider != nullptr)
-	{
-		const FString files[] = { FString::FromPath(path) };
-		const SVcsResult checkedOut = Provider->CheckOut(files);
-		if (checkedOut.Error != EVcsError::None)
-		{
-			return fail(checkedOut.Message);
-		}
-	}
-	FString writeError;
-	if (!platform::WriteFileAtomic(path, text.View(), true, &writeError))
-	{
-		return fail(
-			FString::Format("cannot write {}: {}", unicode::ToDisplayText(FString::FromPath(path)), writeError));
-	}
-	return true;
+	return bRecorded;
 }
 
 std::optional<SDiagnostic> FindMigrationGap (

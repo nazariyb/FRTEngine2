@@ -7,8 +7,9 @@
 // whose lifecycle only reports (a guest, --ci), a reader and a project with the switch off append nothing, and each of
 // them (and an owner whose append fails) shows META010 among its problems until the ledger holds the entry; the registry
 // reads the ledger at start-up and when the watcher reports it, so a retired id resolves after its alias is pruned from
-// the meta. REF002's pin text has one definition, which the registry writes and FindRowPinFix reads (AppendRowPinText,
-// ParseRowPinText). Small trees in non-ASCII temporary directories.
+// the meta. What a sync brings into the file while the check-out runs is kept, whoever appends. REF002's pin text has one
+// definition, which the registry writes and FindRowPinFix reads (AppendRowPinText, ParseRowPinText). Small trees in
+// non-ASCII temporary directories.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -511,6 +512,58 @@ TEST(IdLedgerTest, TheOwnersRepairsAppendTheLedgerWhileAGuestCiRunReaderOrSwitch
 		else
 		{
 			EXPECT_TRUE(reported.empty()) << "Safety.IdLedger off: no ledger is expected";
+		}
+	}
+}
+
+// The check-out is a call to a server, and a sync may write the file meanwhile. An id that is retired stands nowhere else.
+TEST(IdLedgerTest, WhatArrivesInTheLedgerDuringTheCheckOutIsKept)
+{
+	const SIdLedgerEntry before = Entry(GuidC, 1u, GuidC, 2u, EIdLedgerKind::Alias);
+	const SIdLedgerEntry theirs = Entry(GuidC, 3u, GuidC, 4u, EIdLedgerKind::Alias);
+	const SIdLedgerEntry own = Entry(GuidB, 0u, GuidA, 0u, EIdLedgerKind::Consolidation);
+	for (const bool bOwner : { true, false })   // by the owner's repairs, or by whoever calls UpdateIdLedger
+	{
+		for (const bool bOwnArrives : { false, true })
+		{
+			SCOPED_TRACE(FString::Format("owner {}, own arrives {}", bOwner, bOwnArrives).CStr());
+			const SLedgerTree tree(FString::Format("Синхронізація {} {}", bOwner, bOwnArrives), true, false);
+			const auto write = [&tree] (std::vector<SIdLedgerEntry> Entries)
+			{
+				FString text;
+				EXPECT_TRUE(EmitIdLedger(Entries, text));
+				EXPECT_TRUE(platform::WriteFileAtomic(tree.LedgerPath(), text.View()));
+			};
+			write({ before });
+			SLedgerRig rig(tree, bOwner, true);
+			rig.Vcs.SetDuringNextCheckOut([&]
+			{
+				write(bOwnArrives ? std::vector { before, theirs, own } : std::vector { before, theirs });
+			});
+			tree.WriteMeta(true);
+			const FString paths[] = { FString("/Project") };
+			ASSERT_TRUE(rig.Registry->ScanPathsSynchronous(paths, 30.0));
+			if (bOwner)
+			{
+				rig.Settle(2000u);
+			}
+			else
+			{
+				const MountId project[] = { ProjectMountId };
+				const SIdLedgerUpdate update =
+					UpdateIdLedger(tree.Tree.ProjectDir(), rig.Registry->Live(), project, &rig.Vcs);
+				EXPECT_TRUE(update.Error.IsEmpty()) << update.Error.CStr();
+				EXPECT_EQ(update.bWritten, !bOwnArrives);
+				EXPECT_EQ(update.Added, bOwnArrives ? 0u : 1u);
+			}
+			SIdLedger ledger;
+			ASSERT_TRUE(ReadIdLedger(tree.Tree.ProjectDir(), ledger));
+			EXPECT_EQ(ledger.Entries.size(), 3u);
+			for (const SIdLedgerEntry& entry : { before, theirs, own })
+			{
+				EXPECT_NE(std::ranges::find(ledger.Entries, entry), ledger.Entries.end())
+					<< (entry == before ? "before" : entry == theirs ? "theirs" : "own");
+			}
 		}
 	}
 }

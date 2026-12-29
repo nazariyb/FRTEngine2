@@ -69,14 +69,15 @@
  *    one-role rule, so a replay is the same code but for what a file means that already holds a copy's bytes: done on a
  *    replay, somebody else's on a first run. Right before each step its precondition is checked again: a target that
  *    changed meanwhile, a created meta whose source is gone, a moved or trashed file or a copy's source with other bytes
- *    is left as it is with a warning and reported (bStale), never written over, moved or trashed. An asset and its meta
- *    that both still wait in one run of Moves or Trashes are left together. A create goes in with WriteFileNew and a copy
+ *    is left as it is with a warning and reported (bStale), never written over, moved or trashed. So is a meta that goes
+ *    because another one takes its identity over (a consolidation), when that one's write was left out. An asset and its
+ *    meta that both still wait in one run of Moves or Trashes are left together. A create goes in with WriteFileNew and a copy
  *    with CopyFileNew, so a file that lands between the check and the write is kept too. No write creates a folder: one
  *    renamed or deleted since the plan is not brought back. Where a copy is left out, the meta that the op made for it
  *    goes to the trash if it still holds the op's bytes. RemoveEmptyFolder leaves a folder that holds anything without a
- *    word. A first run that left out a step so fails stale: at once, with nothing written, when anything but a WriteFile
- *    comes to it before a file has changed; else the rest of it is written and finished, and its caller plans
- *    again from what is there now, so nothing counts it as applied.
+ *    word. A first run that left out a step so fails stale: at once, with nothing written, when no file has changed
+ *    before it; else the rest of it is written and finished, and its caller plans again from what is there now, so nothing
+ *    counts it as applied.
  * 5. Add, one call per provider, of the files the op created and their pairs, leaving out what step 4 skipped. A refusal is
  *    no failure: the files are right and stay, and the report says who refused what (VCS003).
  * 6. The journal's End, which empties it.
@@ -247,13 +248,14 @@ private:
 		bool bReplay,
 		SAssetWriteReport& Report);
 	[[nodiscard]] static bool IsMoveDone (SPlan& Plan, size_t Index);
+	[[nodiscard]] static FString GetUntakenReason (const SPlan& Plan, size_t Index, const SAssetWriteReport& Report);
 	static void SetRanIfThere (
 		SPlan& Plan,
 		size_t Index,
 		bool bWritten,
 		const std::filesystem::path& Target,
 		SAssetWriteReport& Report);
-	[[nodiscard]] SVcsResult ExecuteWrite (SPlan& Plan, size_t Index, SAssetWriteReport& Report);
+	[[nodiscard]] SVcsResult ExecuteWrite (SPlan& Plan, size_t Index, bool bReplay, SAssetWriteReport& Report);
 	[[nodiscard]] SVcsResult ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, SAssetWriteReport& Report);
 	[[nodiscard]] SVcsResult ExecuteFolder (SPlan& Plan, size_t Index, bool bReplay, SAssetWriteReport& Report);
 	void AddCreated (const SPlan& Plan, SAssetWriteReport& Report);

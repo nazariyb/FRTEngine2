@@ -6,6 +6,7 @@
 
 #include "Assets/ByteStream.h"
 #include "Assets/RecordFrames.h"
+#include "Platform/FileMove.h"
 #include "Platform/Platform.h"
 #include "Unicode/DisplayText.h"
 
@@ -430,6 +431,8 @@ bool COpJournal::End (const SGuid& OpId, FString* OutError)
 bool COpJournal::Clear (FString* OutError)
 {
 	Writer.Close();
-	return platform::RemoveFile(File, OutError);
+	// Once more when whoever has just opened it, a scanner above all, has let go: a rename would wait for him as long.
+	return platform::RemoveFile(File)
+		|| (platform::CanOpenForDelete(File, OutError) && platform::RemoveFile(File, OutError));
 }
 }

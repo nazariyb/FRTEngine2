@@ -7,8 +7,9 @@
 // batch or nothing, a file that a program holds included; and `None` asks nothing of anybody. A `.git` that cannot be
 // used is None and one warning, and nothing above GIT_CEILING_DIRECTORIES is a repository (Core-Test sets it to the
 // temporary folder, which may itself be in a work tree). The recording fake other pieces test against is checked here
-// too. One small repository per suite (no test writes more than a handful of files). An environment variable a test
-// sets is given back however the test ends. Skipped without git on PATH.
+// too, and so is the way in which several people add to one file outside the mounts. One small repository per suite (no test
+// writes more than a handful of files). An environment variable a test sets is given back however the test ends. Skipped
+// without git on PATH.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -31,6 +32,7 @@
 
 #include "Assets/Vcs/GitVcsProvider.h"
 #include "Assets/Vcs/NoneVcsProvider.h"
+#include "Assets/Vcs/VcsFileOps.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Containers/String.h"
 #include "Jobs/WorkerPool.h"
@@ -1103,6 +1105,51 @@ TEST_F(VcsProviderTest, NoneAsksNothingAndWarnsOnceOnACaseOnlyRename)
 	std::vector<FString> staged = { "left over" };
 	EXPECT_EQ(none.GetStaged(staged).Error, EVcsError::None);
 	EXPECT_TRUE(staged.empty());
+}
+
+// Somebody else is faster between the reading and the writing: what he wrote is read again and stays, also when the file is
+// new. One who is so every time ends it.
+TEST(SharedFileTest, WhatOthersWriteMeanwhileIsReadAgainAndStays)
+{
+	const std::filesystem::path dir = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Спільний 共享 {}", platform::GetCurrentProcessId()).ToPath();
+	const std::filesystem::path file = dir / "Журнал.yml";
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	test::CRecordingVcsProvider provider;
+	uint32 others = 1u;   // how many times somebody else is faster
+	uint32 asked = 0u;
+	const auto add = [&] (FString&) -> std::optional<FString>
+	{
+		++asked;
+		const FString held = platform::ReadFileText(file).value_or(FString());
+		if (others != 0u)
+		{
+			--others;
+			std::filesystem::create_directories(dir, ec);
+			EXPECT_TRUE(platform::WriteFileText(file, FString::Format("{}інший {}\n", held, asked)));
+		}
+		return held + "наш\n";
+	};
+	FString error;
+	EXPECT_TRUE(AddToSharedFile(file, &provider, add, error)) << error.CStr();
+	EXPECT_EQ(platform::ReadFileText(file).value_or(FString()), "інший 1\nнаш\n");
+	EXPECT_EQ(asked, 2u);
+
+	others = 1u;
+	EXPECT_TRUE(AddToSharedFile(file, &provider, add, error)) << error.CStr();
+	EXPECT_EQ(platform::ReadFileText(file).value_or(FString()), "інший 1\nнаш\nінший 3\nнаш\n");
+	EXPECT_EQ(asked, 4u);
+	EXPECT_EQ(provider.GetWriteCalls().size(), 2u) << "each call checks the file out once";
+
+	others = ~0u;
+	const FString before = platform::ReadFileText(file).value_or(FString());
+	EXPECT_FALSE(AddToSharedFile(file, &provider, add, error));
+	EXPECT_TRUE(error.Contains("Журнал.yml")) << error.CStr();
+	const FString after = platform::ReadFileText(file).value_or(FString());
+	EXPECT_TRUE(after.StartsWith(before));
+	EXPECT_FALSE(after.View().RightChop(before.Len()).Contains("наш"));
+	std::filesystem::remove_all(dir, ec);
 }
 
 TEST(RecordingVcsProviderTest, RecordsEachCallAsOneEntryAndRefusesOnDemand)

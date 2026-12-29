@@ -297,8 +297,8 @@ struct SCycleOutput
 	std::vector<std::pair<FString, bool>> CrLfChecked;
 	uint64 WakeAtMs = ~0ull;
 	bool bHeld = false;
-	bool bPending = false;     // held with something to decide: run again when the hold ends
-	bool bPlanAgain = false;   // a re-GUID was left out, which no event may follow
+	bool bPending = false;         // held with something to decide: run again when the hold ends
+	std::set<FString> PlanAgain;   // the metas whose re-GUID was left out, which no event may follow
 	uint32 Runs = 0u;
 	uint32 LedgerAppended = 0u;         // entries this run appended to the owner root's id ledger
 	std::filesystem::path LedgerPath;   // that ledger's file
@@ -954,9 +954,10 @@ private:
 	 * The id ledgers (decision 16, §4.6, §13.4 META010), in a run over the whole of its mounts: for each owner root (the
 	 * project directory, the engine checkout) with run mounts whose Safety.IdLedger is on, the live redirects of those
 	 * mounts that its Schemas/Ids.lock.yml lacks. A live owner's run appends them (LedgerAppendRoot: UpdateIdLedger's one
-	 * provider operation, CheckOut then WriteFileAtomic, on this worker; the registry reads the file again through the
-	 * watcher). Whatever is still missing, in any process - a guest, `--ci`, a read-only run, the owner after a failed
-	 * append - is META010 under the root's mount path, which the next run of the whole tree clears once the ledger holds it.
+	 * provider operation, CheckOut and then the write over what is there by then, on this worker; the registry reads the
+	 * file again through the watcher). Whatever is still missing, in any process - a guest, `--ci`, a read-only run, the
+	 * owner after a failed append - is META010 under the root's mount path, which the next run of the whole tree clears once
+	 * the ledger holds it.
 	 */
 	void RunIdLedgers (std::vector<SDiagnostic>& Problems)
 	{
@@ -996,7 +997,7 @@ private:
 			FString failure;
 			if (!In.LedgerAppendRoot.empty() && root.Path == In.LedgerAppendRoot && !In.bHold)
 			{
-				const SIdLedgerUpdate update = AppendIdLedger(root.Path, ledger, missing, In.LedgerProvider);
+				const SIdLedgerUpdate update = AppendIdLedger(root.Path, missing, In.LedgerProvider);
 				if (update.Error.IsEmpty())
 				{
 					Out.LedgerAppended += update.Added;
@@ -1232,7 +1233,7 @@ private:
 			!Action.Remap.empty() ? Action.Remap.front().first.ToString() : FString(), Reason);
 		LeftOut.push_back(std::move(problem));
 		Out.FixIts.push_back(Action);
-		Out.bPlanAgain = true;
+		Out.PlanAgain.insert(Action.Path);
 	}
 };
 
@@ -2291,15 +2292,22 @@ struct CAssetRepairs::SImpl
 		}
 		Places.reset();
 		WakeAtMs = Output.WakeAtMs;
-		if (Output.bPlanAgain)
-		{
-			WakeAtMs = std::min(WakeAtMs, LastNowMs + PlanAgainIntervalMs);
-			PlanAgainIntervalMs = std::min(PlanAgainIntervalMs * 2u, kPlanAgainMaxMs);
-		}
-		else
+		PlanAgainAtMs = ~0ull;
+		if (Output.PlanAgain.empty())
 		{
 			PlanAgainIntervalMs = kPlanAgainMs;
 		}
+		else
+		{
+			if (bPlansAgain && Output.PlanAgain == PlannedAgain)
+			{
+				PlanAgainIntervalMs = std::min(PlanAgainIntervalMs * 2u, kPlanAgainMaxMs);
+			}
+			PlanAgainAtMs = LastNowMs + PlanAgainIntervalMs;
+			WakeAtMs = std::min(WakeAtMs, PlanAgainAtMs);
+		}
+		PlannedAgain = std::move(Output.PlanAgain);
+		bPlansAgain = false;
 		bLastHeldPending = Output.bHeld && Output.bPending;
 		for (const SDiagnostic& problem : Output.PlanProblems)
 		{
@@ -2850,26 +2858,13 @@ struct CAssetRepairs::SImpl
 	// The files are right and stay, but the person has to add them: said once, and not where RunAssetOp said it.
 	void AddRefusedAdd (AssetOpOutcome_D& Outcome) const
 	{
-		const std::vector<FString>& files = Outcome.Report.NotAdded;
-		if (files.empty()
-			|| std::any_of(
+		if (!Outcome.Report.NotAdded.empty()
+			&& std::none_of(
 				Outcome.Problems.begin(), Outcome.Problems.end(),
 				[] (const SDiagnostic& Problem) { return Problem.Code == Vcs003; }))
 		{
-			return;
+			Outcome.Problems.push_back(MakeNotAddedProblem(*Desc.Mounts, Outcome.Op.Verb, Outcome.Report));
 		}
-		const FStringView source = GetMetaSource(files.front()).value_or(files.front().View());
-		SDiagnostic problem = MakeOpProblem(
-			ESeverity::Warning,
-			FString::Format(
-				"'{}' is done, but the version control system did not take '{}'{}: {}", Outcome.Op.Verb,
-				unicode::ToDisplayText(files.front()),
-				files.size() > 1u ? FString::Format(" and {} more", files.size() - 1u) : FString(),
-				Outcome.Report.AddRefusal),
-			source);
-		problem.Code = Vcs003;
-		problem.File = GetSourceFile(files.front());
-		Outcome.Problems.push_back(std::move(problem));
 	}
 
 	void Tell (QueuedOp_T& Op, AssetOpState_E State) const
@@ -3267,7 +3262,12 @@ struct CAssetRepairs::SImpl
 	TStringMap<SDiagnostic> Refusals;    // VCS002 (or a failure's code 0) by subject, one per action of a refused op
 	std::function<void()> OnWritten;     // SetStatusTable's; empty: no table says VCS003, so Untracked does
 	TStringMap<SDiagnostic> Untracked;   // VCS003 by subject
+	// What the last run left out is planned again after the interval, which grows only when that wait was in vain: a run that
+	// an event started says nothing about it, and there may be many of those.
 	uint64 PlanAgainIntervalMs = kPlanAgainMs;
+	uint64 PlanAgainAtMs = ~0ull;
+	std::set<FString> PlannedAgain;
+	bool bPlansAgain = false;   // the run under way was started by that wait alone
 	FStringSet CrLfMetas;
 
 	std::deque<std::shared_ptr<QueuedOp_T>> Queued;
@@ -3413,6 +3413,7 @@ void CAssetRepairs::Tick (uint64 NowMs)
 		return;
 	}
 	impl.PruneEvents(NowMs);
+	impl.bPlansAgain = !impl.bDirty && NowMs >= impl.PlanAgainAtMs;
 	std::shared_ptr<SCycleInput> input = impl.MakeInput(NowMs, false, bHold, true);
 	impl.SetLedgerAppend(*input);
 	impl.StartCycle(std::move(input));
@@ -3476,6 +3477,7 @@ SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)
 	impl.LastNowMs = now;
 	impl.StampEvents(now);
 	impl.MaybeRebuildWriter();
+	impl.bPlansAgain = false;
 	impl.bInCommand = true;
 	// Every mount the run owns, or the mounts of the paths asked for; a reader's run covers every mount.
 	std::vector<MountId> mounts;

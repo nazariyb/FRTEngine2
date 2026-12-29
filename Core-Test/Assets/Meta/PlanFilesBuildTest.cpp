@@ -8,10 +8,13 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -32,6 +35,7 @@
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Runtime/StreamableManager.h"
 #include "Containers/String.h"
 
 using namespace frt;
@@ -45,6 +49,10 @@ namespace
 using Values_D = std::vector<std::vector<uint8>>;
 
 constexpr FStringLiteral kNondeterministicExtensions[] = { ".nondet" };
+
+// How many builders are held where they read their source, and whether they may go on.
+std::atomic<uint32> gReadsHeld = 0u;
+std::atomic<bool> gbReadsLetGo = true;
 
 
 // Files whose build gives other bytes every time (TestBuilders.h's "Test.Nondeterministic").
@@ -388,6 +396,124 @@ TEST_F(PlanFilesBuildTest_T, ARebuildThatGivesOtherBytesSaysSoAndThatTheyAreStor
 	const AssetCommandOutcome_D several = Commands->WaitFor(Commands->Submit(rebuild));
 	EXPECT_EQ(several.State, AssetCommandState_E::Applied) << several.Text.CStr();
 	EXPECT_TRUE(several.Text.Contains(": 1 identical, 1 with nothing to compare with, ")) << several.Text.CStr();
+	Commands.reset();
+}
+
+// Several builds end between two frames, and more of them are open than the service's newest results. (Fails when the service
+// forgets a result that the command has not read: the command never ends.)
+TEST_F(PlanFilesBuildTest_T, ThreeRebuildsOfManyAssetsAtOnceAllEnd)
+{
+	const TestPipeline_T pipeline;
+	ASSERT_TRUE(pipeline.bRegistered);
+	constexpr uint32 kCommands = 3u;
+	constexpr uint32 kAssets = 40u;
+	const auto nameOf = [] (uint32 Command, uint32 Asset)
+	{
+		return FString::Format("Лічба {}/{}.nondet", Command, Asset);
+	};
+	for (uint32 i = 0u; i < kCommands * kAssets; ++i)
+	{
+		const FString name = nameOf(i / kAssets, i % kAssets);
+		WriteContent(name, name);
+		WriteMeta(name, FString::Format("6b0000000000400080000000000000{:02x}", i));
+	}
+	StartCommands();
+	CBuildService& service = MakeService();
+	AssetCommandsDesc_D desc;
+	desc.Registry = Registry.get();
+	desc.WorkerPool = Pool.get();
+	desc.Repairs = Registry->GetRepairs();
+	desc.BuildService = &service;
+	Commands = std::make_unique<AssetCommands_T>(desc);
+
+	gReadsHeld.store(0u);
+	gbReadsLetGo.store(false);
+	service.SetReadSourceHookForTest([] (const SBuildStepId&)
+	{
+		++gReadsHeld;
+		const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+		while (!gbReadsLetGo.load() && std::chrono::steady_clock::now() < end)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	});
+	std::vector<uint64> tickets;
+	for (uint32 command = 0u; command < kCommands; ++command)
+	{
+		SAssetCommand rebuild;
+		rebuild.Kind = AssetCommandKind_E::Rebuild;
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			rebuild.Items.push_back(
+				AssetCommandItem_D { .Asset = FullIdOf(FString::Format("/Project/{}", nameOf(command, asset))) });
+		}
+		tickets.push_back(Commands->Submit(std::move(rebuild)));
+	}
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		(void)Pool->PumpCompletions();
+		Commands->Pump();
+		service.Tick(EPumpScope::Frame);
+		return gReadsHeld.load() == Pool->GetThreadCount();
+	}, std::chrono::seconds(30)));
+	gbReadsLetGo.store(true);
+	EXPECT_TRUE(test::WaitUntil([this] { return Pool->GetStats().Running == 0u; }, std::chrono::seconds(30)))
+		<< "as many as there are workers have ended, and nobody has heard of it";
+	for (const uint64 ticket : tickets)
+	{
+		const AssetCommandOutcome_D outcome = Commands->WaitFor(ticket);
+		EXPECT_EQ(outcome.State, AssetCommandState_E::Applied) << outcome.Text.CStr();
+		EXPECT_EQ(outcome.FilesDone, kAssets);
+		EXPECT_TRUE(outcome.Text.Contains(": 40 with nothing to compare with, ")) << outcome.Text.CStr();
+	}
+	Commands.reset();
+}
+
+// A result that somebody else read may be forgotten before the command looks for it. (Fails when the command waits on for a
+// rebuild that the service does not know: it never ends.)
+TEST_F(PlanFilesBuildTest_T, ARebuildThatNobodyKnowsOfAnyMoreEndsItsCommand)
+{
+	const TestPipeline_T pipeline;
+	ASSERT_TRUE(pipeline.bRegistered);
+	WriteContent("Лічба.nondet", "one");
+	WriteMeta("Лічба.nondet", "6b000000000040008000000000000001");
+	StartCommands();
+	CBuildService& service = MakeService();
+	AssetCommandsDesc_D desc;
+	desc.Registry = Registry.get();
+	desc.WorkerPool = Pool.get();
+	desc.Repairs = Registry->GetRepairs();
+	desc.BuildService = &service;
+	Commands = std::make_unique<AssetCommands_T>(desc);
+	const SAssetId64 asset = IdOf("/Project/Лічба.nondet");
+	const auto readResult = [&service] (uint64 Rebuild)
+	{
+		return service.PumpUntil([&] { return service.GetRebuildResult(Rebuild).bDone; }, 30.0);
+	};
+	const uint64 before = service.Rebuild(asset);
+	ASSERT_TRUE(readResult(before));
+
+	SAssetCommand rebuild;
+	rebuild.Kind = AssetCommandKind_E::Rebuild;
+	rebuild.Items.push_back(AssetCommandItem_D { .Asset = FullIdOf("/Project/Лічба.nondet") });
+	const uint64 ticket = Commands->Submit(rebuild);
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		(void)Pool->PumpCompletions();
+		Registry->Pump();
+		Commands->Pump();
+		return Commands->GetOutcome(ticket).State == AssetCommandState_E::Running;
+	}));
+	ASSERT_TRUE(readResult(before + 1u)) << "the command's";
+	for (uint32 i = 0u; i < 70u; ++i)
+	{
+		ASSERT_TRUE(readResult(service.Rebuild(asset)));
+	}
+	ASSERT_TRUE(service.GetRebuildResult(before + 1u).bUnknown);
+	const AssetCommandOutcome_D outcome = Commands->WaitFor(ticket);
+	EXPECT_EQ(outcome.State, AssetCommandState_E::Refused) << outcome.Text.CStr();
+	EXPECT_TRUE(outcome.Text.Contains("nobody knows any more what came of its build: try again"))
+		<< outcome.Text.CStr();
 	Commands.reset();
 }
 

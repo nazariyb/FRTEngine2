@@ -41,10 +41,10 @@
  *   FormerName     "Alias:Name" -> {A, 0}: a primary name in the meta's FormerNames (§10.2)
  *
  * Who writes (decision 16): the owner's repairs (CAssetRepairs, on a quiet idle tick, one provider operation: CheckOut,
- * then WriteFileAtomic, as RecordMigration does) and `assets fix`, through UpdateIdLedger; never a guest, `--ci`, a
- * read-only or a scripted run. A ledger behind the live redirects is META010 (FindIdLedgerGap), which every lifecycle run
- * over the whole tree reports under the root's mount path (CAssetRepairs: guests, `--ci` and read-only runs included, and
- * the owner when its append failed); `validate` reports it too.
+ * then AddToSharedFile's write over what is there by then, as RecordMigration does) and `assets fix`, through
+ * UpdateIdLedger; never a guest, `--ci`, a read-only or a scripted run. A ledger behind the live redirects is META010
+ * (FindIdLedgerGap), which every lifecycle run over the whole tree reports under the root's mount path (CAssetRepairs:
+ * guests, `--ci` and read-only runs included, and the owner when its append failed); `validate` reports it too.
  * The registry reads the file at start-up and whenever it changes (CAssetRegistry, through the watcher) and puts its
  * entries in the alias index and the former names (SRegistryDelta::IdLedgers): an id the ledger retired resolves to its
  * canonical id, a primary name it retired to the asset that had it, or to the one that this was made into (where no meta's
@@ -166,21 +166,21 @@ struct SIdLedgerUpdate
 
 /**
  * Appends to Root's ledger the live redirects of Mounts it lacks (CollectLiveRedirects, FindMissingLedgerEntries) and
- * writes it with platform::WriteFileAtomic (creating Schemas/ when missing), after Provider's CheckOut of an existing
- * file (null: None). Nothing is written when nothing is missing, and an unreadable or malformed file is never written
- * over (Error says why). The owner's repairs and `assets fix` call it, only with Safety.IdLedger on; the file lies
- * outside every mount, so it is no step of an op (OpJournal.h), as with RecordMigration.
+ * writes it (creating Schemas/ when missing), after Provider's CheckOut of an existing file (null: None) and over what the
+ * file holds then: what others added meanwhile stays (Vcs/VcsFileOps.h, AddToSharedFile). Nothing is written when nothing is
+ * missing, and an unreadable or malformed file is never written over (Error says why). The owner's repairs and
+ * `assets fix` call it, only with Safety.IdLedger on; the file lies outside every mount, so it is no step of an op
+ * (OpJournal.h), as with RecordMigration.
  */
 [[nodiscard]] FRT_CORE_API SIdLedgerUpdate UpdateIdLedger (
 	const std::filesystem::path& Root,
 	const CRegistryView& View,
 	std::span<const MountId> Mounts,
 	IVcsProvider* Provider);
-// UpdateIdLedger's write for a ledger already read (Ledger, ReadIdLedger's) and the entries it lacks (Missing,
-// FindMissingLedgerEntries'): nothing when Missing is empty.
+// UpdateIdLedger's write of the entries that a ledger already read lacks (Missing, FindMissingLedgerEntries'): nothing when
+// Missing is empty, or in the file by now.
 [[nodiscard]] FRT_CORE_API SIdLedgerUpdate AppendIdLedger (
 	const std::filesystem::path& Root,
-	const SIdLedger& Ledger,
 	std::span<const SIdLedgerEntry> Missing,
 	IVcsProvider* Provider);
 

@@ -154,8 +154,9 @@ private:
 	void StartRefresh (const EditorContext_H& Context, bool bUrgent);
 	// Starts a list when one is due (see the class comment).
 	void MaybeRefresh (const EditorContext_H& Context, bool bVisible);
-	// Has a worker look at the time of the last cook now and then: one in a terminal moves nothing else that the panel sees.
-	void WatchCooks ();
+	// Has a worker look at the time of the last cook and at the records of the migrations now and then: a cook in a terminal, or
+	// a pull that brings such a record alone, moves nothing else that the panel sees.
+	void WatchCooks (const assets::CAssetRegistry& Registry);
 	// Takes a finished job's list; false while it runs.
 	bool TakeJob ();
 	// The lines beside the list, where what they say is known on the main thread.
@@ -215,8 +216,10 @@ private:
 	int32 RowsMoved = 0;           // by how many rows CurrentRow moved when Rows were made anew, until they are drawn
 	ImVec2 RowsSeen;               // where the part of Rows that showed last began and ended, in pixels
 	double RefreshedAt = -1.0e9;   // when the last job started, in seconds
-	// FindLastCookTime's answer, which a worker puts here, and when it was last asked for, in seconds.
+	// FindLastCookTime's answer and FindMigrationsState's, which a worker puts here, and when they were last asked for, in
+	// seconds.
 	std::shared_ptr<std::atomic<int64>> CookSeen = std::make_shared<std::atomic<int64>>(0);
+	std::shared_ptr<std::atomic<uint64>> MigrationsSeen = std::make_shared<std::atomic<uint64>>(0u);
 	double CooksWatchedAt = -1.0e9;
 	int64 LastCookTime = 0;   // the list's; 0: none
 	FString LastCookTarget;
@@ -229,7 +232,8 @@ private:
 	bool bRowsDirty = true;
 	bool bFocusFilter = false;
 	bool bFocused = false;
-	bool bLineFocused = false;   // Current had the keyboard when it was last drawn, and none of its buttons
-	bool bVisible = false;       // it showed in the last frame
+	bool bLineFocused = false;     // Current had the keyboard when it was last drawn, and none of its buttons
+	bool bButtonPressed = false;   // by a key, in the last frame
+	bool bVisible = false;         // it showed in the last frame
 };
 }

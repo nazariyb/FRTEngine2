@@ -12,6 +12,7 @@
 #include "Containers/String.h"
 #include "Containers/StringView.h"
 #include "Hash/StableHash.h"
+#include "Platform/FileSystem.h"
 
 
 /**
@@ -80,6 +81,7 @@ struct CodeFile_D
 {
 	uint64 Size = 0u;
 	int64 LastWriteTime = 0;   // SFileStat's
+	platform::SFileIdentity Identity;
 	hash::SContentHash Hash;   // hash::HashContent of its bytes
 	std::vector<CodeUse_D> Uses;
 
@@ -101,9 +103,10 @@ struct CodeScan_D
 
 /**
  * Every C++ file at or below Folders. No link is followed, to a folder or to a file, as in a mount: what is behind one is
- * scanned where it is, if it is below a folder too. A file that Before has with the same size and time is not read again, and
- * one that changes while it is read is read again, a few times. A folder that is not there holds nothing, and a file that
- * goes while its folder is read is none. On a pool's worker a cancelled task ends early, with a scan that is good for nothing.
+ * scanned where it is, if it is below a folder too. A file that Before has is not read again while its size and time are the
+ * same and no other file took its place: files of one checkout often share those two. One that changes while it is read is
+ * read again, a few times. A folder that is not there holds nothing, and a file that goes while its folder is read is none.
+ * On a pool's worker a cancelled task ends early, with a scan that is good for nothing.
  */
 [[nodiscard]] FRT_CORE_API CodeScan_D ScanCodeFiles (
 	std::span<const std::filesystem::path> Folders,

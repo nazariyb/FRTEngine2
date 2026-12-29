@@ -27,9 +27,7 @@ constexpr const char* kFolderMenu = "##folderMenu";
 constexpr float kBusyAlpha = 0.45f;       // of a row that waits for a command, as of a tile
 constexpr float kHoverStrength = 0.45f;   // of the colour behind a tile under the mouse
 
-// The signs of a tile (its build, unsaved changes) change without a commit: how old they may be, and how many tiles are made
-// again in a frame for that reason alone.
-constexpr double kTileSeconds = 0.25;
+// How many tiles are made again in a frame for no other reason than their age.
 constexpr uint32 kTilesPerFrame = 8u;
 constexpr uint32 kMaxTiles = 4096u;
 
@@ -435,7 +433,7 @@ void AssetPane_T::ScrollTo (const assets::SelectionEntry_D& Entry, bool bFocus)
 
 void AssetPane_T::Show (const assets::SelectionEntry_D& Entry)
 {
-	ScrollTo(Entry, false);
+	ScrollTo(Entry, true);
 	bOpenToScroll = true;
 }
 
@@ -478,7 +476,8 @@ void AssetPane_T::TakeRequests (const AssetPaneHost_H& Host)
 		if (const std::optional<uint32> place = FindPlace(*ToScroll))
 		{
 			PlaceToScroll = place;
-			PlaceToFocus = bScrollFocus ? place : std::nullopt;
+			const bool bGone = bOpenToScroll && !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+			PlaceToFocus = bScrollFocus && !bGone ? place : std::nullopt;
 			ToScroll.reset();
 		}
 		else if (++ScrollFrames > kScrollFrames)
@@ -555,6 +554,7 @@ bool AssetPane_T::HasNameField (const AssetPaneHost_H& Host, const assets::Selec
 
 void AssetPane_T::FinishItem (const AssetPaneHost_H& Host, uint32 Place, AssetPaneInput_D& Input)
 {
+	bItemFocused |= ImGui::IsItemFocused();
 	const assets::AssetTile_D& tile = GetTile(Host, Place);
 	const ImVec2 min = ImGui::GetItemRectMin();
 	const ImVec2 max = ImGui::GetItemRectMax();
@@ -886,6 +886,7 @@ void AssetPane_T::DrawBackground (const AssetPaneHost_H& Host)
 AssetPaneInput_D AssetPane_T::Draw (const AssetPaneHost_H& Host)
 {
 	AssetPaneInput_D input;
+	bItemFocused = false;
 	RemadeTiles = 0u;
 	Update(Host);
 	Drawn.clear();

@@ -122,6 +122,25 @@ bool SAssetCommandResult::IsOk () const noexcept
 }
 
 
+SDiagnostic MakeNotAddedProblem (const CMountTable& Mounts, FStringView Verb, const SAssetWriteReport& Report)
+{
+	const std::vector<FString>& files = Report.NotAdded;
+	const FString& file = files.front();
+	SDiagnostic problem;
+	problem.Severity = ESeverity::Warning;
+	problem.Code = Vcs003;
+	problem.Subject = FString(GetSubjectAsset(file));
+	FStringView mountName;
+	FStringView relative;
+	const SMount* const mount = SplitMountPath(file, mountName, relative) ? Mounts.Find(mountName) : nullptr;
+	problem.File = mount != nullptr ? mount->GetSourceFile(relative) : FString();
+	problem.Message = FString::Format(
+		"'{}' is done, but the version control system did not take '{}'{}: {}", Verb, ToDisplayText(file),
+		files.size() > 1u ? FString::Format(" and {} more", files.size() - 1u) : FString(), Report.AddRefusal);
+	return problem;
+}
+
+
 SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op)
 {
 	SAssetCommandResult result;
@@ -132,16 +151,15 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op)
 		if (!result.Report.NotAdded.empty())
 		{
 			// Done all the same: the files are right and stay, and the person adds them.
-			const FString& file = result.Report.NotAdded.front();
-			result.Problems.push_back(MakeProblem(
-				Writer, ESeverity::Warning, Vcs003, GetSubjectAsset(file),
-				FString::Format(
-					"'{}' is done, but the version control system did not take '{}': {}", result.Op.Verb,
-					ToDisplayText(file), result.Report.AddRefusal)));
+			result.Problems.push_back(MakeNotAddedProblem(*Writer.GetMounts(), result.Op.Verb, result.Report));
 		}
 		return result;
 	}
 	const FStringView subject = result.Op.Steps.empty() ? FStringView() : GetSubjectAsset(result.Op.Steps.front().Path);
+	// That the journal still has it: without the editor's Retry and Abandon this is all that says so.
+	const FString left = !result.Report.bLeftUnfinished ? FString()
+		: result.Report.bChangedDisk ? FString("; a part of it is done, and the rest is left for start-up to finish")
+		: FString::Format("; {}; the operation is left for start-up to finish", result.Report.WhyUnfinished);
 	if (result.Report.bStale)
 	{
 		// Not a refusal: the disk moved on since the plan, and the caller plans again from what is there now.
@@ -149,24 +167,25 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op)
 			!result.Report.Changed.empty() ? GetSubjectAsset(result.Report.Changed.front()) : subject;
 		result.Problems.push_back(MakeProblem(
 			Writer, ESeverity::Warning, 0u, changed,
-			FString::Format("'{}' was not run as planned: {}", result.Op.Verb, result.Vcs.Message)));
+			FString::Format("'{}' was not run as planned: {}{}", result.Op.Verb, result.Vcs.Message, left)));
 	}
 	else if (result.Report.bRefusedByVcs)
 	{
 		const FStringView outcome = result.Report.bChangedDisk
-			? "the files are written and the operation is left for start-up to finish"
-			: "nothing was written";
+				? "; the files are written and the operation is left for start-up to finish"
+			: left.IsEmpty() ? FStringView("; nothing was written")
+			: left.View();
 		result.Problems.push_back(MakeProblem(
 			Writer, ESeverity::Error, Vcs002, subject,
 			FString::Format(
-				"the version control system refused '{}' ({}): {}; {}", result.Op.Verb,
-				enum_::ToString(result.Vcs.Error), result.Vcs.Message, outcome)));
+				"the version control system refused '{}' ({}): {}{}", result.Op.Verb, enum_::ToString(result.Vcs.Error),
+				result.Vcs.Message, outcome)));
 	}
 	else
 	{
 		result.Problems.push_back(MakeProblem(
 			Writer, ESeverity::Error, 0u, subject,
-			FString::Format("'{}' failed: {}", result.Op.Verb, result.Vcs.Message)));
+			FString::Format("'{}' failed: {}{}", result.Op.Verb, result.Vcs.Message, left)));
 	}
 	return result;
 }

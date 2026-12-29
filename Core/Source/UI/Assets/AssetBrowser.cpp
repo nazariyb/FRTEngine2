@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "imgui.h"
+#include "imgui_internal.h"   // what a key pressed
 
 #include "Assets/AssetTypes.h"
 #include "Assets/Browsing/EditorAssetState.h"
@@ -195,6 +196,7 @@ void AssetBrowser_T::Show (const assets::SelectionEntry_D& Entry, const AssetBro
 	if (!Entry.Asset.IsValid() && Host.View->FindFolder(path))
 	{
 		GoTo(path, {}, Host);
+		Pane.FocusFirst(false);
 		return;
 	}
 	const FStringView folder = assets::GetMountPathParent(path);
@@ -214,7 +216,7 @@ void AssetBrowser_T::Show (const assets::SelectionEntry_D& Entry, const AssetBro
 		if (Host.View->GetRecord(*record, asset))
 		{
 			Host.Selection.Select({ { asset.Id, {} } });
-			Pane.ScrollTo({ asset.Id, {} }, false);
+			Pane.Show({ asset.Id, {} });
 		}
 	}
 	else if (Entry.Asset.IsValid())
@@ -495,14 +497,23 @@ const assets::BrowserTargets_D& AssetBrowser_T::GetTargetsOf (
 	return Targets;
 }
 
+bool WasItemPressedByKey ()
+{
+	// What had the keyboard may be gone or disabled since, and then nothing was pressed: what was, became active.
+	const ImGuiContext& context = *ImGui::GetCurrentContext();
+	return context.NavActivatePressedId != 0u && context.LastActiveId == context.NavActivatePressedId
+		&& context.LastActiveIdTimer == 0.0f;
+}
+
 void AssetBrowser_T::Do (assets::BrowserAction_E Action, const AssetBrowserHost_H& Host)
 {
+	using enum assets::BrowserAction_E;
 	Start(Host);
-	if (NameField.IsOpen())
+	// The key of the command pressed a button, too: one press does one thing.
+	if (NameField.IsOpen() || bButtonPressed)
 	{
 		return;
 	}
-	using enum assets::BrowserAction_E;
 	// What makes something makes it in the folder that is shown, whatever is selected in it.
 	const bool bMakes = Action == Create || Action == Import || Action == NewFolder;
 	TryFor(Action, bMakes ? MakeFolderTargets(GetHere(), Host) : GetTargets(Host), Host);
@@ -1129,6 +1140,7 @@ void AssetBrowser_T::Draw (const AssetBrowserHost_H& Host)
 	}
 	DrawAssetPane(Host, height, bOnlyList);
 	DrawStatus(Host, bOnlyList);
+	bButtonPressed = WasItemPressedByKey() && !Tree.IsPaneFocused() && !Pane.IsItemFocused();
 	NameField.EndFrame();
 	NoteFocused(Host);
 	RememberFolders(Host);

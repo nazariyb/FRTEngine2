@@ -19,8 +19,10 @@ class CEngine;
 
 namespace frt::assets
 {
+class CRegistryView;
 struct EditorAssetState_D;
 struct SelectionEntry_D;
+struct SRecordId;
 }
 
 
@@ -58,10 +60,13 @@ public:
 	// Writes down which are open. What the state says of a panel that is not shown here stays.
 	void Remember (assets::EditorAssetState_D& State);
 	/**
-	 * What Enter and a double click do, in every panel: a folder is shown in the browser, a table in the table editor,
-	 * anything else in the inspector. The panel comes to the front. An entry that names nothing any more does nothing.
+	 * What Enter and a double click do, in every panel: a table is shown in the table editor, what the inspector takes in the
+	 * inspector, and a folder and everything else (a texture, a model, a part of one) in the browser, selected. The panel comes
+	 * to the front. An entry that names nothing any more does nothing.
 	 */
 	void OpenAsset (const assets::SelectionEntry_D& Entry);
+	// Whether OpenAsset has another panel for it than the browser.
+	[[nodiscard]] static bool HasPanel (const assets::CRegistryView& View, assets::SRecordId Record);
 	// The browser goes to the entry, or to the folder where it was when it is gone, and comes to the front.
 	void ShowInBrowser (const assets::SelectionEntry_D& Entry);
 	// Before the registry, the providers and the documents go (CEditor::ShutDown).

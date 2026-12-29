@@ -82,6 +82,9 @@ struct SFileChange;
 	const CRegistryView& View,
 	const CMountTable& Mounts,
 	std::span<const CodeUse_D> Uses);
+// That File, or a folder, cannot be read (CodeScan_D::Unread): a warning without a code, with Subject and File as CheckCodeUse
+// has them. FieldPath is File too, so that two files stay two problems.
+[[nodiscard]] FRT_CORE_API SDiagnostic DescribeUnreadCode (const CMountTable& Mounts, FStringView File);
 
 
 // A use that shall name another asset, or the same one by its GUID and its path of today.
@@ -132,8 +135,9 @@ struct CodeReading_D
 
 
 /**
- * The table, kept current in a live host: the files are read on a worker, one again only when its size or time changed, and
- * nothing is cached on disk. Until the first scan has ended it answers "nothing known", which is no answer about a use.
+ * The table, kept current in a live host: the files are read on a worker, one again only when its size or time changed or
+ * another file took its place, and nothing is cached on disk. Until the first scan has ended it answers "nothing known",
+ * which is no answer about a use.
  *
  * Main thread only, every function. The registry and the pool must outlive it, or its Quiesce. Tools, which have no frame,
  * scan with the function that this one's workers run (CodeUseScan.h).
@@ -160,11 +164,14 @@ public:
 	[[nodiscard]] std::shared_ptr<const std::vector<CodeUse_D>> GetSnapshot () const;
 	// For ReadCodeUses.
 	[[nodiscard]] CodeReading_D GetReading () const;
-	// Grows with every change of the snapshot; 0 while there is none.
+	// Grows with every change of the snapshot and of GetStillUnread; 0 while there is no snapshot.
 	[[nodiscard]] uint64 GetRevision () const;
 	// The files and folders that the last scan could not read (CodeScan_D::Unread): what they name nobody knows. They are read
 	// again by themselves.
 	[[nodiscard]] std::span<const FString> GetUnread () const;
+	// Those of them that a scan before it could not read either, a moment earlier: for the user, whose code editor holds a file
+	// for as long as it saves it.
+	[[nodiscard]] std::span<const FString> GetStillUnread () const;
 	// The content of File (CodeUse_D::File) that its uses were read from: a fix writes only while the file still has it.
 	[[nodiscard]] std::optional<hash::SContentHash> GetScannedHash (FStringView File) const;
 

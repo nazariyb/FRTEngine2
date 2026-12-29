@@ -55,7 +55,7 @@ constexpr FStringView kClosing = "the project is closing";
 constexpr FStringView kUnsaved = "it has unsaved changes: save them first, or revert them";
 // How somebody goes on with an operation that cannot.
 constexpr FStringView kWayOut = "\"Retry\" or \"Abandon\" in the Asset problems panel";
-// Of the newest 64 results that the build service keeps.
+// How many rebuilds a command has the build service know of at a time.
 constexpr size_t kMaxRebuildsAtOnce = 32u;
 // How long a plan waits for the files that the registry still reads: whoever asked sees nothing before it is made.
 constexpr double kMaxPlanWaitSeconds = 1.0;
@@ -233,6 +233,7 @@ struct Ticket_T
 
 	uint32 OpsLeft = 0u;
 	std::vector<uint64> OpTickets;
+	std::set<uint64> EndedOps;     // those of them that were told of
 	std::vector<bool> FileSteps;   // of the operation that runs: which of its steps are a file that a person counts
 	uint32 FilesBefore = 0u;       // of the operations before it
 	bool bGivenUp = false;         // an operation of it was planned over changing files, or stopped halfway
@@ -315,13 +316,18 @@ enum class Way_E : uint8
 	{
 		case AssetCommandKind_E::SetMeta:
 		case AssetCommandKind_E::Repair:
-		case AssetCommandKind_E::Consolidate:
 		case AssetCommandKind_E::ReplaceReferences:
-		case AssetCommandKind_E::RefreshReferences:
-		case AssetCommandKind_E::PruneAliases:
-		case AssetCommandKind_E::ConfirmRename: return true;
+		case AssetCommandKind_E::RefreshReferences: return true;
 		default: return false;
 	}
+}
+
+// Whether a second plan of it refuses what the first one did: the asset is in the trash, the alias gone, the new name taken. A
+// person takes that part back and gives the command again.
+[[nodiscard]] bool RefusesItsPart (AssetCommandKind_E Kind) noexcept
+{
+	return Kind == AssetCommandKind_E::Consolidate || Kind == AssetCommandKind_E::PruneAliases
+		|| Kind == AssetCommandKind_E::ConfirmRename;
 }
 
 // Whether the operations of its queue are what the ticket waits for.
@@ -493,6 +499,10 @@ bool MakePlan (const PlanContext_H& Context, const SAssetCommand& Command, Asset
 	for (const SAssetOpStep& step : Out.Op.Steps)
 	{
 		ForEachWritten(step, [&written] (const FString& MountPath) { written.insert(MountPath); });
+	}
+	if (!Out.Op.Steps.empty())
+	{
+		written.insert(Context.DirtySpeakers.begin(), Context.DirtySpeakers.end());
 	}
 	for (const FString& document : Context.DirtyDocuments)
 	{
@@ -1402,11 +1412,16 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			return context;
 		}
+		const std::shared_ptr<const CRegistryView> view = Desc.Registry->Acquire();
 		for (const CDataDocument* document : Desc.Documents->GetDocuments())
 		{
 			if (IsUnsaved(*document))
 			{
 				context.DirtyDocuments.push_back(document->GetMountPath());
+				if (MaySayWhatGoes(*view, Command, document->GetTree()))
+				{
+					context.DirtySpeakers.push_back(document->GetMountPath());
+				}
 			}
 		}
 		if (!Command.Items.empty())
@@ -1765,6 +1780,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		Ticket_T* const ticket = FindOpen(Number);
 		if (ticket == nullptr)
 		{
+			OnLateEnd(Number, Outcome);   // a save before a command, which stopped halfway and ended the command
 			return;
 		}
 		if (!bWritten)
@@ -1777,7 +1793,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			AddWarnings(*ticket, Outcome);
 			ticket->Outcome.FilesDone += ticket->Command.Kind == AssetCommandKind_E::Save ? 1u : 0u;
 		}
-		EndOp(*ticket);
+		EndOp(*ticket, Outcome);
 	}
 
 	// ---- Operations ----
@@ -1788,9 +1804,14 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		Ticket.OpTickets.push_back(Desc.Repairs->SubmitOp(std::move(Request)));
 	}
 
-	// One of Ticket's operations has ended. The last ends it.
-	void EndOp (Ticket_T& Ticket)
+	// One of Ticket's operations has ended. The last ends it. One that stopped halfway is told of twice, the second time by a
+	// later one of the ticket that finishes it first and is not through itself.
+	void EndOp (Ticket_T& Ticket, const AssetOpOutcome_D& Outcome)
 	{
+		if (!Ticket.EndedOps.insert(Outcome.Ticket).second)
+		{
+			return;
+		}
 		Ticket.FilesBefore += static_cast<uint32>(std::ranges::count(Ticket.FileSteps, true));
 		Ticket.FileSteps.clear();
 		Ticket.Written.clear();
@@ -1823,7 +1844,15 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 	}
 
-	// Right before Op starts: nobody's edits may be lost with the files that it writes.
+	// The command that Move does again and that asks for it whether it may, as long as no part of it is done: a plan would be
+	// about the rest. Else null.
+	[[nodiscard]] const SAssetCommand* FindDoneAgain (const MoveJob_T& Move) const
+	{
+		const HistoryEntry_D* const entry = History.Find(Move.Entry);
+		return Move.bRedo && Move.Back.empty() && entry != nullptr ? entry->Command.get() : nullptr;
+	}
+
+	// Right before Op starts: nobody's edits may be lost with the files that it writes, and what it takes away may be in them.
 	bool OnCommandStart (uint64 Number, const SAssetOp& Op, std::vector<SDiagnostic>& OutProblems)
 	{
 		Ticket_T* const ticket = FindOpen(Number);
@@ -1840,12 +1869,15 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		if (Desc.Documents != nullptr)
 		{
-			// Any of them may say an id that goes with an alias, and the plan has read the files only.
-			const bool bAll =
-				!Op.Steps.empty() && ticket != nullptr && ticket->Command.Kind == AssetCommandKind_E::PruneAliases;
+			const SAssetCommand* const command = Op.Steps.empty() || ticket == nullptr ? nullptr
+				: ticket->Move != nullptr ? FindDoneAgain(*ticket->Move)
+				: &ticket->Command;
+			const std::shared_ptr<const CRegistryView> view = Desc.Registry->Acquire();
 			for (const CDataDocument* document : Desc.Documents->GetDocuments())
 			{
-				if (IsUnsaved(*document) && (bAll || written.contains(document->GetMountPath())))
+				if (IsUnsaved(*document)
+					&& (written.contains(document->GetMountPath())
+						|| (command != nullptr && MaySayWhatGoes(*view, *command, document->GetTree()))))
 				{
 					OutProblems.push_back(MakeRefusal(document->GetMountPath(), FString(kUnsaved)));
 				}
@@ -1876,6 +1908,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		job.Command = Command;
 		job.Context = MakeContext(Command);
 		job.Context.DirtyDocuments.clear();   // when it starts, they are asked
+		job.Context.DirtySpeakers.clear();
 		job.Code = Desc.CodeUses != nullptr ? Desc.CodeUses->GetReading() : CodeReading_D {};
 		return job;
 	}
@@ -1921,23 +1954,46 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		};
 	}
 
+	[[nodiscard]] static bool IsAboutFiles (const SAssetOpStep& Step)
+	{
+		return Step.Kind != EAssetOpStep::MakeFolder && Step.Kind != EAssetOpStep::RemoveEmptyFolder;
+	}
+
+	// The files that Outcome wrote, moved or took away, by their first paths.
+	[[nodiscard]] static std::vector<FString> FindDoneFiles (const AssetOpOutcome_D& Outcome)
+	{
+		std::vector<FString> done;
+		for (size_t i = 0u; i < std::min(Outcome.Op.Steps.size(), Outcome.Report.Results.size()); ++i)
+		{
+			if (Outcome.Report.Results[i] == AssetStepResult_E::Ran && IsAboutFiles(Outcome.Op.Steps[i]))
+			{
+				done.push_back(Outcome.Op.Steps[i].Path);
+			}
+		}
+		return done;
+	}
+
 	// Whether Outcome wrote files, moved them or took them away, and its inverses only have to do with folders: somebody else
 	// had changed each of those files, and an asset that is not as the operation left it stays where it is.
 	[[nodiscard]] static bool IsPastUndo (const AssetOpOutcome_D& Outcome)
 	{
-		const auto isAboutFiles = [] (const SAssetOpStep& Step)
-		{
-			return Step.Kind != EAssetOpStep::MakeFolder && Step.Kind != EAssetOpStep::RemoveEmptyFolder;
-		};
-		bool bRan = false;
-		for (size_t i = 0u; i < std::min(Outcome.Op.Steps.size(), Outcome.Report.Results.size()); ++i)
-		{
-			bRan = bRan || (Outcome.Report.Results[i] == AssetStepResult_E::Ran && isAboutFiles(Outcome.Op.Steps[i]));
-		}
-		return bRan
+		return !FindDoneFiles(Outcome).empty()
 			&& std::ranges::none_of(
-				Outcome.Inverses,
-				[&isAboutFiles] (const SAssetOp& Op) { return std::ranges::any_of(Op.Steps, isAboutFiles); });
+				Outcome.Inverses, [] (const SAssetOp& Op) { return std::ranges::any_of(Op.Steps, IsAboutFiles); });
+	}
+
+	// Of a command that does not go on where it stopped: "('A.png.meta' and 2 more files): undo takes it back".
+	[[nodiscard]] FString DescribePart (const AssetOpOutcome_D& Outcome) const
+	{
+		const std::vector<FString> done = FindDoneFiles(Outcome);
+		const FString files = done.empty() ? FString()
+			: done.size() == 1u ? FString::Format(" ('{}')", GetFileName(done.front()))
+			: FString::Format(
+				" ('{}' and {} more file{})", GetFileName(done.front()), done.size() - 1u,
+				done.size() == 2u ? "" : "s");
+		return FString::Format(
+			". A part of it is done{}{}", files,
+			Desc.Documents != nullptr ? ": undo takes it back, and then the command can be given again" : "");
 	}
 
 	// What an operation did that was not done to its end: undo takes it back, if anything does.
@@ -1956,11 +2012,12 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			Ticket.Inverses.clear();
 		}
-		Ticket.Remark = !Ticket.Inverses.empty()
-			? FString(
-				Desc.Documents != nullptr
-					? ". A part of it is done: undo takes back what nobody else has changed"
-					: ". A part of it is done")
+		Ticket.Remark = !Ticket.Inverses.empty() && RefusesItsPart(Ticket.Command.Kind) ? DescribePart(Outcome)
+			: !Ticket.Inverses.empty()
+				? FString(
+					Desc.Documents != nullptr
+						? ". A part of it is done: undo takes back what nobody else has changed"
+						: ". A part of it is done")
 			: FString::Format(
 				". A part of it is done, and cannot be undone: {}",
 				!Outcome.WhyNoInverse.IsEmpty()
@@ -1982,7 +2039,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			AddProblems(*ticket, Outcome);
 			TellPart(*ticket, Job, Outcome);
-			EndOp(*ticket);
+			EndOp(*ticket, Outcome);
 			return;
 		}
 		AddWarnings(*ticket, Outcome);
@@ -2001,7 +2058,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			ticket->Text = FString::Format("{} nothing", words->Do);   // "Refresh nothing"
 		}
 		TellNotes(*ticket, Job.Plan);
-		EndOp(*ticket);
+		EndOp(*ticket, Outcome);
 	}
 
 	// What the plan had to say beside the name of the command: whoever was asked nothing hears it now.
@@ -2109,7 +2166,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 					{
 						AddWarnings(*ticket, Outcome);
 					}
-					EndOp(*ticket);
+					EndOp(*ticket, Outcome);
 				}
 			};
 			SubmitOp(Ticket, std::move(request));
@@ -2164,7 +2221,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 					AddWarnings(*ticket, Outcome);
 				}
 				AskForStatus();
-				EndOp(*ticket);
+				EndOp(*ticket, Outcome);
 			};
 			++Ticket.OpsLeft;
 			Ticket.OpTickets.push_back(
@@ -2531,11 +2588,9 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			const SAssetOpStep& step = op.Steps.front();
 			request.Mount = FindMount(step.ToPath.IsEmpty() ? step.Path : step.ToPath);
 			request.Op = op;
-			// Of one that stopped on its way a part is done already, and a plan would be about the rest.
-			if (const HistoryEntry_D* const entry = History.Find(move->Entry);
-				move->bRedo && move->Back.empty() && entry != nullptr && entry->Command != nullptr)
+			if (const SAssetCommand* const command = FindDoneAgain(*move))
 			{
-				auto job = std::make_shared<FileJob_T>(MakeFileJob(*entry->Command));
+				auto job = std::make_shared<FileJob_T>(MakeFileJob(*command));
 				request.Check = [job,
 					op] (const CAssetWriter& Writer, const CRegistryView& View, std::vector<SDiagnostic>& OutProblems)
 				{
@@ -2859,6 +2914,18 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			const RebuildResult_D result =
 				Rebuild.Ticket != 0u ? Desc.BuildService->GetRebuildResult(Rebuild.Ticket) : RebuildResult_D {};
+			if (result.bUnknown)
+			{
+				SAssetData data;
+				const CRegistryView& view = Desc.Registry->Live();
+				if (const std::optional<SRecordId> record = view.Find(Rebuild.Asset); record.has_value())
+				{
+					(void)view.GetRecord(*record, data);
+				}
+				++Ticket.Outcome.FilesDone;
+				AddProblem(Ticket, data.MountPath, "nobody knows any more what came of its build: try again");
+				return true;
+			}
 			if (!result.bDone)
 			{
 				return false;

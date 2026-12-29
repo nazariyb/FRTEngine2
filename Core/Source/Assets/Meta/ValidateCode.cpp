@@ -8,7 +8,7 @@ namespace frt::assets
 /**
  * REF008, REF010 and REF006 of the uses that the options hold. A run limited to paths takes a use when one of them leads to
  * the file it is in (a commit that changes the code) or to the asset it names or once named (one that moves the asset), or
- * when the run takes the whole mount.
+ * when the run takes the whole mount. And the files whose uses nobody knows.
  */
 void ValidationRun_T::CheckCode ()
 {
@@ -31,6 +31,13 @@ void ValidationRun_T::CheckCode ()
 			|| (target.has_value() && IsInPaths(target->MountPath)))
 		{
 			Own.push_back(std::move(*problem));
+		}
+	}
+	for (const FString& file : Options.UnreadCode)
+	{
+		if (SDiagnostic problem = DescribeUnreadCode(Mounts, file); IsInMountScope(problem.Subject))
+		{
+			Own.push_back(std::move(problem));
 		}
 	}
 #endif
