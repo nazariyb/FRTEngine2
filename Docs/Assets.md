@@ -4248,7 +4248,8 @@ new GUID; its fonts and data keep their keys), warm 173.5 ms. So a first start a
 empty DDC costs. The stage-1 gate's run of the same script measured Demo 3165 ms and Blank 2061.6 ms with the same
 counts.
 
-**A cold registry scan writes trees.** Since M9c an `assets scan` (and `status`, `validate` and the meta verbs) of a
+**A cold registry scan writes trees.** Since M9c an `assets scan` (and `status`, `validate`, the meta verbs and those
+that make an asset command) of a
 project opens the run's DDC as its tree cache's store, so `Model.Blender`'s Analyze finds the label index; a cold scan
 therefore writes each analyzed document's parsed tree into the DDC, as the editor, `build` and `cook` already did. On
 this machine that adds about 2.7 ms to Blank's cold scan and about 7 ms to Demo's (`totalMs` 30 to 37 at the stage-2
