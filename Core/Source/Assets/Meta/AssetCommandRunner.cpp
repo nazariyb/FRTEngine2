@@ -857,6 +857,15 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		++Ticket.Passing.Problems;
 	}
 
+	// Holder, a command before Ticket, has what is at MountPath. The line tells of Holder until that has ended, and of this
+	// after it: there is nothing to wait for.
+	static void AddHeldBy (Ticket_T& Ticket, const Ticket_T& Holder, FStringView MountPath)
+	{
+		Ticket.Passing.Why = DescribeHolder(Holder);
+		++Ticket.Passing.Problems;
+		AddProblem(Ticket, MountPath, Ticket.Passing.Why);
+	}
+
 	// Ticket names every file that it is about, for its words, for IsTouched and for the mount that it writes.
 	void Describe (Ticket_T& Ticket) const
 	{
@@ -1600,7 +1609,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			FString error;
 			if (const Ticket_T* const holder = FindHolder(document->GetId(), document->GetMountPath(), Ticket.Number))
 			{
-				AddProblem(Ticket, document->GetMountPath(), DescribeHolder(*holder));
+				AddHeldBy(Ticket, *holder, document->GetMountPath());
 			}
 			// Behind a request that waits, and behind an earlier edit of this command, only the document can say it.
 			else if (asked.insert(target.Guid).second && !Desc.Documents->HasPending(target)
@@ -2644,7 +2653,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			}
 			if (const Ticket_T* const holder = FindHolder(id, document->GetMountPath(), Ticket.Number))
 			{
-				AddProblem(Ticket, document->GetMountPath(), DescribeHolder(*holder));
+				AddHeldBy(Ticket, *holder, document->GetMountPath());
 				return false;
 			}
 		}
@@ -3208,7 +3217,12 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			outcome.Text = DescribeSuccess(Ticket);
 			// Whoever asked for this had not seen a refusal that came after it.
 			const bool bUnseen = Status.bRefused && Ticket.Number <= LastTicketAtRefusal;
-			if (!bUnseen && (!outcome.Text.IsEmpty() || Status.bRefused))
+			if (bUnseen && !outcome.Text.IsEmpty())
+			{
+				Unseen = { Ticket.Number, outcome.Text, false, false };
+				NextPassingPoll = 0u;   // it may have been waited for
+			}
+			else if (!bUnseen && (!outcome.Text.IsEmpty() || Status.bRefused))
 			{
 				Status = { outcome.Text.IsEmpty() ? 0u : Ticket.Number, outcome.Text, false, false };
 			}
@@ -3262,7 +3276,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			}
 			if (Status.bRefused && Status.Ticket == Refusal.Ticket)
 			{
-				Status = {};
+				Status = std::exchange(Unseen, {});
 			}
 			if (Desc.Documents != nullptr)
 			{
@@ -3326,6 +3340,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 	void SayRefused (const Ticket_T& Ticket)
 	{
 		Status = { Ticket.Number, Ticket.Outcome.Text, true, false };
+		Unseen = {};
 		LastTicketAtRefusal = LastTicket;
 	}
 
@@ -3513,6 +3528,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 	uint64 SelectedRevision = 0u;
 	AssetCommandStatus_D Status;       // of the last ticket that said something, for when none is at work
 	uint64 LastTicketAtRefusal = 0u;   // LastTicket when Status became one
+	AssetCommandStatus_D Unseen;       // what went well behind one, for when it goes by itself
 	std::vector<Passing_D> Passing;
 	uint64 NextPassingPoll = 0u;                             // a timestamp
 	std::shared_ptr<int> Alive = std::make_shared<int>(0);   // what the queue still holds of ours asks it

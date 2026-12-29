@@ -354,6 +354,28 @@ TEST(CommandHistoryTest, AnEditTypedWhileItsFileWaitsInTheQueueIsRefusedAndNotLo
 	EXPECT_EQ(world.Get(0u).GetMountPath(), "/Project/Нове/Лук.frt");
 }
 
+TEST(CommandHistoryTest, WhatHoldsAnEditIsSaidOnlyUntilItHasEnded)
+{
+	OpenDocuments_T world("Доки триває", { "Лук", "Меч" });
+	world.SetDamage(1u, "20");
+	world.bBusy = true;
+	const uint64 one = world.Commands->Submit(MakeFileCommand(AssetCommandKind_E::Move, kBow, "/Project/Нове/Лук.frt"));
+	WaitUntilItIsQueued(world, one);
+	(void)world.Commands->WaitFor(world.Commands->Submit(world.MakeEdit(world.Ids[0], "Damage", "24")));
+	const auto isSaid = [&world]
+	{
+		world.Commands->Pump();
+		return world.Commands->GetStatus().Text.Contains("it takes no change until");
+	};
+	world.bBusy = false;
+	const AssetCommandOutcome_D done = world.Commands->WaitFor(one);
+	EXPECT_EQ(done.State, AssetCommandState_E::Applied);
+	EXPECT_TRUE(isSaid()) << "nobody can have read it yet";
+	EXPECT_TRUE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(10)));
+	EXPECT_FALSE(done.Text.IsEmpty());
+	EXPECT_EQ(world.Commands->GetStatus().Text, done.Text) << "nobody has been told of it yet";
+}
+
 TEST(CommandHistoryTest, ASaveWaitsForItsTurnAndAnEditMadeMeanwhileKeepsTheDocumentDirty)
 {
 	OpenDocuments_T world("Черга", { "Лук" });
