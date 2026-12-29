@@ -26,7 +26,6 @@
 #include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetRepairs.h"
-#include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Assets/Meta/Validation.h"
 #include "Assets/Pipeline/BuildService.h"
@@ -183,46 +182,77 @@ void PointAt (HWND hWindow, ImVec2 Where, bool bButton)
 
 
 /**
- * Where the files go that the commands delete, instead of the Recycle Bin of whoever's PC the run is on: the run takes them
- * out of the way before the writer comes to them, which takes a file that is gone for deleted. So a deletion's own work is not
- * tried here, only what the commands do around it: that the file goes, that the registry hears of it and that Undo brings it
- * back are for Core-Test to show. The steps tell the registry, and none of them undoes a deletion.
+ * The project's version control as it is, but for one thing: what the commands delete goes to the project's Local folder, not to
+ * the Recycle Bin of whoever's PC the run is on. The asset writer calls it from its own thread; the rest is read once the
+ * commands are over.
  */
-struct RunTrash_T
+class RunVcs_T final : public assets::IVcsProvider
 {
-	std::filesystem::path Folder;
-	uint32 Count = 0u;
-	uint32 Elsewhere = 0u;              // of them, those that the run did not make
-	std::atomic<bool> bTaken = false;   // since the registry was told
+public:
+	RunVcs_T (assets::IVcsProvider& InReal, std::filesystem::path InTrash)
+		: Real(InReal)
+		, Trash(std::move(InTrash))
+	{}
+
+	virtual bool Detect (const FString& MountRoot) override { return Real.Detect(MountRoot); }
+	virtual bool IsBusy () const override { return Real.IsBusy(); }
+	virtual assets::SVcsResult CheckOut (std::span<const FString> Files) override { return Real.CheckOut(Files); }
+	virtual assets::SVcsResult Add (std::span<const FString> Files) override { return Real.Add(Files); }
+	virtual assets::SVcsResult Move (std::span<const assets::SVcsMove> Moves) override { return Real.Move(Moves); }
+
+	virtual assets::SVcsResult Delete (std::span<const FString> Files) override
+	{
+		std::error_code ec;
+		std::filesystem::create_directories(Trash, ec);
+		for (const FString& file : Files)
+		{
+			const std::filesystem::path path = file.ToPath();
+			const FString name = FString::Format("{}_{}", Deleted.load(), FString::FromPath(path.filename()));
+			FString error;
+			if (!platform::ReplaceFileAtomic(path, Trash / name.ToPath(), &error))
+			{
+				return { assets::EVcsError::Failed, std::move(error) };
+			}
+			++Deleted;
+		}
+		return {};
+	}
+
+	virtual assets::SVcsResult GetCommittedFacts (
+		std::span<const FString> Files,
+		std::vector<bool>& OutCommitted) override
+	{
+		return Real.GetCommittedFacts(Files, OutCommitted);
+	}
+
+	virtual assets::SVcsResult StatusOf (std::span<const FString> Files, std::vector<assets::SVcsStatus>& Out) override
+	{
+		return Real.StatusOf(Files, Out);
+	}
+
+	virtual assets::SVcsResult GetStaged (std::vector<FString>& OutFiles) override { return Real.GetStaged(OutFiles); }
+	virtual bool IsRewritingTree () const override { return Real.IsRewritingTree(); }
+	[[nodiscard]] virtual FStringView GetName () const override { return Real.GetName(); }
+
+	[[nodiscard]] virtual FString GetRestoreCommand (const FString& File) const override
+	{
+		return Real.GetRestoreCommand(File);
+	}
+
+	[[nodiscard]] virtual FString GetAddCommand (const FString& File) const override
+	{
+		return Real.GetAddCommand(File);
+	}
+
+	[[nodiscard]] assets::IVcsProvider& GetReal () const noexcept { return Real; }
+	[[nodiscard]] uint32 GetDeletedCount () const noexcept { return Deleted; }
+
+private:
+	assets::IVcsProvider& Real;
+	std::filesystem::path Trash;
+	std::atomic<uint32> Deleted = 0u;
 };
 
-
-void KeepFromRecycleBin (assets::CAssetWriter& Writer, std::shared_ptr<RunTrash_T> Trash)
-{
-	Writer.SetBeforeRunForTest([&Writer, Trash] (const assets::SAssetOp& Op)
-	{
-		for (const assets::SAssetOpStep& step : Op.Steps)
-		{
-			const std::optional<std::filesystem::path> file =
-				step.Kind == assets::EAssetOpStep::Trash ? Writer.GetMounts()->FromMountPath(step.Path) : std::nullopt;
-			std::error_code ec;
-			if (!file || !std::filesystem::exists(*file, ec))
-			{
-				continue;
-			}
-			std::filesystem::create_directories(Trash->Folder, ec);
-			const FString name = FString::Format("{}_{}", Trash->Count++, assets::GetMountPathLeaf(step.Path));
-			const bool bOwn = IsAtOrBelow(step.Path, kRunFolder);
-			Trash->Elsewhere += bOwn ? 0u : 1u;
-			if (!platform::ReplaceFileAtomic(*file, Trash->Folder / name.ToPath()) && bOwn)
-			{
-				std::filesystem::remove(*file, ec);   // the run made it, so nobody misses it
-			}
-			Trash->bTaken = true;
-		}
-		KeepFromRecycleBin(Writer, Trash);   // it is asked once for each time it is set
-	});
-}
 
 // Files by name, each with its size and the time it was written.
 using FileList_D = std::map<FString, std::pair<uint64, std::filesystem::file_time_type>>;
@@ -417,8 +447,6 @@ private:
 	// ---- in every frame of a step ----
 	// Drawn is what the editor writes in the frame that begins, its dialogs included.
 	void ReadFrame ();
-	// The registry reads the run's folder again when a command that is over deleted files there.
-	void TellOfDeleted ();
 
 	// ---- the parts ----
 	void AddCreate ();
@@ -466,7 +494,7 @@ private:
 	FileList_D Files;
 	std::unique_ptr<ui::AssetPicker_T> Picker;
 	std::optional<ui::PickedAsset_D> Picked;
-	std::shared_ptr<RunTrash_T> Trash;
+	RunVcs_T* Vcs = nullptr;
 };
 
 
@@ -927,25 +955,12 @@ void BrowserSmoke_T::Take (SmokeSequence_T& Sequence)
 		step.IsDone = [this, isDone = std::move(step.IsDone)]
 		{
 			DrawPicker();
-			TellOfDeleted();
 			return !isDone || isDone();
 		};
 		step.Describe = [this] { return DescribeState(); };
 		Sequence.Add(std::move(step));
 	}
 	Steps.clear();
-}
-
-void BrowserSmoke_T::TellOfDeleted ()
-{
-	if (Trash == nullptr || Commands.CountCommands() != 0u || !Trash->bTaken.exchange(false) || !IsOnDisk(kRunFolder))
-	{
-		return;
-	}
-	const FString folder(kRunFolder);
-	Want(
-		Registry.ScanPathsSynchronous(std::span(&folder, 1u), 20.0),
-		"the registry does not read the run's folder again");
 }
 
 void BrowserSmoke_T::DrawPicker ()
@@ -1054,14 +1069,23 @@ bool BrowserSmoke_T::HasAssets () const
 
 void BrowserSmoke_T::AddEditing (bool bAll)
 {
-	Trash = std::make_shared<RunTrash_T>();
 	Do("browser: what is deleted is kept from the Recycle Bin", [this]
 	{
 		Before.push_back(ReadContent());
-		Trash->Folder = paths::GetLocalDir() / "SmokeTest" / "Trash";
-		KeepFromRecycleBin(*Registry.GetRepairs()->GetWriterOf(assets::ProjectMountId), Trash);
-	}, [this] { return IsQuiet() && IsModelDrawn(ParseId(kSponzaGuid)) && IsModelDrawn(ParseId(kDuckGuid)); }, {},
-		kBuildSeconds);
+		assets::CAssetRepairs& repairs = *Registry.GetRepairs();
+		assets::IVcsProvider* const real = repairs.GetProvider(assets::ProjectMountId);
+		Want(real != nullptr, "the project has no provider");
+		if (real != nullptr)
+		{
+			// Never freed: after a step that failed the writer has it until the editor is gone, which is after this test.
+			Vcs = new RunVcs_T(*real, paths::GetLocalDir() / "SmokeTest" / "Trash");
+			repairs.SetProvider(assets::ProjectMountId, Vcs);
+		}
+	}, [this]
+	{
+		return IsQuiet() && Registry.GetRepairs()->AreProvidersSettled() && IsModelDrawn(ParseId(kSponzaGuid))
+			&& IsModelDrawn(ParseId(kDuckGuid));
+	}, {}, kBuildSeconds);
 	Give("browser: a folder for the run", []
 	{
 		SAssetCommand command;
@@ -1099,13 +1123,11 @@ void BrowserSmoke_T::AddEditing (bool bAll)
 	{
 		const FString meta = PathOf(ParseId(kDuckMaterialGuid)) + ".meta";
 		WantContentBefore("after all of it", meta);
-		Want(
-			Trash->Elsewhere == 0u,
-			FString::Format("{} file(s) that the run did not make were deleted", Trash->Elsewhere));
+		Registry.GetRepairs()->SetProvider(assets::ProjectMountId, &Vcs->GetReal());
 		return FString::Format(
-			"{} is gone, every other file is as it was before the first step but {}, and the {} files that its commands were "
-			"to delete were taken to the project's Local folder beforehand",
-			kRunFolder, meta, Trash->Count);
+			"{} is gone, every other file is as it was before the first step but {}, and the {} files that its commands "
+			"deleted are in the project's Local folder",
+			kRunFolder, meta, Vcs->GetDeletedCount());
 	});
 	if (bAll)
 	{
@@ -1133,6 +1155,20 @@ void BrowserSmoke_T::AddCreate ()
 	{
 		return PathOf(Made) == made && IsOnDisk(made) && !IsOnDisk(renamed) && IsDrawn(Made);
 	});
+	GiveForUndo("browser create: it is deleted", [this]
+	{
+		SAssetCommand command;
+		command.Kind = AssetCommandKind_E::Delete;
+		command.Items.emplace_back().Asset = Made;
+		return command;
+	}, [this, made]
+	{
+		return PathOf(Made).IsEmpty() && !IsOnDisk(made) && !IsOnDisk(FString::Format("{}.meta", made))
+			&& !IsDrawn(Made);
+	}, DialogAnswer_D { .Button = "Delete" });
+	Undo(
+		"browser create: undone, it is there again",
+		[this, made] { return PathOf(Made) == made && IsOnDisk(made) && IsDrawn(Made); });
 	Undo("browser create: undone again, it is not there", [this, made]
 	{
 		return PathOf(Made).IsEmpty() && !IsOnDisk(made) && !IsDrawn(Made) && ListAssets(kRunFolder).empty();
@@ -1140,7 +1176,8 @@ void BrowserSmoke_T::AddCreate ()
 	Report("browser create", [made, renamed]
 	{
 		return FString::Format(
-			"{} was made, renamed to {} with its GUID kept, and is gone after two undos, each of which put every file back",
+			"{} was made, renamed to {} with its GUID kept, deleted, and is gone after three undos, each of which put every "
+			"file back",
 			made, assets::GetMountPathLeaf(renamed));
 	});
 }

@@ -3107,7 +3107,7 @@ class Gate:
     # files go another way there: a rename, a folder's move, a deletion that replaces, a copy.
     SCRATCH_BROWSER_CHECKS = (
         ('a material made, renamed and undone', False, re.compile(
-            r'^\[smoke\]\s+ok\s+browser create: (/Project/\S+) was made, renamed to \S+ with its GUID kept, and is gone after two undos, '
+            r'^\[smoke\]\s+ok\s+browser create: (/Project/\S+) was made, renamed to \S+ with its GUID kept, deleted, and is gone after three undos, '
             r'each of which put every file back\s*$', re.MULTILINE)),
         ('an import with a taken name', False, re.compile(
             r'^\[smoke\]\s+ok\s+browser import: of two files the one with a taken name stands beside the first as \S+_1\.png, '
@@ -3143,7 +3143,7 @@ class Gate:
             r'after "Cancel" the editor is open\s*$', re.MULTILINE)),
         ('the clean-up', True, re.compile(
             r"^\[smoke\]\s+ok\s+browser clean-up: /Project/\S+ is gone, every other file is as it was before the first step but /Project/\S+\.meta, "
-            r"and the \d+ files that its commands were to delete were taken to the project's Local folder beforehand\s*$", re.MULTILINE)),
+            r"and the [1-9]\d* files that its commands deleted are in the project's Local folder\s*$", re.MULTILINE)),
     )
     # The last line and the last step of a run with a repository: the step answers the closing dialog with "Discard all and
     # close", after "[smoke] PASSED", and the editor ends with exit code 0.

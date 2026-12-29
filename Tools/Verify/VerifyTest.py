@@ -1547,7 +1547,7 @@ class SmokeBrowserLines(unittest.TestCase):
             "/Project/Models/Duck/Duck_mat0.frt was picked and is open; none of the 129 files of the project and the engine's content changed\n")
     # By part, the lines of a run with a repository, in its order; those of EVERYWHERE are a run's without one.
     PARTS = {
-        'create': 'browser create: /Project/SmokeBrowser/M_Made.frt was made, renamed to M_Renamed.frt with its GUID kept, and is gone after two undos, '
+        'create': 'browser create: /Project/SmokeBrowser/M_Made.frt was made, renamed to M_Renamed.frt with its GUID kept, deleted, and is gone after three undos, '
                   'each of which put every file back',
         'import': 'browser import: of two files the one with a taken name stands beside the first as T_Taken_1.png, T_Taken.png kept its bytes, and '
                   'both are gone after an undo, all else as it was',
@@ -1571,8 +1571,8 @@ class SmokeBrowserLines(unittest.TestCase):
         'closing': 'browser closing: "Save and close" could not save /Project/SmokeBrowser/M_Picked.frt (it changed on disk since it was read), so the '
                    'dialog came again; after "Cancel" the editor is open',
         'clean-up': 'browser clean-up: /Project/SmokeBrowser is gone, every other file is as it was before the first step but '
-                    "/Project/Models/Duck/Duck_mat0.frt.meta, and the 9 files that its commands were to delete were taken to the project's "
-                    'Local folder beforehand',
+                    "/Project/Models/Duck/Duck_mat0.frt.meta, and the 9 files that its commands deleted are in the project's Local "
+                    'folder',
     }
     EVERYWHERE = ('rename', 'move', 'replace', 'duplicate', 'clean-up')
     DISCARD = ('[smoke]   ok    browser discard: /Project/Models/Duck/Duck_mat0.frt is open with an edit that is not saved: "Discard all and close" is '
@@ -1629,7 +1629,7 @@ class SmokeBrowserLines(unittest.TestCase):
 
     def test_a_line_that_says_something_else_is_no_line_of_its_part(self):
         for part, old, new in (
-                ('create', 'is gone after two undos', 'is there after two undos'), ('create', 'put every file back', 'left a file'),
+                ('create', 'is gone after three undos', 'is there after three undos'), ('create', 'deleted, ', ''), ('create', 'put every file back', 'left a file'),
                 ('import', '_1.png', '.png'), ('import', 'all else as it was', 'something else gone too'), ('rename', 'its old bytes', 'other bytes'),
                 ('rename', '8773302468495022225', 'Another'), ('rename', 'Sponza/Sponza.gltf', 'Duck/Duck.gltf'), ('rename', 'read 1 time', 'read 0 time'),
                 ('rename', 'without BUILD001', 'with BUILD001'), ('move', 'its 5 assets', 'its 0 assets'), ('move', 'and back by undo', 'and stayed'),
@@ -1640,7 +1640,7 @@ class SmokeBrowserLines(unittest.TestCase):
                 ('keys', ' with its bytes', ''),
                 ('drag', 'stayed where it was', 'moved'), ('dialog', 'alone', 'gone'), ('open', 'Ctrl+T opened', 'Ctrl+T found'),
                 ('closing', 'changed on disk', 'is read-only'), ('closing', 'the editor is open', 'the editor is closed'),
-                ('clean-up', 'is gone', 'is there'), ('clean-up', 'every other file is', 'not every other file is')):
+                ('clean-up', 'is gone', 'is there'), ('clean-up', 'every other file is', 'not every other file is'), ('clean-up', 'the 9 files', 'the 0 files')):
             with self.subTest(part=part, new=new):
                 self.assertIn(old, self.PARTS[part])
                 with mock.patch.dict(self.PARTS, {part: self.PARTS[part].replace(old, new)}), self.assertRaisesRegex(verify.StepFailed, '^no check of '):
