@@ -1093,8 +1093,17 @@ SVcsResult CAssetWriter::CheckOutPlanned (const SPlan& Plan, SAssetWriteReport& 
 			{
 				std::filesystem::path absolute;
 				IVcsProvider* provider = nullptr;
-				NameByMountPath(
-					result.Message, Resolve(path, absolute, provider) ? absolute : std::filesystem::path(), path);
+				if (!Resolve(path, absolute, provider))
+				{
+					continue;
+				}
+				NameByMountPath(result.Message, absolute, path);
+				const std::optional<platform::SFileStat> stat =
+					result.Error == EVcsError::ReadOnly ? platform::Stat(absolute) : std::nullopt;
+				if (stat.has_value() && stat->bReadOnly && !stat->bDirectory)
+				{
+					Report.ReadOnly.push_back(path);
+				}
 			}
 			return result;
 		}

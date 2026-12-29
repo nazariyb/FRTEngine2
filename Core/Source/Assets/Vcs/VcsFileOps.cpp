@@ -15,19 +15,20 @@ namespace frt::assets
 SVcsResult CheckOutFiles (std::span<const FString> Files)
 {
 	FString readOnly;
+	size_t count = 0u;
 	for (const FString& file : Files)
 	{
 		const std::optional<platform::SFileStat> stat = platform::Stat(file.ToPath());
 		if (stat.has_value() && stat->bReadOnly && !stat->bDirectory)
 		{
-			readOnly.AppendFormat("{}'{}'", readOnly.IsEmpty() ? "" : ", ", unicode::ToDisplayText(file));
+			readOnly.AppendFormat("{}'{}'", count++ == 0u ? "" : ", ", unicode::ToDisplayText(file));
 		}
 	}
-	if (readOnly.IsEmpty())
+	if (count == 0u)
 	{
 		return {};
 	}
-	return { EVcsError::ReadOnly, FString::Format("read-only, so not written: {}", readOnly) };
+	return { EVcsError::ReadOnly, FString::Format("{} {} read-only", readOnly, count == 1u ? "is" : "are") };
 }
 
 FString GetTrashProblem (const std::filesystem::path& File)

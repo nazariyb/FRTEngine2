@@ -719,8 +719,15 @@ void CheckOutFiles (CheckOutJob_T& Job)
 		{
 			if (Result.Error != EVcsError::None)
 			{
+				FString message = Result.Message;
+				for (const FilePair_D* pair : pairs)
+				{
+					// The meta's path begins with it.
+					message =
+						message.Replace(unicode::ToDisplayText(pair->File), unicode::ToDisplayText(pair->MountPath));
+				}
 				Job.Problems.push_back(
-					MakeRefusal(pairs.size() == 1u ? pairs.front()->MountPath : FString(), Result.Message));
+					MakeRefusal(pairs.size() == 1u ? pairs.front()->MountPath : FString(), std::move(message)));
 			}
 			return Result.Error != EVcsError::None;
 		};

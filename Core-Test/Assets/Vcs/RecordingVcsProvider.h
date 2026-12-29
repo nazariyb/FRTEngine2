@@ -81,7 +81,7 @@ public:
 		}
 		if (!readOnly.IsEmpty())
 		{
-			return { assets::EVcsError::ReadOnly, FString::Format("read-only, so not written: {}", readOnly) };
+			return { assets::EVcsError::ReadOnly, FString::Format("read-only: {}", readOnly) };
 		}
 		return result;
 	}

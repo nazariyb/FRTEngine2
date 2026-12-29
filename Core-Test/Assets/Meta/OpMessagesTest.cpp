@@ -15,6 +15,7 @@
 #include "TestCommon.h"
 
 #include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Platform/FileSystem.h"
 
@@ -159,6 +160,33 @@ TEST(OpMessagesTest, AFileThatAnotherProgramHoldsIsNotOneThatCannotBeRead)
 			bSaved
 				? "Not deleted: another program has '/Project/Зброя/Bow.frt' open"
 				: "Not deleted: 'delete' failed: cannot delete '/Project/Зброя/Bow.frt': another program has it open");
+		EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+	}
+}
+
+// Nobody has refused anything: the line names the file and says how it is.
+TEST(OpMessagesTest, AReadOnlyFileIsNamedAsOne)
+{
+	for (const char* const path : { "/Project/Дерево.png", "/Project/Дерево.png.meta" })
+	{
+		SCOPED_TRACE(path);
+		FileWorld_T world("Лише читання");
+		world.WriteProject();
+		world.Open();
+		const Files_D before = world.Capture();
+		const std::filesystem::path file = world.Tree.Abs(path);
+		constexpr std::filesystem::perms write = std::filesystem::perms::owner_write
+			| std::filesystem::perms::group_write | std::filesystem::perms::others_write;
+		std::filesystem::permissions(file, write, std::filesystem::perm_options::remove);
+		const AssetCommandOutcome_D moved =
+			world.Run(MakeCommand(AssetCommandKind_E::Move, { OfAsset(1u, "/Project/Кора.png") }));
+		ASSERT_TRUE(platform::Stat(file).has_value()) << FileWorld_T::Describe(moved).CStr();
+		std::filesystem::permissions(file, write, std::filesystem::perm_options::add);
+
+		const FString why = FString::Format("'{}' is read-only", GetMountPathLeaf(FStringView(path)));
+		EXPECT_EQ(moved.Text, FString::Format("Not renamed: {}", why));
+		ASSERT_EQ(moved.Problems.size(), 1u) << FileWorld_T::Describe(moved).CStr();
+		EXPECT_EQ(moved.Problems[0].Subject, path);
 		EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
 	}
 }

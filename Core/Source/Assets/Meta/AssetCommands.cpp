@@ -181,6 +181,16 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op, bool bKeepsUn
 			Writer, ESeverity::Warning, 0u, changed,
 			FString::Format("'{}' was not run as planned: {}{}", result.Op.Verb, result.Vcs.Message, left)));
 	}
+	else if (!result.Report.ReadOnly.empty() && !result.Report.bLeftUnfinished)
+	{
+		// Nobody has refused anything: the files are so.
+		for (const FString& file : result.Report.ReadOnly)
+		{
+			result.Problems.push_back(MakeProblem(
+				Writer, ESeverity::Error, Vcs002, file,
+				FString::Format("'{}' is read-only", unicode::ToDisplayText(GetMountPathLeaf(file)))));
+		}
+	}
 	else if (result.Report.bRefusedByVcs)
 	{
 		const FStringView outcome = result.Report.bChangedDisk

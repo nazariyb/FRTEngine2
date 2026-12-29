@@ -153,6 +153,7 @@ struct SAssetWriteReport
 	std::shared_ptr<const RolledOp_D> Rolled;   // Run: that op and what its roll-forward did, whether or not it changed a file
 	// One for each step of the op, in its order: of Run the op it was given, of RollForward and Abandon the one in the log.
 	std::vector<AssetStepResult_E> Results;
+	std::vector<FString> ReadOnly;   // the files that nothing may write, for which the check-out was refused
 	// Of an op that stopped because of its VCS, the mount paths of the files that the VCS had taken away meanwhile: those that
 	// were put back, those that it has, and those that are gone.
 	std::vector<FString> PutBack;
