@@ -67,6 +67,7 @@ struct TileWorld_T : test::WidgetTestWorld_T
 				ImGui::SameLine();
 			}
 			ui::AssetTileLook_D look;
+			look.VersionControl = "Git";
 			look.bSelected = Scope.BeginItem(i);
 			(void)ui::DrawAssetTile(Tiles[i], look);
 			Note(Tiles[i].Name);
@@ -276,6 +277,53 @@ TEST(AssetTileWidgetTest, TheSignOfProblemsIsThatOfTheWorstOne)
 	EXPECT_EQ(glyphOf(ESeverity::Error), ui::kErrorGlyph.Text);
 	EXPECT_EQ(glyphOf(ESeverity::Warning), ui::kProblemsGlyph.Text);
 	EXPECT_EQ(glyphOf(ESeverity::Info), ui::kInfoGlyph.Text) << "the one that the problems panel has for it";
+}
+
+TEST(AssetTileWidgetTest, ATileSaysWhatItsSignsMeanWhereverTheMouseIsOnIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	TileWorld_T world;
+	world.Tiles[0].Vcs = EVcsState::Untracked;
+	world.Tiles[0].Badges = {
+		{
+			AssetBadge_E::Problems, ESeverity::Error, "2 problems\nREF006 старе\nREF001 нічого немає",
+			"REF001 нічого немає"
+		},
+		{ AssetBadge_E::Unsaved, ESeverity::Error, "Unsaved changes" }
+	};
+	world.Tiles[1].Badges = { { AssetBadge_E::Unsaved, ESeverity::Error, "Unsaved changes" } };
+	world.Open();
+	const auto readAt = [&] (ImVec2 Place)
+	{
+		world.MoveTo(Place);
+		world.Wait();
+		return world.Read();
+	};
+	const auto count = [] (const FString& Text, FStringView Part)
+	{
+		uint32 found = 0u;
+		for (uint32 at = Text.Find(Part); at != FStringView::NotFound; at = Text.Find(Part, at + Part.Len()))
+		{
+			++found;
+		}
+		return found;
+	};
+	const ImRect rock2 = world.PlaceOf("Rock2");
+	const FString whole = readAt(rock2.GetCenter());
+	EXPECT_EQ(count(whole, "/Project/Images/Rock2.png"), 1u) << whole.CStr();
+	EXPECT_EQ(count(whole, "Git: not in version control"), 1u) << whole.CStr();
+	EXPECT_EQ(count(whole, "REF001 нічого немає"), 1u) << whole.CStr();
+	EXPECT_EQ(count(whole, "REF006"), 0u) << "the rest is said by the sign itself: " << whole.CStr();
+	// The sign has its own words, and says nothing a second time.
+	const FString sign = readAt(ImVec2(rock2.Min.x + 9.0f, rock2.Min.y + 9.0f));
+	EXPECT_EQ(count(sign, "REF001 нічого немає"), 1u) << sign.CStr();
+	EXPECT_EQ(count(sign, "REF006 старе"), 1u) << sign.CStr();
+	EXPECT_EQ(count(sign, "/Project/Images/Rock2.png"), 0u) << sign.CStr();
+	// Of a tile without a letter and without a problem, only where and what it is.
+	const FString other = readAt(world.PlaceOf("Rock10").GetCenter());
+	EXPECT_EQ(count(other, "/Project/Images/Rock10.png"), 1u) << other.CStr();
+	EXPECT_EQ(count(other, "Git"), 0u) << other.CStr();
+	EXPECT_EQ(count(other, "Unsaved changes"), 0u) << other.CStr();
 }
 
 TEST(AssetTileWidgetTest, TheMouseChoosesFromAMenuThatLiesOverTheTiles)

@@ -1062,6 +1062,7 @@ void AssetBrowser_T::DrawAssetPane (const AssetBrowserHost_H& Host, float Height
 			.SortColumn = sortColumn,
 			.bSortDescending = order != nullptr ? !order->bAscending : Host.State.bSortDescending,
 			.Sources = Host.Sources,
+			.VersionControl = Host.VersionControl,
 			.IsTouched = Host.Facts.IsTouched,
 			.FindPicture = Host.FindPicture,
 			.DrawMenu = [&] { DrawAssetMenu(Host); },

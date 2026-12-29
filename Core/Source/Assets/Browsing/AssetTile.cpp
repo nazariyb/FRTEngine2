@@ -157,6 +157,15 @@ FString DescribeVcs (EVcsState State, FStringView Owner)
 	return {};
 }
 
+FString DescribeVcs (FStringView VersionControl, EVcsState State, FStringView Owner)
+{
+	const FString text = DescribeVcs(State, Owner);
+	return text.IsEmpty() || VersionControl.IsEmpty()
+		? text
+		: FString::Format(
+			"{}: {}{}", VersionControl, FString(text.View().Left(1u)).FoldCase(), text.View().RightChop(1u));
+}
+
 FString DescribeAssetType (const CRegistryView& View, SRecordId Record)
 {
 	SAssetData data;

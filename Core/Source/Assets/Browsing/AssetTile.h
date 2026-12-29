@@ -111,6 +111,8 @@ struct AssetTileSources_H
 [[nodiscard]] FRT_CORE_API char GetVcsLetter (EVcsState State) noexcept;
 // "Modified", "Locked by Olena"; empty for clean.
 [[nodiscard]] FRT_CORE_API FString DescribeVcs (EVcsState State, FStringView Owner);
+// The same behind the name of the version control, which may be empty: "Git: modified".
+[[nodiscard]] FRT_CORE_API FString DescribeVcs (FStringView VersionControl, EVcsState State, FStringView Owner);
 }
 
 

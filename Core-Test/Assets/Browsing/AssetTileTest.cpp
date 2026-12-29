@@ -276,5 +276,9 @@ TEST(AssetTileTest, TheLettersOfVersionControl)
 	}
 	EXPECT_EQ(DescribeVcs(LockedByOther, "Олена"), "Locked by Олена");
 	EXPECT_EQ(DescribeVcs(OpenedByOther, {}), "Open by somebody else");
+	EXPECT_EQ(DescribeVcs("Git", Untracked, {}), "Git: not in version control");
+	EXPECT_EQ(DescribeVcs("Git", LockedByOther, "Олена"), "Git: locked by Олена");
+	EXPECT_EQ(DescribeVcs("", Modified, {}), "Modified");
+	EXPECT_EQ(DescribeVcs("Git", Clean, {}), "");
 }
 #endif

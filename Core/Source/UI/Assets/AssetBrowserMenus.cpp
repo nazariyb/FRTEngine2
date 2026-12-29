@@ -964,10 +964,11 @@ void AssetBrowser_T::DrawStatus (const AssetBrowserHost_H& Host, bool bOnlyList)
 				const std::optional<assets::VcsStatus_D> state = Host.Sources.VcsStatus != nullptr
 					? Host.Sources.VcsStatus->FindAsset(file.MountPath)
 					: std::nullopt;
-				if (const FString told = state ? assets::DescribeVcs(state->State, state->Owner) : FString();
+				if (const FString told =
+					state ? assets::DescribeVcs(Host.VersionControl, state->State, state->Owner) : FString();
 					!told.IsEmpty() && !Host.VersionControl.IsEmpty())
 				{
-					text.Append(FString::Format("   {}: {}", Host.VersionControl, told));
+					text.Append("   ").Append(told);
 				}
 				DrawTextCut(unicode::ToDisplayText(text), width);
 			}

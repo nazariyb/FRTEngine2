@@ -204,6 +204,27 @@ void ShowTooltip (FStringView Text)
 	}
 }
 
+// All of a tile that a glance at it does not say: where it is, what it is, and what its most important signs mean.
+[[nodiscard]] FString GetTileTooltip (const assets::AssetTile_D& Tile, FStringView VersionControl)
+{
+	FString text = unicode::ToDisplayText(Tile.Path);
+	const auto add = [&text] (FStringView Line)
+	{
+		if (!Line.IsEmpty())
+		{
+			text.Append("\n").Append(Line);
+		}
+	};
+	add(Tile.Type);
+	add(assets::DescribeVcs(VersionControl, Tile.Vcs, Tile.VcsOwner));
+	if (!Tile.Badges.empty() && Tile.Badges.front().Badge <= assets::AssetBadge_E::Problems)
+	{
+		const assets::AssetTileBadge_D& badge = Tile.Badges.front();
+		add(badge.Problem.IsEmpty() ? GetBadgeTooltip(badge) : badge.Problem);
+	}
+	return text;
+}
+
 // The badges and the letter over a tile's picture. What the mouse is over, empty: none of them.
 [[nodiscard]] FString DrawSigns (const assets::AssetTile_D& Tile, ImVec2 Min, float Size)
 {
@@ -539,11 +560,7 @@ AssetTileClick_D DrawAssetTile (const assets::AssetTile_D& Tile, const AssetTile
 	ImGui::PopStyleVar();
 	if (tooltip.IsEmpty() && bTooltip)
 	{
-		tooltip = unicode::ToDisplayText(Tile.Path);
-		if (!Tile.Type.IsEmpty())
-		{
-			tooltip.Append("\n").Append(Tile.Type);
-		}
+		tooltip = GetTileTooltip(Tile, Look.VersionControl);
 	}
 	if (!tooltip.IsEmpty() && !IsDraggingAssets())
 	{
