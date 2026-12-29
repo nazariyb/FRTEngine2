@@ -23,7 +23,7 @@
  * The writers of `.frt` documents (design §4.3, §4.6, §6.6; M5 decision 15; M7 decisions 16-18; M8 decision 27; M9a decision 39).
  * There are exactly eight, and each makes the document's tree (a CDataTreeEdit of what it read, or a legacy file's
  * conversion) and writes it through EmitDocument (Reflect/DocumentIO.h) as a step of an op of the mount's CAssetWriter
- * (CheckOut, WriteFileAtomic, the op journal), with the bytes it read as the step's precondition:
+ * (CheckOut, WriteFileIfUnchanged, the op journal), with the bytes it read as the step's precondition:
  *
  *   resave --type=<T>|--redirected   ResaveDocuments: the type's upgraders and FormerNames applied (RunUpgraders), the
  *     [--drop-unknown=T.Field]       unknown keys asked for removed, the document emitted canonically; written only when
