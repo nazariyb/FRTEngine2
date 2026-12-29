@@ -256,6 +256,8 @@ Along the bottom are the panels for assets, as tabs:
 - **References**: what uses an asset, the source code included, and what it uses.
 - **Data Browser**: every data asset and table row of a type, column by column.
 
+The last two are closed until you open them from the **View** menu.
+
 [Docs/Assets.md](Docs/Assets.md) ("The editor's Content Browser and commands") says what each command writes and what it refuses.
 
 The Scene view's camera navigates exactly like Unreal Engine's level viewport (same controls, speeds and sensitivities):
@@ -282,13 +284,13 @@ The camera speed is in the Scene view's toolbar (and changed by the wheel during
 | Step one game frame | **Ctrl+Alt+P** |
 | Undo / redo what was done to assets | **Ctrl+Z** / **Ctrl+Y** or **Ctrl+Shift+Z** |
 | Save the asset in the inspector / everything that is not saved | **Ctrl+S** / **Ctrl+Shift+S** |
-| Open any asset by its name | **Ctrl+T** |
+| Open any asset by its name; one without a panel of its own, such as a texture, is shown in the Content Browser | **Ctrl+T** |
 
 These work while a panel that shows assets has the focus, on what is selected there. Two commands may share a key: that of the panel with the focus runs, so **F2** renames in the Content Browser.
 
 | Asset panels | Default | Works in |
 |---|---|---|
-| Open; of a problem, go to the field it is about | **Enter** (or double-click) | Content Browser, Asset problems, References |
+| Open; of a problem, go to what it is about | **Enter** (or double-click; in References that puts the asset in the middle) | Content Browser, Asset problems, References |
 | Rename / duplicate / delete | **F2** / **Ctrl+D** / **Delete** | Content Browser |
 | Copy a reference to the asset; of a problem, its text | **Ctrl+C** | Content Browser, Asset problems, References, a reference in the inspector |
 | Copy the `FRT_ASSET` for the source code | **Ctrl+Shift+C** | Content Browser |
@@ -297,7 +299,7 @@ These work while a panel that shows assets has the focus, on what is selected th
 | Back / forward to what the panel showed before | **Alt+Left** / **Alt+Right**, in the Content Browser also mouse buttons 4 and 5 | Content Browser, References |
 | The folder above | **Backspace** | Content Browser |
 
-The arrow keys, **Ctrl+A**, **Tab** and **Escape** do in these panels what they do in any list, and cannot be bound; nor can copy and paste in the inspector. A text field keeps every key but **Ctrl+S**, **Ctrl+Shift+S** and the function keys, and while something is dragged or a menu or dialog is open no key runs a command.
+The arrow keys, **Ctrl+A**, **Tab** and **Escape** do in these panels what they do in any list, whatever else is bound to them, and copy and paste in the inspector are always **Ctrl+C** and **Ctrl+V**. A text field keeps every key but **Ctrl+S**, **Ctrl+Shift+S** and the function keys, and while something is dragged or a menu or dialog is open no key runs a command.
 
 Every other key above is a binding in [`Editor/Config/EditorInput.ini`](Editor/Config/EditorInput.ini), along with the camera's settings (speed, sensitivity, inversions). To change one, put the same section and key with your value in `Local/Editor/EditorInput.ini` in the engine checkout (not a project's `Local/`); the editor re-reads both files while it runs and reports anything it cannot read in its toolbar. Mouse navigation itself is fixed, as in Unreal.
 
