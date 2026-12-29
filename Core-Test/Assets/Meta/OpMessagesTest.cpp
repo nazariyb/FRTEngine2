@@ -359,6 +359,27 @@ TEST(OpMessagesTest, WhatAStartFinishedIsSaidUntilTheNextCommandEnds)
 	}
 }
 
+// Then nothing waits for anybody, and what stopped it is all that there is to say.
+TEST(OpMessagesTest, ACommandStoppedBeforeItsFirstFileSaysOnlyWhatStoppedIt)
+{
+	FileWorld_T world("Рано");
+	world.WriteProject();
+	world.Open();
+	world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 1u, 60000u });
+	world.Tree.Vcs.SetBetweenMoves([&world] (size_t)
+	{
+		platform::RemoveFile(world.Tree.Abs("/Project/Дерево.png"));
+		world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 2u, 60000u });
+	});
+	const AssetCommandOutcome_D outcome = world.Run(
+		MakeCommand(AssetCommandKind_E::Move, { OfPath("/Project/Дерево.png", "/Project/Модель/Дерево.png") }));
+	EXPECT_EQ(outcome.State, AssetCommandState_E::Refused);
+	EXPECT_EQ(
+		outcome.Text,
+		"Not moved: Дерево.png: Recording changed files while they were being moved. 0 of 2 files are moved, 1 is gone");
+	EXPECT_TRUE(ListUnfinishedOperations(*world.Registry->GetRepairs()).empty());
+}
+
 // A file that comes while an operation waits gets its meta once that is over, and nothing says any more that it cannot.
 TEST(OpMessagesTest, WhatAnOperationThatWaitsHeldUpIsDoneWhenItIsOver)
 {
@@ -385,6 +406,12 @@ TEST(OpMessagesTest, WhatAnOperationThatWaitsHeldUpIsDoneWhenItIsOver)
 		world.Settle();   // what was refused in one run is said by the next
 		EXPECT_TRUE(isHeldUp());
 		EXPECT_FALSE(platform::Stat(meta).has_value());
+		const AssetCommandOutcome_D second =
+			world.Run(MakeCommand(AssetCommandKind_E::Move, { OfPath("/Project/Дерево.png", "/Project/Дуб.png") }));
+		EXPECT_TRUE(second.Text.View().StartsWith(
+			"Not renamed: Дерево.png: the move of /Project/Зброя to /Project/Каміння (6 files) has to be finished or "
+			"abandoned first: "))
+			<< second.Text.CStr();
 
 		EXPECT_EQ(world.Run(MakeCommand(kind, { OfPath("/Project") })).State, AssetCommandState_E::Applied);
 		world.Settle();

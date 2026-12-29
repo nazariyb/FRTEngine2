@@ -143,6 +143,7 @@ struct SAssetWriteReport
 	bool bLeftUnfinished = false;   // the op stays in the journal, for RollForward
 	// Nothing finishes the op that the journal holds by itself: a person has to say whether it goes on or ends.
 	bool bAsksPerson = false;
+	bool bStoppedByVcs = false;   // its VCS got in its way: the message of the result says that, and where the files are
 	// Planned against files that have changed since: plan it again from what is there now. bChangedDisk says whether other
 	// steps wrote; a step that was skipped, on a first run or a replay, left its file as it was.
 	bool bStale = false;

@@ -1259,6 +1259,7 @@ SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayW
 	{
 		return Failure("this process ends");   // nobody has touched its files: the next one goes on
 	}
+	Report.bStoppedByVcs = true;
 	VcsStop_D stop;
 	stop.Vcs = FString(name);
 	stop.bChanged = watch.GetStop() == WatchStop_E::Changed;

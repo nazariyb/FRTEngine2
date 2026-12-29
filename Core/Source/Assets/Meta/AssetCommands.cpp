@@ -205,9 +205,12 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op, bool bKeepsUn
 	}
 	else
 	{
-		result.Problems.push_back(MakeProblem(
-			Writer, ESeverity::Error, 0u, subject,
-			FString::Format("'{}' failed: {}{}", result.Op.Verb, result.Vcs.Message, left)));
+		// What the version control system did, and that an earlier operation waits, is said in full there.
+		const bool bWaits = !result.Report.bLeftUnfinished && !result.Report.WhyUnfinished.IsEmpty();
+		FString message = result.Report.bStoppedByVcs || bWaits
+			? result.Vcs.Message
+			: FString::Format("'{}' failed: {}", result.Op.Verb, result.Vcs.Message);
+		result.Problems.push_back(MakeProblem(Writer, ESeverity::Error, 0u, subject, message + left));
 	}
 	return result;
 }

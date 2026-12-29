@@ -3969,7 +3969,7 @@ TEST(AssetRepairs, AnUnfinishedOperationKeepsItsOwnReason)
 	EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Refused);
 	const FString refused = GetLastProblem(told.Outcomes[0]);
 	EXPECT_TRUE(
-		refused.Contains("'move'") && refused.Contains("the deletion of /Project/a.png (2 files)")
+		refused.View().StartsWith("the deletion of /Project/a.png (2 files) has to be finished or abandoned first")
 		&& refused.Contains("locked by Оля"))
 		<< refused.CStr();
 	checkLine();
