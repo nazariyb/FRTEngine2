@@ -284,20 +284,20 @@ std::optional<SAssetOp> MakeInverseOp (
 			case EAssetOpStep::CopyFile:
 			{
 				const FString& target = GetTarget(step);
-				const hash::SContentHash& left = writtenHash.find(target)->second;
+				const hash::SContentHash& written = writtenHash.find(target)->second;
 				if (step.Prior == EAssetOpPrior::Holds)
 				{
 					const auto moved = movedFrom.find(target);
 					back.ToPath = moved != movedFrom.end() ? moved->second : target;
 					back.Prior = EAssetOpPrior::Holds;
-					back.PriorHash = left;
+					back.PriorHash = written;
 					earlierBytes.push_back(std::move(back));
 				}
 				else
 				{
 					back.Kind = EAssetOpStep::Trash;
 					back.Path = target;
-					back.Hash = left;
+					back.Hash = written;
 					trash.push_back(std::move(back));
 				}
 				break;

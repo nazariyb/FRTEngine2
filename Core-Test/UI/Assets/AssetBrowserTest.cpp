@@ -1765,7 +1765,6 @@ TEST(AssetBrowserTest, WhatIsShownFromElsewhereGetsTheKeyboard)
 {
 	FRT_TEST_MEMORY_POOL();
 	BrowserWorld_T world;
-	ImGuiContext& context = *ImGui::GetCurrentContext();
 	const std::function<void()> content = world.DrawContent;
 	bool bOpen = false;
 	std::optional<SelectionEntry_D> going;

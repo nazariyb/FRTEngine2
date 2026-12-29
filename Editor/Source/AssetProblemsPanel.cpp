@@ -637,21 +637,21 @@ void CAssetProblemsPanel::StartRefresh (const EditorContext_H& Context, bool bUr
 	});
 }
 
-void CAssetProblemsPanel::MaybeRefresh (const EditorContext_H& Context, bool bVisible)
+void CAssetProblemsPanel::MaybeRefresh (const EditorContext_H& Context, bool bShown)
 {
 	const assets::CAssetRegistry* const registry = Context.Engine.GetAssetRegistry();
 	if (registry == nullptr || !registry->IsInitialScanComplete() || Job != nullptr)
 	{
 		return;
 	}
-	if (bVisible)
+	if (bShown)
 	{
 		WatchCooks(*registry);
 	}
 	const bool bDue = GetSeconds() - RefreshedAt >= MinRefreshSeconds;
 	// A fix that was applied waits for a list made after it, shown or not, moved or not (its problem may simply stay).
 	if (bRefreshRequested || RanAt == NeverRan
-		|| (bDue && ((bVisible && GetInputs(Context) != Inputs) || Fixes.IsAwaitingList())))
+		|| (bDue && ((bShown && GetInputs(Context) != Inputs) || Fixes.IsAwaitingList())))
 	{
 		StartRefresh(Context, false);
 	}

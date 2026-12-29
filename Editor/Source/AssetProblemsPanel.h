@@ -153,7 +153,7 @@ private:
 	void FindCurrent (const std::optional<assets::SProblemEntry>& Was);
 	void StartRefresh (const EditorContext_H& Context, bool bUrgent);
 	// Starts a list when one is due (see the class comment).
-	void MaybeRefresh (const EditorContext_H& Context, bool bVisible);
+	void MaybeRefresh (const EditorContext_H& Context, bool bShown);
 	// Has a worker look at the time of the last cook and at the records of the migrations now and then: a cook in a terminal, or
 	// a pull that brings such a record alone, moves nothing else that the panel sees.
 	void WatchCooks (const assets::CAssetRegistry& Registry);
