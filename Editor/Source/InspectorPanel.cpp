@@ -642,6 +642,9 @@ void CInspectorPanel::DrawHeader (const EditorContext_H& Context, assets::CDataD
 		ImGui::PopStyleColor();
 	}
 
+	// As the panel appears, ImGui gives the keyboard to its first button that can be pressed, and one Enter too many would take
+	// back what the last one made. A text cannot be pressed.
+	ImGui::SetItemDefaultFocus();
 	assets::AssetCommands_T* const commands = Context.Commands;
 	ImGui::BeginDisabled(commands == nullptr || Document.IsReadOnly() || !Document.IsDirty());
 	if (ImGui::Button("Save"))

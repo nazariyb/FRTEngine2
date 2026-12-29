@@ -399,6 +399,8 @@ private:
 	[[nodiscard]] uint32 FindSlot (const SAssetId& Model, const SAssetId& Material) const;
 	// Nothing is asked, planned, written or read any more.
 	[[nodiscard]] bool IsQuiet () const;
+	// The inspector is open, and shows the fields of the asset at Path.
+	[[nodiscard]] bool IsInspected (FStringView Path) const;
 	// All that a step may wait for, for the line of one that was not done in time.
 	[[nodiscard]] FString DescribeState () const;
 
@@ -670,6 +672,12 @@ bool BrowserSmoke_T::IsQuiet () const
 	return !Context.Dialogs.IsOpen() && !Context.Dialogs.IsWorking() && Commands.CountCommands() == 0u
 		&& !Context.Documents.HasPending() && (repairs == nullptr || !repairs->IsWorking()) && Registry.IsIdle()
 		&& Registry.AreRecordsSettled();
+}
+
+bool BrowserSmoke_T::IsInspected (FStringView Path) const
+{
+	CInspectorPanel& inspector = Editor.GetInspector();
+	return inspector.bOpen && inspector.GetAccess() != nullptr && inspector.GetTarget().Id == IdAt(Path);
 }
 
 FString BrowserSmoke_T::DescribeState () const
@@ -1650,7 +1658,7 @@ void BrowserSmoke_T::AddKeys ()
 {
 	constexpr FStringLiteral first = "/Project/SmokeBrowser/M_Keys.frt";
 	constexpr FStringLiteral second = "/Project/SmokeBrowser/M_Picked.frt";
-	constexpr FStringLiteral typed = "/Project/SmokeBrowser/M_Typed.frt";
+	constexpr FStringLiteral typed = "/Project/SmokeBrowser/M_KeysTyped.frt";   // the search for the old name finds it too
 	Give("browser keys: a material", [first] { return assets::MakeCreateCommand(first, kMaterialType); }, [this, first]
 	{
 		Made = IdAt(first);
@@ -1682,19 +1690,39 @@ void BrowserSmoke_T::AddKeys ()
 		"browser keys: F2 opens its name", kF2, false,
 		[this] { return GetBrowser()->GetNameField().IsOpen() && ImGui::GetIO().WantTextInput; },
 		[this] { Before.push_back(ReadContent()); });
-	Type("browser keys: another name is typed", "M_Typed", [this]
+	Type("browser keys: another name is typed", "M_KeysTyped", [this]
 	{
 		const ui::NameEdit_D* const edit = GetBrowser()->GetNameField().GetEdit();
-		return edit != nullptr && edit->Stem == "M_Typed";
+		return edit != nullptr && edit->Stem == "M_KeysTyped";
 	});
 	Shoot("BrowserKeys.png");
 	Press(
 		"browser keys: Enter moves the file", kEnter, false,
 		[this, first, typed] { return IsQuiet() && PathOf(Made) == typed && IsOnDisk(typed) && !IsOnDisk(first); });
+	// The inspector has a button that takes back what was done last, and appears here.
+	const auto closeInspector = [this]
+	{
+		Do("browser keys: the inspector is closed, and the tiles have the keyboard",
+			[this] { Editor.GetInspector().bOpen = false; }, [this] { return GetBrowser()->GetPane().IsPaneFocused(); });
+	};
+	const auto enterTwice = [this, &closeInspector] (FStringView Path)
+	{
+		closeInspector();
+		Press("browser keys: Enter opens it in the inspector", kEnter, false, [this, path = FString(Path)]
+		{
+			return IsQuiet() && IsInspected(path);
+		}, [this] { Before.push_back(ReadContent()); });
+		Press(
+			"browser keys: Enter once more", kEnter, false, [this] { return IsQuiet(); },
+			[this] { WantContentBefore("a second Enter"); });
+		closeInspector();
+	};
+	enterTwice(typed);
 	Press(
 		"browser keys: Ctrl+Z brings it back", kZ, true,
 		[this, first, typed] { return IsQuiet() && PathOf(Made) == first && IsOnDisk(first) && !IsOnDisk(typed); },
 		[this] { WantContentBefore("Ctrl+Z"); });
+	enterTwice(first);
 	Report("browser keys", [first, typed]
 	{
 		return FString::Format(

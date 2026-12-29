@@ -286,6 +286,7 @@ void ReferenceViewerPanel_T::DrawFilter (const EditorContext_H& Context)
 		bFocusFilter = false;
 	}
 	bLinesDirty |= ui::InputTextWithHint("##search", "search", Filter.Text);
+	ImGui::SetItemDefaultFocus();   // or the first button would have the keyboard as the panel appears, and it goes back
 	ImGui::SameLine();
 	bLinesDirty |= ImGui::Checkbox("assets", &Filter.bAssets);
 	ImGui::SameLine();
