@@ -2,8 +2,11 @@
 
 #include <algorithm>
 
+#include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/AssetCommands.h"
+#include "Assets/Registry/RegistryView.h"
 #include "Jobs/WorkerPool.h"
+#include "Unicode/DisplayText.h"
 
 
 namespace frt::assettool
@@ -19,6 +22,49 @@ int32 OpenRegistryToWrite (CCommandletContext& Context, FStringView Verb, SRegis
 	return OpenRegistry(
 		Context, Verb,
 		{ .bWriter = true, .bProviders = true, .bLifecycle = true, .bRepairs = true, .bDdcIfOpens = true }, Out);
+}
+
+std::optional<assets::SAssetData> FindByGuid (
+	const CCommandletContext& Context,
+	FStringView Verb,
+	const SRegistryRun& Run,
+	const assets::SGuid& Guid,
+	int32& OutExit)
+{
+	assets::SAssetData data;
+	const std::optional<assets::SRecordId> record = Run.View().Find(assets::SAssetId { Guid, 0u });
+	if (!record.has_value() || !Run.View().GetRecord(*record, data))
+	{
+		OutExit = Context.Fail(ExitUsage, FString::Format("{}: no asset has the GUID {}", Verb, Guid.ToString()));
+		return std::nullopt;
+	}
+	if (const FString gone = assets::ExplainGoneAsset(Run.View(), Guid); !gone.IsEmpty())
+	{
+		OutExit = Context.Fail(ExitUsage, FString::Format("{}: {}", Verb, gone));
+		return std::nullopt;
+	}
+	return data;
+}
+
+bool IsOwn (
+	const CCommandletContext& Context,
+	FStringView Verb,
+	const SRegistryRun& Run,
+	FStringView MountPath,
+	int32& OutExit)
+{
+	const assets::SMount* const mount = Run.Mounts->Find(assets::GetMountNameOf(MountPath));
+	if (mount != nullptr && std::ranges::find(Run.OwnMounts, mount->Id) != Run.OwnMounts.end())
+	{
+		return true;
+	}
+	OutExit = Context.Fail(
+		ExitUsage,
+		FString::Format(
+			"{}: {} is not in this run's mounts ({}{})", Verb, unicode::ToDisplayText(MountPath),
+			Context.bEngineOwner ? "/Engine" : "/Project and its plugins",
+			Context.bEngineOwner ? "" : "; /Engine's need --engine"));
+	return false;
 }
 
 int32 OpenCommands (CCommandletContext& Context, FStringView Verb, SRegistryRun& Run, CommandRun_T& Out)
@@ -75,6 +121,14 @@ void PrintProblems (
 			PrintProblem(Context, problem);
 		}
 	}
+}
+
+FString GetTextWithoutNote (const assets::AssetCommandOutcome_D& Outcome)
+{
+	// The runner says it last, and only of a command that was done. No name of a file has a colon.
+	const uint32 note =
+		Outcome.State == assets::AssetCommandState_E::Applied ? Outcome.Text.Find(" Note: ") : FStringView::NotFound;
+	return FString(Outcome.Text.View().Left(std::min(note, Outcome.Text.Len())));
 }
 
 void PrintSummary (const CCommandletContext& Context, FStringView Verb, size_t Files, bool bDone, FStringView Text)

@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <vector>
 
 #include "Core.h"
@@ -65,6 +66,10 @@ struct SResolved
 [[nodiscard]] SAssetOp MakeOp (FStringView Verb);
 
 [[nodiscard]] SAssetOpStep MakeStep (EAssetOpStep Kind, FStringView Path, FStringView ToPath = FStringView());
+
+// Whether Text, a meta's or a document's, has a `#` comment. A `#` in a block of text (`$note: |`) is none, and a byte order
+// mark hides none.
+[[nodiscard]] bool HasTextComments (FStringView Text);
 
 
 #if FRT_WITH_DEV_TOOLS
@@ -154,6 +159,14 @@ FRT_CORE_API bool PlanConfirmRename (
 	const PlanContext_H& Context,
 	const SAssetCommand& Command,
 	AssetCommandPlan_D& Out);
+
+// The files that Op writes over and that lose a `#` comment by it: what the engine writes holds none (design §3.7). For an
+// operation whose text is all the engine's own, before it runs.
+[[nodiscard]] std::vector<FString> FindLostComments (const CMountTable& Mounts, const SAssetOp& Op);
+
+// The note about such files, each a mount path as it is now, for whichever command writes them. One that a command makes, or
+// that goes elsewhere with its bytes as they are, loses nothing.
+[[nodiscard]] FString DescribeLostComments (std::span<const FString> Files);
 
 /**
  * The id ledger of each owner root that Command takes a redirect away in, with every redirect of today in it, so that an id

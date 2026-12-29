@@ -192,6 +192,18 @@ hash::SContentHash ScratchKey (uint32 Number)
 	return hash::HashContent(bytes);
 }
 
+// How many times Part stands in Text.
+uint32 CountIn (FStringView Text, FStringView Part)
+{
+	uint32 found = 0u;
+	for (uint32 at = Text.Find(Part); at != FStringView::NotFound; at = Text.Find(Part))
+	{
+		Text = Text.RightChop(at + Part.Len());
+		++found;
+	}
+	return found;
+}
+
 // Count records at Root, each with a 100 KiB value of its own (stored as a file of its own), written in
 // order with time between them, so the oldest is the least recently used. Their keys, in that order.
 std::vector<hash::SContentHash> FillDdc (const std::filesystem::path& Root, uint32 Count)
@@ -675,7 +687,8 @@ TEST_F(AssetToolTest, TheEnginesOwnerTakesTheEnginesLock)
 	const test::SProcessResult refused =
 		test::RunProcess(engineTool, std::vector<FString> { "--engine", "lock" }, ProjectDir);
 	EXPECT_EQ(refused.ExitCode, 4) << refused.Errors.CStr();
-	EXPECT_TRUE(refused.Errors.Contains(owner + " owns /Engine: close it, or run with --ci")) << refused.Errors.CStr();
+	EXPECT_TRUE(refused.Errors.Contains(owner + " owns /Engine: close it, or give the command there"))
+		<< refused.Errors.CStr();
 
 	const test::SProcessResult refusedJson =
 		test::RunProcess(engineTool, std::vector<FString> { "--engine", "lock", "--json" });
@@ -699,7 +712,8 @@ TEST_F(AssetToolTest, AWritingRunExitsWithFourWhileAnotherProcessOwnsTheProject)
 
 	const test::SProcessResult refused = Run({ ProjectArgument(), "lock" });
 	EXPECT_EQ(refused.ExitCode, 4) << refused.Errors.CStr();
-	EXPECT_TRUE(refused.Errors.Contains(owner + " owns /Project: close it, or run with --ci")) << refused.Errors.CStr();
+	EXPECT_TRUE(refused.Errors.Contains(owner + " owns /Project: close it, or give the command there"))
+		<< refused.Errors.CStr();
 	EXPECT_TRUE(refused.Output.IsEmpty()) << refused.Output.CStr();
 
 	const test::SProcessResult refusedJson = Run({ ProjectArgument(), "lock", "--json" });
@@ -1174,6 +1188,54 @@ TEST_F(AssetToolTest, TheReadmesAssetsRowNamesEveryVerbHelpLists)
 	}
 }
 
+// What a refused verb tells somebody to do can be done: it says --ci where a run with it is one, and to close the other program
+// or to give the command there where --ci is a usage error. (Fails when a verb that only writes says --ci.)
+TEST_F(AssetToolTest, AVerbBesideAnotherOwnerSaysOnlyWhatHelps)
+{
+	std::vector<std::vector<FString>> commands = { { "validate", "--fix" } };
+	for (const reflect::CDataTree& line : ParseJsonLines(Run({ "help", "--json" }).Output))
+	{
+		const FString verb = JsonText(line, "verb");
+		if (!line.Find("writes").AsBool().value_or(false))
+		{
+			continue;
+		}
+		std::vector<FString>& command = commands.emplace_back(std::vector<FString> { verb });
+		if (verb == "resave")
+		{
+			command.emplace_back("--metas");
+		}
+		else if (verb == "migrate")
+		{
+			command.emplace_back("metas");
+		}
+		else if (verb != "lock" && verb != "scan" && verb != "validate" && verb != "fix" && verb != "build"
+			&& verb != "cook")
+		{
+			command.insert(command.end(), { "/Project/a.png", "/Project/b.png" });
+		}
+	}
+	ASSERT_GT(commands.size(), 16u);
+	FString error;
+	const std::optional<platform::CExclusiveFileLock> owned = assets::TryTakeOwnerLock(ProjectDir, nullptr, &error);
+	ASSERT_TRUE(owned.has_value()) << error.CStr();
+	const FString owns = assets::GetThisProcessAsOwner().Describe() + " owns /Project: close it, or ";
+	uint32 readers = 0u;
+	for (std::vector<FString>& command : commands)
+	{
+		SCOPED_TRACE((command[0] + " " + command.back()).CStr());
+		command.push_back(ProjectArgument());
+		const test::SProcessResult refused = Run(command);
+		EXPECT_EQ(refused.ExitCode, 4) << refused.Errors.CStr();
+		command.emplace_back("--ci");
+		const bool bReads = Run(command).ExitCode != 2;
+		readers += bReads ? 1u : 0u;
+		EXPECT_TRUE(refused.Errors.Contains(owns + (bReads ? "run with --ci" : "give the command there")))
+			<< refused.Errors.CStr();
+	}
+	EXPECT_EQ(readers, 4u) << "scan, validate, build and cook";
+}
+
 // scan under the lock writes the project's snapshot, ProjectId and Rules.cache, and a warm scan loads it; scan --ci
 // and every read verb write nothing at all.
 TEST_F(AssetToolRegistryTest, OnlyAScanUnderTheLockWritesAndAWarmScanLoadsItsSnapshot)
@@ -1604,9 +1666,9 @@ TEST_F(AssetToolRegistryTest, TheReferenceVerbsPrintTheirPlansAndADryRunWritesNo
 	};
 	const FString rock = "/Project/Textures/Камінь.png";
 	const FString goneId = "is not here any more: it was made into '/Project/Textures/Трава.png'";
-	refuse({ "consolidate", FString(kFormer), rock }, 1, goneId);
-	refuse({ "replace", FString(kFormer), rock }, 1, goneId);
-	refuse({ "prune-aliases", FString(kFormer) }, 1, goneId);
+	refuse({ "consolidate", FString(kFormer), rock }, 2, goneId);
+	refuse({ "replace", FString(kFormer), rock }, 2, goneId);
+	refuse({ "prune-aliases", FString(kFormer) }, 2, goneId);
 	refuse({ "delete", FString(kFormer) }, 2, goneId);
 	refuse({ "move", FString(kFormer), "/Project/Інше/" }, 2, goneId);
 	constexpr FStringLiteral kGonePath = "any more: what was there is /Project/Textures/Трава.png now";
@@ -1667,6 +1729,125 @@ TEST_F(AssetToolRegistryTest, TheReferenceVerbsWriteWhatTheyPlannedAndTellEachTh
 	const uint32 first = replaced.Find(kNote);
 	ASSERT_NE(first, FStringView::NotFound) << replaced.CStr();
 	EXPECT_FALSE(replaced.View().RightChop(first + 1u).Contains(kNote)) << "said twice: " << replaced.CStr();
+
+	writeWall(grass, "/Project/Textures/Камінь.png");
+	WriteText(wall, "# Моя стіна\n" + read(wall));
+	const FString lost = run({ "fix-hints", "--json" });
+	EXPECT_EQ(CountIn(lost, "The # comments go in '/Project/Materials/Стіна.frt'"), 1u) << lost.CStr();
+}
+
+// An argument that names nothing that a verb can use is an error of the arguments, for every verb that makes a command, and it
+// is told once: a GUID that another asset took over, one that nothing has, a path where nothing is, and an asset of another
+// mount than the run's. (Fails when a verb leaves one of them to the command, which refuses it with exit code 1.)
+TEST_F(AssetToolRegistryTest, EveryCommandVerbRefusesAnArgumentThatNamesNothingTheSameWay)
+{
+	constexpr FStringLiteral kFormer = "0a1b2c3d4e5f40718293a4b5c6d7e8f9";
+	constexpr FStringLiteral kUnknown = "1b1b2c3d4e5f40718293a4b5c6d7e8f9";
+	constexpr FStringLiteral kEngines = "/Engine/Fonts/Roboto-Medium.ttf";
+	const FString rock = "/Project/Textures/Камінь.png";
+	WriteText(
+		ProjectDir / "Content" / FStringView("Textures/Трава.png.meta").ToPath(),
+		FString::Format("FormatVersion: 1\nGuid: {}\nAliases:\n  - {}\n", Metas[1].Guid, kFormer));
+	const auto refuse = [&] (std::vector<FString> Arguments, FStringView Why)
+	{
+		const FString verb = Arguments[0];
+		SCOPED_TRACE((verb + ": " + Why).CStr());
+		Arguments.emplace_back("--dry-run");
+		const test::SProcessResult text = RunOnProject(Arguments);
+		EXPECT_EQ(text.ExitCode, 2) << text.Output.CStr() << text.Errors.CStr();
+		EXPECT_TRUE(text.Output.IsEmpty()) << text.Output.CStr();
+		EXPECT_EQ(CountIn(text.Errors, Why), 1u) << text.Errors.CStr();
+		EXPECT_TRUE(text.Errors.Contains(verb + ": ")) << text.Errors.CStr();
+		Arguments.emplace_back("--json");
+		const test::SProcessResult json = RunOnProject(Arguments);
+		EXPECT_EQ(json.ExitCode, 2) << json.Output.CStr();
+		const std::vector<reflect::CDataTree> lines = ParseJsonLines(json.Output);
+		ASSERT_EQ(lines.size(), 1u) << json.Output.CStr();
+		EXPECT_EQ(JsonInt(lines[0], "exitCode"), 2);
+		EXPECT_TRUE(JsonText(lines[0], "error").Contains(Why)) << json.Output.CStr();
+	};
+	const auto make = [&] (FStringView Verb, FStringView Argument)
+	{
+		std::vector<FString> arguments = { FString(Verb), FString(Argument) };
+		if (Verb == "move")
+		{
+			arguments.emplace_back("/Project/Інше/");
+		}
+		else if (Verb == "replace" || Verb == "consolidate")
+		{
+			arguments.push_back(rock);
+		}
+		return arguments;
+	};
+	for (const FStringView verb : { "move", "duplicate", "delete", "replace", "consolidate", "prune-aliases" })
+	{
+		refuse(make(verb, kFormer), "is not here any more: it was made into '/Project/Textures/Трава.png'");
+		const bool bFiles = verb == "move" || verb == "duplicate" || verb == "delete";
+		refuse(
+			make(verb, "/Project/Textures/Нема.png"),
+			bFiles
+				? "no file or folder is at /Project/Textures/Нема.png"
+				: "no asset is at /Project/Textures/Нема.png");
+		if (verb != "replace")   // it takes a GUID that nothing has any more, and the engine's assets
+		{
+			refuse(make(verb, kUnknown), FString::Format("no asset has the GUID {}", kUnknown));
+		}
+		if (verb != "replace")
+		{
+			refuse(make(verb, kEngines), FString::Format("{} is not in this run's mounts", kEngines));
+		}
+	}
+	for (const FStringView verb : { "replace", "consolidate" })
+	{
+		refuse({ FString(verb), rock, FString(kUnknown) }, FString::Format("no asset has the GUID {}", kUnknown));
+	}
+	refuse({ "consolidate", rock, FString(kEngines) }, FString::Format("{} is not in this run's mounts", kEngines));
+	for (const FStringView verb : { "fix-hints", "fix-references" })
+	{
+		refuse({ FString(verb), "/Project/Нема" }, "no file or folder is at /Project/Нема");
+		refuse({ FString(verb), "/Engine/Fonts" }, "/Engine/Fonts is not in this run's mounts");
+		refuse({ FString(verb), "/Project/Textures", FString(kEngines) }, "is not in this run's mounts");
+	}
+
+	// What only the plan can tell is a refusal, and told once as well.
+	const FString material = "/Project/Materials/Камінь.frtmat.yml";
+	const test::SProcessResult refused = RunOnProject({ "consolidate", rock, material, "--dry-run" });
+	EXPECT_EQ(refused.ExitCode, 1);
+	EXPECT_EQ(CountIn(refused.Output, "only an asset of the same type can take its place"), 1u)
+		<< refused.Output.CStr();
+	EXPECT_TRUE(refused.Output.Contains("consolidate: refused, nothing was written")) << refused.Output.CStr();
+}
+
+// A move writes the meta anew, and what somebody wrote beside its fields goes: the verb says so, and so does a dry run of it,
+// each once.
+TEST_F(AssetToolRegistryTest, AMoveNamesTheMetaThatLosesItsComments)
+{
+	const std::filesystem::path meta = ProjectDir / "Content" / FStringView("Textures/Трава.png.meta").ToPath();
+	const FString commented = FString::Format("# З галявини\nFormatVersion: 1\nGuid: {}\n", Metas[1].Guid);
+	WriteText(meta, commented);
+	constexpr FStringLiteral kNote =
+		"The # comments go in '/Project/Textures/Трава.png.meta': a file that the engine writes keeps none, only what "
+		"stands under $note.";
+	const std::vector<std::vector<FString>> ways = { { "--dry-run" }, { "--dry-run", "--json" }, {}, { "--json" } };
+	for (const std::vector<FString>& options : ways)
+	{
+		std::vector<FString> arguments = { "move", "/Project/Textures/Трава.png", "/Project/Textures/Мох.png" };
+		arguments.insert(arguments.end(), options.begin(), options.end());
+		const test::SProcessResult result = RunOnProject(arguments);
+		EXPECT_EQ(result.ExitCode, 0) << result.Output.CStr() << result.Errors.CStr();
+		EXPECT_EQ(CountIn(result.Output, kNote), 1u) << result.Output.CStr();
+		const bool bWrites = options.empty() || options.front() != "--dry-run";
+		EXPECT_EQ(std::filesystem::exists(meta), !bWrites);
+		if (bWrites)
+		{
+			EXPECT_EQ(CountIn(result.Output, " to Мох.png."), 1u) << result.Output.CStr();
+			const std::filesystem::path textures = meta.parent_path();
+			std::filesystem::rename(
+				textures / FStringView("Мох.png").ToPath(), textures / FStringView("Трава.png").ToPath());
+			std::filesystem::remove(textures / FStringView("Мох.png.meta").ToPath());
+			WriteText(meta, commented);
+		}
+	}
 }
 
 // explain: every effective value with the rule file and line that set it, for a mount path or a disk path.
