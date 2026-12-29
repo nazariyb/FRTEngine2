@@ -58,9 +58,9 @@
  * together), and each leaves every reference map's bytes as read, except the `$asset` GUID the dedupe remaps, the hint of
  * a reference to an asset `migrate documents` renames (other hints are `fix-hints`', `row` and `id` `fix-references`'),
  * the `sub` of a texture field texture-colorspaces settles, the `base:` and `albedo.texture` model-materials adds, and
- * the emitter's own key order inside a reference map. A CSV table is never written here: its cells hold paths and names, never `$asset`
- * GUIDs (a dedupe of one is a meta-only change), and its rows have no `$id` (a renamed CSV row keeps its id through the
- * meta's SubAssets.Renamed, which a person writes; no pin fix-it is offered).
+ * the emitter's own key order inside a reference map. A CSV table is never written here: its cells hold paths and names,
+ * never `$asset` GUIDs (a dedupe of one is a meta-only change), and its rows have no `$id` (a renamed CSV row keeps its
+ * id through the meta's SubAssets.Renamed, which a person writes; no pin fix-it is offered).
  *
  * A rewrite whose journal frame would pass the op journal's limit (FitsOpJournalFrame, 16 MiB a step) is never planned: the
  * writer would refuse its whole op, so resave reports it alone, the dedupe leaves that document as it is (its meta still
