@@ -1609,10 +1609,22 @@ void BrowserSmoke_T::AddDrag ()
 	drag("");
 	Shoot("BrowserDrag.png");
 	Press("browser drag: Esc lets go of it", kEscape, false, [isDragged] { return !isDragged(); });
-	Button("browser drag: nothing moved", false, [this] { return IsQuiet(); }, [this]
+	Do("browser drag: it is where it was", [this]
 	{
 		From = PathOf(Made);
-		Want(assets::GetMountPathParent(From) == kRunFolder && IsOnDisk(From), "it moved all the same");
+		TicketBefore = Commands.GetStatus().Ticket;
+		Stage = 0u;
+	});
+	// The pane learns of the button after this is asked, in the same frame, and a command that it gives then is under way in
+	// the next: only from there on does nothing under way mean that nothing was given.
+	Button(
+		"browser drag: the mouse lets go, and nothing is moved", false, [this] { return ++Stage > 2u && IsQuiet(); },
+		[this]
+	{
+		Want(
+			Commands.GetStatus().Ticket == TicketBefore && PathOf(Made) == From
+				&& assets::GetMountPathParent(From) == kRunFolder && IsOnDisk(From),
+			FString::Format("after Esc it was moved all the same, to {}", PathOf(Made)));
 	});
 	drag(" again");
 	Button("browser drag: dropped, it is in the folder", false, [this, box]
