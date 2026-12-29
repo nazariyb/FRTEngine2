@@ -838,6 +838,7 @@ public:
 		FString Path;                      // as the disk spells it
 		std::optional<SRecordId> Record;   // the asset's; none: a folder, or a file that no rule claims
 		bool bFolder = false;
+		const AssetCommandItem_D* Asked = nullptr;   // the command's; null: nobody named it
 	};
 
 
@@ -955,6 +956,7 @@ public:
 	[[nodiscard]] std::optional<Item_D> Resolve (const AssetCommandItem_D& Item, bool bAnyRoot = false)
 	{
 		Item_D found;
+		found.Asked = &Item;
 		if (Item.Asset.IsValid())
 		{
 			if (FString gone = ExplainGoneAsset(*Context.View, Item.Asset.Guid); !gone.IsEmpty())
@@ -1581,8 +1583,8 @@ public:
 
 	/**
 	 * Takes out of Things those whose meta, or that of a file in them, holds the lines of both sides of a merge: what a command
-	 * wrote there would be lost with one of them. The others go on, and a note names each that stays; without others that is
-	 * the refusal. GetItem: the Item_D of a thing.
+	 * wrote there would be lost with one of them. The others go on, the command is called by them, and a note names each that
+	 * stays; without others that is the refusal. GetItem: the Item_D of a thing.
 	 */
 	template <typename TThing, typename TGetItem>
 	void LeaveOutConflicts (std::vector<TThing>& Things, TGetItem GetItem)
@@ -1610,8 +1612,23 @@ public:
 				Note(FString::Format(
 					"{}. {} is left out", DescribeConflictedMeta(meta),
 					unicode::ToDisplayText(GetMountPathLeaf(path))));
+				Out.LeftOut.push_back(path);
 			}
 		}
+		if (Out.LeftOut.empty())
+		{
+			return;
+		}
+		SAssetCommand done;
+		done.Kind = Command.Kind;
+		done.Edit = Command.Edit;
+		for (const TThing& thing : Things)
+		{
+			const Item_D& item = std::invoke(GetItem, thing);
+			done.Items.push_back(*item.Asked);
+			done.Items.back().From = item.Path;
+		}
+		Out.TextWithoutThem = DescribeAssetCommand(done);
 	}
 
 	// Each item is a thing of its own, none of them within another.

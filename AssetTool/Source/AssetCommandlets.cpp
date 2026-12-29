@@ -272,10 +272,12 @@ int32 RunFileCommand (
 	}
 	assets::AssetCommandOutcome_D outcome;
 	size_t steps = 0u;
+	size_t leftOut = 0u;
 	if (const assets::AssetCommandPlan_D* const plan = MakePlan(commands, Command, outcome))
 	{
 		PrintPlan(Context, *plan, bDryRun);
 		steps = plan->Op.Steps.size();
+		leftOut = plan->LeftOut.size();
 	}
 	const bool bPlanned = outcome.State == assets::AssetCommandState_E::Applied;
 	const FStringView note = bPlanned ? GetCodeNote(Command, commands) : FStringView();
@@ -288,8 +290,10 @@ int32 RunFileCommand (
 	{
 		outcome = commands.Commands->WaitFor(commands.Commands->Submit(Command));
 		bDone = outcome.State == assets::AssetCommandState_E::Applied;
+		leftOut = bDone ? outcome.LeftOut.size() : leftOut;
 		PrintAssets(Context, Run, outcome);
 	}
+	bDone = bDone && leftOut == 0u;   // whoever goes by the exit code takes 0 for all that was asked for
 	PrintProblems(Context, commands, outcome);
 	if (!bPlanned && MayMeanFolder(Command))
 	{
@@ -301,7 +305,7 @@ int32 RunFileCommand (
 		: bDryRun ? FString::Format("{}: {} step(s), and nothing written (a dry run)", Verb, steps)
 		: GetTextWithoutNote(outcome);
 	Context.Print(text);
-	PrintSummary(Context, Verb, steps, bDone, text, note);
+	PrintSummary(Context, Verb, steps, bDone, text, note, leftOut);
 	return bDone ? ExitSuccess : ExitProblems;
 }
 

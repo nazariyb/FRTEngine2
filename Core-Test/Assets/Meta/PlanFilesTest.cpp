@@ -895,31 +895,40 @@ TEST(PlanFilesTest, WhatHasAConflictInItsMetaStaysAndTheOthersGo)
 		EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
 	}
 
-	const auto expectNote = [&] (const AssetCommandOutcome_D& Outcome, FStringView Left)
+	// It is called by what it did, now and in the history.
+	const auto expectNote = [&] (const AssetCommandOutcome_D& Outcome, FStringView Done, FStringView Left)
 	{
-		const FString note = FString::Format("{}. {} is left out", kWhy, Left);
 		EXPECT_EQ(Outcome.State, AssetCommandState_E::Applied) << world.Describe(Outcome).CStr();
-		EXPECT_TRUE(Outcome.Text.Contains(FString::Format(" Note: {}.", note))) << Outcome.Text.CStr();
+		EXPECT_EQ(Outcome.Text, FString::Format("{}. Note: {}. {} is left out.", Done, kWhy, Left));
 	};
-	expectNote(
-		world.Run(MakeCommand(
-			AssetCommandKind_E::Move,
-			{ OfPath(bow, "/Project/Нове/Лук.frt"), OfAsset(1u, "/Project/Нове/Дерево.png") })),
-		"Лук.frt");
+	const auto undo = [&world] (FStringView What)
+	{
+		EXPECT_EQ(world.Commands->WaitFor(world.Commands->Undo()).Text, FString::Format("Undid: {}.", What));
+	};
+	const AssetCommandOutcome_D moved = world.Run(MakeCommand(
+		AssetCommandKind_E::Move, { OfPath(bow, "/Project/Нове/Лук.frt"), OfAsset(1u, "/Project/Нове/Дерево.png") }));
+	expectNote(moved, "Moved Дерево.png to Нове", "Лук.frt");
+	EXPECT_EQ(moved.LeftOut, std::vector<FString> { bow });
+	EXPECT_TRUE(moved.Moved.empty()) << "whoever names the one that stayed by its path would follow it";
 	EXPECT_EQ(world.MetaOf("/Project/Нове/Дерево.png").Guid, MakeId(1u));
 	EXPECT_EQ(world.Tree.Read(bow + ".meta"), MakeConflictedMeta(4u));
-	world.Undo();
+	undo("Move Дерево.png to Нове");
+	EXPECT_EQ(world.Commands->WaitFor(world.Commands->Redo()).Folders, std::vector<FString> { bow })
+		<< "what stayed is selected where it is";
+	undo("Move Дерево.png to Нове");
 	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
 	expectNote(
-		world.Run(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Project/Зброя"), OfAsset(1u) })), "Зброя");
+		world.Run(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Project/Зброя"), OfAsset(1u), OfAsset(5u) })),
+		"Duplicated 2 assets", "Зброя");
 	EXPECT_TRUE(world.Tree.Exists("/Project/Дерево_1.png"));
+	EXPECT_TRUE(world.Tree.Exists("/Project/Модель/Ящик_1.gltf"));
 	EXPECT_FALSE(world.Tree.Exists("/Project/Зброя_1"));
-	world.Undo();
+	undo("Duplicate 2 assets");
 	label.Items = { OfPath(bow), OfAsset(1u) };
-	expectNote(world.Run(label), "Лук.frt");
+	expectNote(world.Run(label), "Added Labels.Нова of Дерево.png", "Лук.frt");
 	EXPECT_EQ(world.MetaOf("/Project/Дерево.png").Labels, std::vector<FString> { "Нова" });
 	EXPECT_EQ(world.Tree.Read(bow + ".meta"), MakeConflictedMeta(4u));
-	world.Undo();
+	undo("Add Labels.Нова of Дерево.png");
 	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
 
 	EXPECT_TRUE(world.Plan(MakeCommand(AssetCommandKind_E::Delete, { OfPath(bow) })).Refusals.empty());
@@ -1652,6 +1661,7 @@ TEST(PlanFilesTest, ARefusedModelTakesNoSharedNeighbourAway)
 		AssetCommandKind_E::Import,
 		{ OfPath(broken, "/Project/Меблі/Стіл.gltf"), OfPath(whole, "/Project/Меблі/Стілець.gltf") }));
 	EXPECT_TRUE(outcome.Text.Contains("cannot be read: mend it first")) << outcome.Text.CStr();
+	EXPECT_EQ(outcome.LeftOut, std::vector<FString> { broken });
 	EXPECT_FALSE(world.Tree.Exists("/Project/Меблі/Стіл.gltf"));
 	EXPECT_TRUE(world.Tree.Exists("/Project/Меблі/Стілець.gltf"));
 	EXPECT_TRUE(world.Tree.Exists("/Project/Меблі/Клен.png"));

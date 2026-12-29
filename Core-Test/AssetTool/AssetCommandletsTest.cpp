@@ -286,6 +286,39 @@ TEST_F(AssetCommandletsTest_T, APathInAnotherCaseKeepsTheNamesThatAreOnTheDisk)
 	EXPECT_TRUE(gone.Output.Contains(" /Project/Дані/Пісок.bin")) << gone.Output.CStr();
 }
 
+// One of two whose meta is in the middle of a merge stays, and the other goes. Whoever goes by the exit code or by the last
+// line of --json hears that not all of it was done, from a dry run too. (Fails when the verb says that it moved both.)
+TEST_F(AssetCommandletsTest_T, WhatIsLeftOutIsNotReportedAsDone)
+{
+	Tree->WriteProjectContent(
+		"Дані/Пісок.bin.meta",
+		FString::Format(
+			"FormatVersion: 1\nGuid: {}\nLabels:\n<<<<<<< HEAD\n  - Наша\n=======\n  - Їхня\n>>>>>>> гілка\n", kSand));
+	constexpr FStringLiteral kNote = "Пісок.bin.meta has merge conflicts: resolve them first. Пісок.bin is left out";
+	std::vector<FString> arguments = {
+		"move", "/Project/Дані/Камінь.bin", "/Project/Дані/Пісок.bin", "/Project/Склад/", "--dry-run", "--json"
+	};
+	const test::SProcessResult plan = Run(arguments);
+	EXPECT_EQ(plan.ExitCode, 1) << plan.Output.CStr();
+	EXPECT_TRUE(plan.Output.Contains(kNote)) << plan.Output.CStr();
+	EXPECT_TRUE(plan.Output.Contains("\"done\":false") && plan.Output.Contains("\"leftOut\":1")) << plan.Output.CStr();
+
+	arguments.resize(4u);
+	const test::SProcessResult moved = Run(arguments);
+	EXPECT_EQ(moved.ExitCode, 1) << moved.Output.CStr();
+	EXPECT_TRUE(moved.Output.Contains(kNote)) << moved.Output.CStr();
+	EXPECT_TRUE(moved.Output.Contains("Moved Камінь.bin to Склад")) << moved.Output.CStr();
+	EXPECT_TRUE(ReadContent().contains("Склад/Камінь.bin") && ReadContent().contains("Дані/Пісок.bin"));
+
+	const test::SProcessResult copied =
+		Run({ "duplicate", "/Project/Склад/Камінь.bin", "/Project/Дані/Пісок.bin", "--json" });
+	EXPECT_EQ(copied.ExitCode, 1) << copied.Output.CStr();
+	EXPECT_TRUE(copied.Output.Contains("\"text\":\"Duplicated Камінь.bin.\",\"leftOut\":1}")) << copied.Output.CStr();
+	const test::SProcessResult whole = Run({ "duplicate", "/Project/Склад/Камінь.bin", "--json" });
+	EXPECT_EQ(whole.ExitCode, 0) << whole.Output.CStr();
+	EXPECT_FALSE(whole.Output.Contains("leftOut")) << whole.Output.CStr();
+}
+
 // What the source code names in FRT_ASSET is found; a path that it has as mere text is not, which whoever moves or deletes a
 // file has to know. A project without code hears nothing of it. (Fails when only the editor's dialogs say it.)
 TEST_F(AssetCommandletsTest_T, WhereThereIsCodeTheVerbsSayThatPathsInPlainTextAreNotFound)

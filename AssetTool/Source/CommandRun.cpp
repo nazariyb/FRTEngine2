@@ -137,7 +137,8 @@ void PrintSummary (
 	size_t Files,
 	bool bDone,
 	FStringView Text,
-	FStringView Note)
+	FStringView Note,
+	size_t LeftOut)
 {
 	CJsonObject summary;
 	summary.AddString("kind", "summary")
@@ -149,6 +150,10 @@ void PrintSummary (
 	if (!Note.IsEmpty())
 	{
 		summary.AddString("note", Note);
+	}
+	if (LeftOut != 0u)
+	{
+		summary.AddUInt("leftOut", LeftOut);
 	}
 	Context.PrintJson(summary);
 }
