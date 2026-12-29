@@ -1587,13 +1587,19 @@ void BrowserSmoke_T::AddDrag ()
 	const auto tile = At([this] { return SelectionEntry_D { Made, {} }; });
 	const auto folder = At([box] { return SelectionEntry_D { {}, FString(box) }; });
 	const auto isDragged = [] { return ImGui::GetDragDropPayload() != nullptr; };
+	// Until then a press at the place of the last one is a double click, which opens the asset, and nothing is dragged.
+	const auto isPressNew = []
+	{
+		const ImGuiIO& io = ImGui::GetIO();
+		return ImGui::GetTime() - io.MouseClickedTime[ImGuiMouseButton_Left] > io.MouseDoubleClickTime;
+	};
 	const auto drag = [&] (FString Way)
 	{
 		// Also the second time: the browser goes into a folder over which a drag has rested, as it may while a picture is written.
 		GoTo(
 			FString::Format("browser drag: both are drawn{}", Way), FString(kRunFolder), "",
 			[this, box] { return IsDrawn(Made) && IsDrawn(SelectionEntry_D { {}, FString(box) }); });
-		MoveTo(FString::Format("browser drag: the mouse is on the tile{}", Way), tile);
+		MoveTo(FString::Format("browser drag: the mouse is on the tile{}", Way), tile, isPressNew);
 		Button(FString::Format("browser drag: it is taken hold of{}", Way), true);
 		MoveTo(
 			FString::Format("browser drag: it comes along{}", Way),
