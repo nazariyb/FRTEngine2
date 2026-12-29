@@ -2,6 +2,7 @@
 
 #include <deque>
 #include <functional>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -10,6 +11,7 @@
 #include "Assets/Meta/AssetCommands.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Hash/StableHash.h"
 
 #include "DialogQueue.h"
 
@@ -91,7 +93,7 @@ struct CommandDialogsHost_H
  * and submitted. An answer that takes more along than was planned is planned once more, and only unsaved files and what refuses
  * it are shown then. A plan that asks nothing is made again when the project has moved on since (kMaxReplans times). While a dialog is open its plan is made again whenever the registry, a document that the command names, or
  * what the user chose changes, and its buttons are grey meanwhile; for the registry alone only so often that they are free
- * most of the time.
+ * most of the time. It names the files of the command that are others by then than those that were asked about.
  */
 class CommandDialogs_T
 {
@@ -112,6 +114,19 @@ public:
 	[[nodiscard]] const FString& GetPreparing () const noexcept { return Preparing; }
 
 private:
+	// A file that a command is about, as the registry had it when the command was asked for.
+	struct AskedFile_D
+	{
+		hash::SContentHash ContentHash;
+		uint64 MetaHash = 0u;
+		uint64 Size = 0u;
+		int64 MTime = 0;
+	};
+
+
+	using AskedFiles_T = std::map<FString, AskedFile_D>;   // by mount path
+
+
 	struct Command_D
 	{
 		assets::SAssetCommand Command;     // as it is planned
@@ -129,9 +144,15 @@ private:
 		bool bConfirmed = false;   // it is an answer already, planned once more
 		std::optional<assets::SAssetCommand> Answered;
 		bool bAnswered = false;
+		AskedFiles_T AskedFiles;   // the files of its items, those of a folder too
+		FString Changes;           // the note that names those of them that are others by now; empty: none is
 	};
 
 
+	[[nodiscard]] static AskedFiles_T ReadAskedFiles (
+		const assets::CRegistryView& View,
+		const assets::SAssetCommand& Command);
+	[[nodiscard]] static FString DescribeChanges (const AskedFiles_T& Asked, const AskedFiles_T& Now);
 	static void RequestPlan (const CommandDialogsHost_H& Host, Command_D& Command);
 	// Whether Command is done with.
 	bool TakePlan (const CommandDialogsHost_H& Host, DialogQueue_T& Queue, Command_D& Command);

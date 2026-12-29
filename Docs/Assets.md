@@ -3406,7 +3406,8 @@ refused by its name.
   command runs. A command that has nothing to ask runs at once, else a dialog shows who uses what goes, what stays
   behind, which documents are unsaved and which lines wait for an answer. `Submit` never trusts a plan that somebody was
   shown: it plans again, and at most twice more when files change meanwhile, then it is refused. What a plan had to say
-  is told with the outcome too, for whoever saw no dialog.
+  is told with the outcome too, for whoever saw no dialog. A question that is open while one of its files changes names that
+  file: "Changed since you asked: Rock.png".
 - **One line says what the commands do**, on the toolbar and at the foot of the Content Browser: what is at work, for
   eight seconds what went well, with "Undo", and in red what was refused, with "Details", until it is dismissed or the
   next command ends. A command whose plan takes longer than a moment stands there too, "Preparing: Delete 1 folder: Tiles

@@ -987,6 +987,60 @@ TEST(CommandDialogsTest, ThePlanIsMadeAgainWhenTheProjectChangesAndTheChoicesSta
 	EXPECT_EQ(world.Requested.size(), 3u);
 }
 
+// What the user was asked about is another file by now: the question names it, for as long as it is open. A change of anything
+// else is no matter here. (Fails when the dialog that a new plan makes says nothing of why it is there.)
+TEST(CommandDialogsTest, TheQuestionNamesTheFilesThatChangedSinceItWasAsked)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	const auto save = [&world] (FStringView Path, uint64 Size)
+	{
+		SRegistryDelta delta;
+		registry_test::AddTexture(delta, Path);
+		delta.FileUpserts.back().Size = Size;
+		world.Store.Commit(std::move(delta));
+		world.Step(90u);   // a plan rests a while before the next one
+	};
+	const auto count = [&world] (FStringView Text)
+	{
+		return world.GetShown() != nullptr
+			? std::ranges::count(world.GetShown()->Notes, FString(Text))
+			: std::ptrdiff_t { -1 };
+	};
+	world.Dialogs.Open(world.Make(Delete, { kBrick, kTree }));
+	world.Step(5u);
+	ASSERT_NE(world.GetShown(), nullptr);
+	const Names_T asked = world.GetShown()->Notes;
+	save("/Project/Images/Новий.png", 5u);
+	EXPECT_EQ(world.Requested.size(), 2u);
+	EXPECT_EQ(world.GetShown()->Notes, asked) << "another file";
+	save(kBrick, 777u);
+	EXPECT_EQ(world.Requested.size(), 3u);
+	EXPECT_EQ(count("Changed since you asked: Цегла.png"), 1);
+	EXPECT_EQ(world.GetShown()->Notes.size(), asked.size() + 1u);
+	world.PressKey(ImGuiKey_LeftArrow);
+	save("/Project/Images/Новий.png", 6u);
+	EXPECT_EQ(count("Changed since you asked: Цегла.png"), 1)
+		<< "it is still another one than the one that was asked about";
+	save(kTree, 888u);
+	EXPECT_EQ(count("Changed since you asked: Дерево.png, Цегла.png"), 1);
+	EXPECT_EQ(world.GetShown()->Notes.size(), asked.size() + 1u);
+	world.PressKey(ImGuiKey_Escape);
+
+	// In a folder: what came, what went and what is another one.
+	SAssetCommand folder = world.Make(Delete);
+	folder.Items = { { {}, "/Project/Images", {} } };
+	world.Dialogs.Open(folder);
+	world.Step(5u);
+	ASSERT_NE(world.GetShown(), nullptr);
+	save("/Project/Images/А1.png", 5u);
+	save("/Project/Images/А2.png", 5u);
+	save(kBrick, 999u);
+	save(kTree, 999u);
+	EXPECT_EQ(count("Changed since you asked: А1.png, А2.png, Дерево.png and 1 more"), 1)
+		<< FString::Join(world.GetShown()->Notes, " | ").CStr();
+}
+
 TEST(CommandDialogsTest, WhatWasPickedAndIsGoneTakesNoPlace)
 {
 	FRT_TEST_MEMORY_POOL();

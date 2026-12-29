@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <set>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -52,6 +53,7 @@ constexpr FStringLiteral kReplace = "Replace";
 constexpr FStringLiteral kReplaceTheRest = "Replace the rest";
 
 constexpr FStringLiteral kTextPaths = "Paths written as plain text in code are not found.";
+constexpr FStringLiteral kChanged = "Changed since you asked: ";
 
 constexpr FStringLiteral kReplaceContents = "Replace its contents";
 constexpr FStringLiteral kSkip = "Skip";
@@ -1245,6 +1247,92 @@ std::optional<SAssetCommand> MakeAnsweredCommand (
 }
 
 
+namespace
+{
+// Changes as the first note of Dialog, in the place of an older one.
+void TellChanges (const FString& Changes, EditorDialog_D& Dialog)
+{
+	std::erase_if(Dialog.Notes, [] (const FString& Note) { return Note.StartsWith(kChanged); });
+	if (!Changes.IsEmpty())
+	{
+		Dialog.Notes.insert(Dialog.Notes.begin(), Changes);
+	}
+}
+}
+
+
+CommandDialogs_T::AskedFiles_T CommandDialogs_T::ReadAskedFiles (
+	const CRegistryView& View,
+	const SAssetCommand& Command)
+{
+	AskedFiles_T files;
+	const auto read = [&] (uint32 Row)
+	{
+		assets::SFileData file;
+		if (View.GetFile(Row, file) && file.Class != assets::EFileClass::Meta)
+		{
+			files.try_emplace(
+				FString(file.MountPath), AskedFile_D { file.ContentHash, file.MetaHash, file.Size, file.MTime });
+		}
+	};
+	for (const AssetCommandItem_D& item : Command.Items)
+	{
+		const std::optional<uint32> folder = !item.Asset.IsValid() ? View.FindFolder(item.From) : std::nullopt;
+		if (folder.has_value())
+		{
+			View.ForEachFileUnder(*folder, read);
+		}
+		else if (
+			const std::optional<uint32> file = View.FindFileExact(GetItemPath(View, item).View().SplitFirst('#').Left))
+		{
+			read(*file);
+		}
+	}
+	return files;
+}
+
+FString CommandDialogs_T::DescribeChanges (const AskedFiles_T& Asked, const AskedFiles_T& Now)
+{
+	// What the registry only learns later is no change: a hash, or the meta of a file that is new.
+	const auto isSame = [] (const AskedFile_D& A, const AskedFile_D& B)
+	{
+		const bool bHashed = A.ContentHash.IsValid() && B.ContentHash.IsValid();
+		return (bHashed ? A.ContentHash == B.ContentHash : A.Size == B.Size && A.MTime == B.MTime)
+			&& (A.MetaHash == B.MetaHash || A.MetaHash == 0u || B.MetaHash == 0u);
+	};
+	std::set<FStringView> changed;
+	for (const auto& [path, file] : Asked)
+	{
+		if (const auto now = Now.find(path); now == Now.end() || !isSame(file, now->second))
+		{
+			changed.insert(path);
+		}
+	}
+	for (const auto& [path, file] : Now)
+	{
+		if (!Asked.contains(path))
+		{
+			changed.insert(path);
+		}
+	}
+	if (changed.empty())
+	{
+		return {};
+	}
+	FString text(kChanged);
+	size_t named = 0u;
+	for (const FStringView path : changed)
+	{
+		if (named == kNamedInTitle)
+		{
+			text += FString::Format(" and {} more", changed.size() - named);
+			break;
+		}
+		text.Append(named++ == 0u ? "" : ", ").Append(GetLeaf(path));
+	}
+	return text;
+}
+
 void CommandDialogs_T::Open (SAssetCommand Command)
 {
 	Command_D& command = Commands.emplace_back();
@@ -1279,6 +1367,7 @@ void CommandDialogs_T::Ask (DialogQueue_T& Queue, Command_D& Command, EditorDial
 			Changed.bBusy = true;
 		}
 		UpdateCommandDialog(command->Command, command->Plan, Changed);
+		TellChanges(command->Changes, Changed);
 	});
 }
 
@@ -1309,6 +1398,7 @@ bool CommandDialogs_T::TakePlan (const CommandDialogsHost_H& Host, DialogQueue_T
 		return true;
 	}
 	Command.bPlanned = true;
+	Command.Changes = DescribeChanges(Command.AskedFiles, ReadAskedFiles(*Host.View, Command.Command));
 	const bool bWaited = std::exchange(Command.bWaits, false);
 	const CsvPreview_D csv =
 		Command.Plan.Csv && Host.DescribeCsv ? Host.DescribeCsv(*Command.Plan.Csv) : CsvPreview_D {};
@@ -1322,11 +1412,13 @@ bool CommandDialogs_T::TakePlan (const CommandDialogsHost_H& Host, DialogQueue_T
 			Queue.Drop(Command.Dialog);
 		}
 		UpdateCommandDialog(Command.Command, Command.Plan, dialog);
+		TellChanges(Command.Changes, dialog);
 		Ask(Queue, Command, std::move(dialog));
 		return false;
 	}
 	KeepChanges(*shown, *Host.View, dialog);
 	UpdateCommandDialog(Command.Command, Command.Plan, dialog);
+	TellChanges(Command.Changes, dialog);
 	*shown = std::move(dialog);
 	return false;
 }
@@ -1369,6 +1461,7 @@ void CommandDialogs_T::Update (const CommandDialogsHost_H& Host, DialogQueue_T& 
 		{
 			command.Asked = Host.Seconds;
 			NameFolderCopy(*Host.View, command.Command);
+			command.AskedFiles = ReadAskedFiles(*Host.View, command.Command);
 			RequestPlan(Host, command);
 		}
 		if (command.Ticket != 0u && TakePlan(Host, Queue, command))
