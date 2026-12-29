@@ -56,9 +56,9 @@
  * format upgrade), none rewrites a document written by a newer build (TYPE005: a `$version` or `$rowVersion` above the
  * registered type's; each skips it with that code, and texture-colorspaces aborts its root, whose metas and fields go
  * together), and each leaves every reference map's bytes as read, except the `$asset` GUID the dedupe remaps, the hint of
- * a reference to an asset `migrate documents` renames (other hints are `fix-hints`', `row` and `id` `fix-references`'), the `sub` of a
- * texture field texture-colorspaces settles, the `base:` and `albedo.texture` model-materials adds, and the emitter's own
- * key order inside a reference map. A CSV table is never written here: its cells hold paths and names, never `$asset`
+ * a reference to an asset `migrate documents` renames (other hints are `fix-hints`', `row` and `id` `fix-references`'),
+ * the `sub` of a texture field texture-colorspaces settles, the `base:` and `albedo.texture` model-materials adds, and
+ * the emitter's own key order inside a reference map. A CSV table is never written here: its cells hold paths and names, never `$asset`
  * GUIDs (a dedupe of one is a meta-only change), and its rows have no `$id` (a renamed CSV row keeps its id through the
  * meta's SubAssets.Renamed, which a person writes; no pin fix-it is offered).
  *
