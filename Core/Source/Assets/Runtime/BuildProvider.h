@@ -83,8 +83,10 @@ public:
 	 * Visits, once each, every id whose published locations changed since the last call without a catalog change - a
 	 * transient build published (RunTransient, decision 25) or a transient dropped for the stored output - or whose
 	 * published output a module reload made stale (decision 55: the game builder it was built by is registered again under
-	 * another CodeStamp), or whose build failed where its file no longer is (a move alone is no change that the catalog
-	 * lists), and forgets them. The manager drains it in its full Pump after Tick and swaps each resident slot through a
+	 * another CodeStamp or version), or whose build failed where its file no longer is (a move alone is no change that the
+	 * catalog lists), or to which a Rebuild gave other bytes or whose failure it ended, or whose failure is asked about again
+	 * (after ReconfigureTool, or after a Retry that builds its record's Translate step again), and forgets them. The manager
+	 * drains it in its full Pump after Tick and swaps each resident slot through a
 	 * shadow load, as for a catalog change (decision 37); a source edit reaches the manager through ICatalog::DrainChanged
 	 * instead. Main thread.
 	 */
