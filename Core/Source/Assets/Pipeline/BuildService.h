@@ -187,7 +187,7 @@ struct SToolSettings;   // Assets/Tools/ExternalTools.h
  * BUILD002 fails the checks of every step that needs it. A difference is BUILD002: logged as an error line naming the step,
  * counted, and for a check the step's result.
  *
- * What an editor asks for (dev builds; M11 decisions 19, 27, 28; BuildServiceEditor.cpp).
+ * What an editor asks for (dev builds; BuildServiceEditor.cpp).
  * - Rebuild builds an asset once more over the inputs of now, its record's Translate step first where it has one, and
  *   compares every value with the stored one as -Ddc:Verify does. The same bytes: nothing is written, and the entry stays.
  *   Other bytes: BUILD002, and they take the stored ones' place, for every asset that read them. A rebuild that fails leaves

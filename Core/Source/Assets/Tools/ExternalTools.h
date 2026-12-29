@@ -134,7 +134,7 @@ public:
 
 	// The host's settings (decision 14), before its first build: stored; the next locate reads them. Owner thread.
 	void Configure (const SToolSettings& Settings);
-	// New settings (M11's "Set Blender location...", the smoke's Unavailable step): every tool is located again, and a
+	// New settings ("Set Blender location..." in the editor, the smoke's Unavailable step): every tool is located again, and a
 	// changed availability or identity bumps its Generation (decision 38). Owner thread.
 	void Reconfigure (const SToolSettings& Settings);
 

@@ -55,7 +55,7 @@ public:
 	[[nodiscard]] ClosingKind_E Update (assets::AssetCommands_T* Commands);
 	// The commands at work are all that it waits for.
 	[[nodiscard]] bool IsFinishing () const noexcept { return Step == Step_E::Finishing; }
-	// Not for them either: what they leave behind, their journal repairs at the next start.
+	// Not for them either, but for the operation that is writing: what has not begun is dropped, and no journal has it.
 	void CloseNow () noexcept;
 
 private:

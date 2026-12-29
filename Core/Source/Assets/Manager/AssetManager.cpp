@@ -33,7 +33,8 @@ struct CAssetManager::SImpl
 	/**
 	 * Decision 5: a GUID constant's path hint is checked once, in dev builds, once the catalog knows every path (its
 	 * initial scan complete): a hint that resolves to nothing or to another asset logs one `[assets]` line. A hint is only
-	 * a hint - the GUID wins either way, and REF010 (the source scanner's, M11) is not this.
+	 * a hint - the GUID wins either way, and REF006 and REF010 (the source scanner's, Meta/CodeUses.h) are
+	 * not this.
 	 */
 	void CheckHint (const SAssetRefConst& Ref, SAssetId64 Id) const
 	{
