@@ -443,9 +443,10 @@ public:
 	/**
 	 * Builds Id's outputs once more on a worker, after its record's Translate step where it has one, and compares the bytes
 	 * with the stored ones as -Ddc:Verify=100 does; other bytes are BUILD002, and they take the stored ones' place. The record's
-	 * other sub-assets are not built. While the Translate step of one Rebuild runs or waits, others of the same record share it;
-	 * one that is asked for later runs it anew. The ticket, whose result says why when nothing can be built; 0: the registry
-	 * has no Id, or the service has quiesced.
+	 * other sub-assets are not built. While the Translate step of one Rebuild runs or waits, others of the same record share it,
+	 * unless what it reads has changed since (or, for a step without a current output, anything in the registry); one that is
+	 * asked for later runs it anew. The ticket, whose result says why when nothing can be built; 0: the registry has no Id,
+	 * or the service has quiesced.
 	 */
 	uint64 Rebuild (SAssetId64 Id);
 	// A result stays until it was read here once it was done, then as one of the newest 64. Of those that nobody reads the

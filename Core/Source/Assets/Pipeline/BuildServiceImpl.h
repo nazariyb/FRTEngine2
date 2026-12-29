@@ -971,6 +971,7 @@ struct CBuildService::SImpl
 		SAssetId64 Id;
 		uint64 Request = 0u;                   // the open one of its steps; 0 once it is done, and while it waits for TranslateOf's
 		std::shared_ptr<SStepRun> Translate;   // while Request is of the Translate step: that step's run
+		bool bTranslateCurrent = false;        // Translate's: the step's recorded entry was current when it was planned
 		uint64 TranslateOf = 0u;               // the ticket whose Translate step it waits for, instead of one of its own; 0: none
 		bool bTranslated = false;              // its record's Translate step is done, or it has none
 		uint32 RepairRetries = 0u;

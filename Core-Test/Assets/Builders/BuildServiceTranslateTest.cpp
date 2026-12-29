@@ -3371,27 +3371,103 @@ TEST_F(BuildServiceTranslateTest, WhatTheSharedTranslateStepEndedWithIsToldToEac
 	EXPECT_EQ(GMainRuns.load() + GPartRuns.load(), built);
 }
 
-// An import that began before the source was saved is none of the source that the next ticket is about.
-// Fails when: every ticket of the record joins the import that runs.
-TEST_F(BuildServiceTranslateTest, ARebuildOfASourceThatWasSavedMeanwhileRunsATranslateStepOfItsOwn)
+// The registry moves while an import runs, and by the import itself: the file is analyzed again after each export of a tool.
+// What the import does not read is no reason to run it once more.
+// Fails when: a ticket shares the import only at the registry revision that the import was planned at.
+TEST_F(BuildServiceTranslateTest, ARebuildSharesTheTranslateStepWhenOnlyOtherThingsChangedMeanwhile)
 {
+	Seam.reset();
+	Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion(), "FakeTool");
+	const SFakeToolSeam tool;
 	StartRegistry();
 	CBuildService& service = MakeService();
 	BuildAll(service);
+	ASSERT_TRUE(Settle());
+	service.SetTranslateReadyHook([this] (SAssetId64, EEnsureResult) { (void)Registry->RequestAnalyze(ShipPath); });
+	const uint64 first = service.Rebuild(Ship);
+	ASSERT_TRUE(service.PumpUntil([&] { return service.GetRebuildResult(first).bDone; }, 30.0));
+	const uint32 runs = GTranslateRuns.load();
+
 	const SHoldTheTranslate hold;
 	service.SetReadSourceHookForTest(&HoldTheTranslate);
-	const uint64 before = service.Rebuild(Ship);
+	std::vector<uint64> tickets { service.Rebuild(Ship) };
 	EXPECT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0));
-	WriteContent("Моделі/Корабель.tlate", FString::Format("{}# saved\n", ShipSource).View());
-	Rescan({ ShipPath });
-	const uint64 after = service.Rebuild(Ship);
-	EXPECT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 1u; }, 5.0))
-		<< "it runs beside the first, which is held for 10 s";
+	uint64 revision = Registry->GetRevision();
+	ASSERT_TRUE(Settle());
+	EXPECT_GT(Registry->GetRevision(), revision) << "the premise: the analysis after the first export is a commit";
+	tickets.push_back(service.Rebuild(Parts[0]));
+	revision = Registry->GetRevision();
+	WriteContent("Цілі/Інше.notl", "of no concern to the ship");
+	Rescan({ "/Project/Цілі/Інше.notl" });
+	EXPECT_GT(Registry->GetRevision(), revision);
+	tickets.push_back(service.Rebuild(Parts[1]));
 	GTranslateRelease.store(true, std::memory_order_release);
-	ASSERT_TRUE(service.PumpUntil(
-		[&] { return service.GetRebuildResult(before).bDone && service.GetRebuildResult(after).bDone; }, 30.0));
-	EXPECT_TRUE(service.GetRebuildResult(after).Problems.empty());
-	BuildAll(service);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	for (const uint64 ticket : tickets)
+	{
+		const RebuildResult_D result = service.GetRebuildResult(ticket);
+		EXPECT_TRUE(result.bDone);
+		EXPECT_TRUE(result.bIdentical);
+		EXPECT_TRUE(result.Problems.empty());
+	}
+	EXPECT_EQ(GTranslateRuns.load(), runs + 1u);
+}
+
+// An import that began before something it reads was changed is none of what the next ticket is about: neither when its source
+// or a file beside it was saved, nor when a path that it asked for leads elsewhere, be it back to where the last build found it.
+// Fails when: every ticket of the record joins the import that runs, or one does because the last build's inputs are back.
+TEST_F(BuildServiceTranslateTest, ARebuildOfWhatWasChangedMeanwhileRunsATranslateStepOfItsOwn)
+{
+	StartRegistry();
+	enum class Change_E : uint8
+	{
+		Source,
+		FileBeside,
+		PathGoneAgain
+	};
+	for (const Change_E change : { Change_E::Source, Change_E::FileBeside, Change_E::PathGoneAgain })
+	{
+		SCOPED_TRACE(static_cast<uint32>(change));
+		CBuildService& service = MakeService();
+		BuildAll(service);
+		if (change == Change_E::PathGoneAgain)
+		{
+			WriteContent("Моделі/Зонд.png", "not a PNG: a record all the same");
+			Rescan({ ProbePath });
+		}
+		{
+			const SHoldTheTranslate hold;
+			service.SetReadSourceHookForTest(&HoldTheTranslate);
+			const uint64 before = service.Rebuild(Ship);
+			EXPECT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0));
+			if (change == Change_E::Source)
+			{
+				WriteContent("Моделі/Корабель.tlate", FString::Format("{}# saved\n", ShipSource).View());
+				Rescan({ ShipPath });
+			}
+			else if (change == Change_E::FileBeside)
+			{
+				WriteContent("Моделі/Корабель дані.tdat", "ship data, version 2");
+				Rescan({ DataPath });
+			}
+			else
+			{
+				std::error_code ec;
+				ASSERT_TRUE(std::filesystem::remove(ContentPath("Моделі/Зонд.png"), ec)) << ec.message();
+				Rescan({ ProbePath });
+				ASSERT_FALSE(Registry->Live().FindByPath(ProbePath).has_value());
+			}
+			const uint64 after = service.Rebuild(Ship);
+			EXPECT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 1u; }, 5.0))
+				<< "it runs beside the first, which is held for 10 s";
+			GTranslateRelease.store(true, std::memory_order_release);
+			ASSERT_TRUE(service.PumpUntil(
+				[&] { return service.GetRebuildResult(before).bDone && service.GetRebuildResult(after).bDone; }, 30.0));
+			EXPECT_TRUE(change == Change_E::PathGoneAgain || service.GetRebuildResult(after).Problems.empty());
+		}
+		BuildAll(service);
+		EndServices();
+	}
 }
 
 // Quiesce ends the tickets that wait for an import with the one whose import it is, whether that has begun or not.

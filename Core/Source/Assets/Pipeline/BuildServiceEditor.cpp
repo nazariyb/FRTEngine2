@@ -238,18 +238,30 @@ bool CBuildService::SImpl::StartRebuildStep (uint64 Ticket, FString& OutWhy)
 	SStepPlan& p = plan.Run->Plan;
 	if (p.Translator != nullptr)
 	{
-		// A model is rebuilt with all of its parts at once: one import serves them, unless something has changed since it was
-		// planned.
+		// A model is rebuilt with all of its parts at once: one import serves them, unless what it reads has changed since it
+		// was planned. The registry's revision alone does not say so: another file's save moves it, and so does the analysis
+		// that follows each export of a tool. What an import reads is what its recorded entry names, if that was current when
+		// the import was planned, and is now.
+		const SBuildStateEntry* const current =
+			JudgeUpstream(SUpstreamInputName { p.RecordId, true, FStringView() }, 0u);
 		for (const auto& [other, request] : Rebuilds)
 		{
-			if (request.Translate != nullptr && request.Translate->Plan.StepText == p.StepText
-				&& request.Translate->Plan.Stamp == p.Stamp && request.Translate->Plan.ToolSettings == p.ToolSettings)
+			if (request.Translate == nullptr || request.Translate->Plan.StepText != p.StepText
+				|| request.Translate->Plan.ToolSettings != p.ToolSettings)
+			{
+				continue;
+			}
+			const SStepPlan& open = request.Translate->Plan;
+			const bool bReadsTheSame = request.bTranslateCurrent && current != nullptr
+				&& current->StaticKey == open.Previous->StaticKey && current->Inputs == open.Previous->Inputs;
+			if (open.Stamp == p.Stamp || bReadsTheSame)
 			{
 				rebuild.TranslateOf = other;
 				return true;
 			}
 		}
 		rebuild.Translate = plan.Run;
+		rebuild.bTranslateCurrent = current != nullptr;
 	}
 	if (const auto state = Assets.find(rebuild.Id); p.Translator == nullptr && state != Assets.end())
 	{
