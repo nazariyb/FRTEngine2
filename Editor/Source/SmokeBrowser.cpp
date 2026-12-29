@@ -1806,20 +1806,39 @@ void BrowserSmoke_T::AddClosingDiscards ()
 
 void CEditorSmokeTest::AddBrowserSteps (CEditor& Editor, CEngine& Engine)
 {
+	// These steps are all that a run with SmokeTestBrowser does: one that has none of them has tested nothing.
+	const auto skip = [this] (FStringView Why)
+	{
+		if (bBrowserOnly)
+		{
+			Check(false, FString::Format("browser: {}", Why));
+		}
+		else
+		{
+			Log(FString::Format("  skip  browser: {}", Why));
+		}
+	};
 	const assets::CAssetRegistry* const registry = Engine.GetAssetRegistry();
 	if (registry == nullptr || Editor.MakeContext().Commands == nullptr)
 	{
-		Log("  skip  browser: the project has no assets to work on");
+		skip("the project has no assets to work on");
 		return;
 	}
 	const auto browser = std::make_shared<BrowserSmoke_T>(*this, Editor, Engine);
-	if (!registry->IsWriter())
+	if (!registry->IsWriter() && bEditFiles)
+	{
+		Check(
+			false,
+			"browser: the run is to edit files and may not: it is not the project's writer, or the project or the shaders "
+			"([Render] ShaderRoot) are the engine checkout's");
+	}
+	else if (!registry->IsWriter())
 	{
 		browser->AddLooking();
 	}
 	else if (!browser->HasAssets())
 	{
-		Log("  skip  browser: this project has not the models that its steps rename, move and copy");
+		skip("this project has not the models that the steps rename, move and copy");
 	}
 	else
 	{
