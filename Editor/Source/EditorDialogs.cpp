@@ -14,6 +14,7 @@
 #include "Engine/Engine.h"
 #include "Platform/Process.h"
 
+#include "CommandLine.h"
 #include "EditorContext.h"
 #include "EditorPanels.h"
 
@@ -122,6 +123,7 @@ void EditorDialogs_T::Draw (const EditorContext_H& Context)
 		host.View = Context.View.get();
 	}
 	Commands.Update(host, Questions);
+	Context.Line.SetPreparing(Commands.GetPreparing());
 	ui::AssetPickerHost_H pickerHost;
 	pickerHost.View = Context.View.get();
 	pickerHost.State = &Context.State;

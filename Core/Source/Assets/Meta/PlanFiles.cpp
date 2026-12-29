@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -319,6 +320,13 @@ struct TextBlock_D
 }
 
 
+// Why nothing is done with the file of the meta at Meta, which holds the lines of both sides of a merge.
+[[nodiscard]] FString DescribeConflictedMeta (FStringView Meta)
+{
+	return FString::Format("{} has merge conflicts: resolve them first", ToDisplayText(GetMountPathLeaf(Meta)));
+}
+
+
 // What becomes of the meta of a file that moves.
 struct MovedMeta_D
 {
@@ -343,9 +351,18 @@ struct MovedMeta_D
 	const std::optional<std::vector<uint8>> bytes =
 		absolute.has_value() ? platform::ReadFileBytes(absolute->Absolute) : std::nullopt;
 	SMetaParseResult parsed;
+	const FStringView before = bytes.has_value()
+		? FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))
+		: FStringView();
 	if (bytes.has_value())
 	{
-		ParseMeta(FStringView(reinterpret_cast<const char*>(bytes->data()), bytes->size()), parsed);
+		ParseMeta(before, parsed);
+	}
+	if (parsed.State == EMetaParseState::Broken && FindConflictLine(before) != 0u)
+	{
+		// At another path the merge could not be done over from the version control system, which knows the old one.
+		out.Error = DescribeConflictedMeta(Meta);
+		return out;
 	}
 	if (!bytes.has_value() || parsed.State != EMetaParseState::Ok)
 	{
@@ -821,6 +838,7 @@ public:
 		FString Path;                      // as the disk spells it
 		std::optional<SRecordId> Record;   // the asset's; none: a folder, or a file that no rule claims
 		bool bFolder = false;
+		const AssetCommandItem_D* Asked = nullptr;   // the command's; null: nobody named it
 	};
 
 
@@ -938,6 +956,7 @@ public:
 	[[nodiscard]] std::optional<Item_D> Resolve (const AssetCommandItem_D& Item, bool bAnyRoot = false)
 	{
 		Item_D found;
+		found.Asked = &Item;
 		if (Item.Asset.IsValid())
 		{
 			if (FString gone = ExplainGoneAsset(*Context.View, Item.Asset.Guid); !gone.IsEmpty())
@@ -971,7 +990,7 @@ public:
 		}
 		else if (IsWellFormedMountPath(Item.From) && !IsMountRoot(Item.From))
 		{
-			found.Path = Item.From;
+			found.Path = SpellFolders(Item.From);
 		}
 		else
 		{
@@ -1547,6 +1566,11 @@ public:
 		{
 			return std::move(parsed.Meta);
 		}
+		if (bytes.has_value() && parsed.State == EMetaParseState::Broken && FindConflictLine(ToText(*bytes)) != 0u)
+		{
+			Refuse(Subject, DescribeConflictedMeta(FString::FromPath(Path, EPathStyle::Generic)));
+			return std::nullopt;
+		}
 		Refuse(
 			Subject,
 			FString::Format(
@@ -1555,6 +1579,56 @@ public:
 					? "was written by a newer engine: this one does not write it"
 					: "cannot be read: mend it first"));
 		return std::nullopt;
+	}
+
+	/**
+	 * Takes out of Things those whose meta, or that of a file in them, holds the lines of both sides of a merge: what a command
+	 * wrote there would be lost with one of them. The others go on, the command is called by them, and a note names each that
+	 * stays; without others that is the refusal. GetItem: the Item_D of a thing.
+	 */
+	template <typename TThing, typename TGetItem>
+	void LeaveOutConflicts (std::vector<TThing>& Things, TGetItem GetItem)
+	{
+		std::vector<std::pair<FString, FString>> left;   // the meta, and what stays because of it
+		std::erase_if(Things, [&] (const TThing& Thing)
+		{
+			const Item_D& item = std::invoke(GetItem, Thing);
+			FString meta = FindConflictedMeta(item);
+			const bool bStays = !meta.IsEmpty();
+			if (bStays)
+			{
+				left.emplace_back(std::move(meta), item.Path);
+			}
+			return bStays;
+		});
+		for (const auto& [meta, path] : left)
+		{
+			if (Things.empty())
+			{
+				Refuse(path, DescribeConflictedMeta(meta));
+			}
+			else
+			{
+				Note(FString::Format(
+					"{}. {} is left out", DescribeConflictedMeta(meta),
+					unicode::ToDisplayText(GetMountPathLeaf(path))));
+				Out.LeftOut.push_back(path);
+			}
+		}
+		if (Out.LeftOut.empty())
+		{
+			return;
+		}
+		SAssetCommand done;
+		done.Kind = Command.Kind;
+		done.Edit = Command.Edit;
+		for (const TThing& thing : Things)
+		{
+			const Item_D& item = std::invoke(GetItem, thing);
+			done.Items.push_back(*item.Asked);
+			done.Items.back().From = item.Path;
+		}
+		Out.TextWithoutThem = DescribeAssetCommand(done);
 	}
 
 	// Each item is a thing of its own, none of them within another.
@@ -1690,6 +1764,38 @@ protected:
 	CFolderListings Listings;
 
 private:
+	// The first meta of Item, or of a file in it, that holds the lines of both sides of a merge; empty: there is none.
+	[[nodiscard]] FString FindConflictedMeta (const Item_D& Item)
+	{
+		FString found;
+		const auto look = [&] (uint32 Row)
+		{
+			SFileData file;
+			if (!found.IsEmpty() || !Context.View->GetFile(Row, file) || file.MetaState != EMetaState::Broken)
+			{
+				return;
+			}
+			const std::optional<FString> meta =
+				IsMetaPath(file.MountPath) ? std::optional(FString(file.MountPath)) : FindMeta(file.MountPath);
+			const std::optional<std::filesystem::path> path = meta.has_value() ? GetAbsolute(*meta) : std::nullopt;
+			const std::optional<std::vector<uint8>> bytes =
+				path.has_value() ? platform::ReadFileBytes(*path) : std::nullopt;
+			if (bytes.has_value() && FindConflictLine(ToText(*bytes)) != 0u)
+			{
+				found = *meta;
+			}
+		};
+		if (const std::optional<uint32> folder = Item.bFolder ? Context.View->FindFolder(Item.Path) : std::nullopt)
+		{
+			Context.View->ForEachFileUnder(*folder, look);
+		}
+		else if (const std::optional<uint32> file = Context.View->FindFileExact(Item.Path))
+		{
+			look(*file);
+		}
+		return found;
+	}
+
 	void ListInto (const FString& Folder, Tree_D& OutTree)
 	{
 		OutTree.Folders.push_back(Folder);
@@ -1879,6 +1985,7 @@ private:
 			}
 			Roots.push_back(Root_D { std::move(*found), std::move(to) });
 		}
+		LeaveOutConflicts(Roots, &Root_D::Item);
 		std::vector<Item_D> items;
 		for (const Root_D& root : Roots)
 		{
@@ -2299,6 +2406,7 @@ public:
 		const std::vector<Item_D> items = ResolveItems();
 		std::vector<FString> folders;
 		uint32 others = 0u;   // files in the folders that no list of assets shows
+		FString other;        // the last of them
 		for (const Item_D& item : items)
 		{
 			if (!item.bFolder)
@@ -2312,15 +2420,21 @@ public:
 			for (const FString& file : tree.Files)
 			{
 				const bool bPaired = IsMetaPath(file) && FindSource(file).has_value();
-				others += !bPaired && !FindRecord(file).has_value() ? 1u : 0u;
+				if (!bPaired && !FindRecord(file).has_value())
+				{
+					++others;
+					other = file;
+				}
 				AddFile(file);
 			}
 		}
 		if (others != 0u)
 		{
-			Note(FString::Format(
-				"{} {} deleted too", others,
-				others == 1u ? "file that is no asset is" : "files that are no assets are"));
+			Note(
+				others == 1u
+					? FString::Format(
+						"'{}' is no asset and is deleted too", unicode::ToDisplayText(GetMountPathLeaf(other)))
+					: FString::Format("{} files that are no assets are deleted too", others));
 		}
 		if (items.empty() && Out.Refusals.empty())
 		{
@@ -2896,8 +3010,12 @@ private:
 						"'{}' is the meta of no file: there is no asset", unicode::ToDisplayText(found->Path)));
 				continue;
 			}
-			items.push_back(*found);
 			Roots.emplace_back(std::move(*found), item);
+		}
+		LeaveOutConflicts(Roots, [] (const auto& Root) -> const Item_D& { return Root.first; });
+		for (const auto& [found, item] : Roots)
+		{
+			items.push_back(found);
 		}
 		RefuseNested(items, "duplicated");
 		if (Roots.empty() && Out.Refusals.empty())
@@ -3629,6 +3747,7 @@ private:
 			return;
 		}
 		const FString key = GetKey(named);
+		NamedByModels.insert(key);
 		if (std::ranges::none_of(OutFiles, [&key] (const Outside_D& File) { return GetKey(File.Path) == key; }))
 		{
 			OutFiles.push_back(Outside_D { named, *relative });
@@ -3921,9 +4040,16 @@ private:
 		{
 			AddNewFile(file.From, file.To);
 		}
+		std::map<FString, std::vector<FStringView>> unclaimed;   // the names of those that nothing imports, by extension
 		for (File_D& file : Files)
 		{
 			const std::optional<EFileClass> made = ClassifyNew(file.To);
+			// What a model of this import or of the project reads has its use.
+			if (made == EFileClass::Unclaimed && !NamedByModels.contains(GetKey(file.From))
+				&& FindCompanionUsers(file.To).empty())
+			{
+				unclaimed[FString::FromPath(file.From.extension()).FoldCase()].push_back(GetMountPathLeaf(file.To));
+			}
 			if (!made.has_value() || !GetsMeta(*made))
 			{
 				if (!made.has_value() && !IsRuleFileName(GetMountPathLeaf(file.To)))
@@ -3973,6 +4099,25 @@ private:
 					unicode::ToDisplayText(file.To)));
 			}
 		}
+		for (const auto& [extension, names] : unclaimed)
+		{
+			NoteUnclaimed(extension, names);
+		}
+	}
+
+	// Files that are copied like the others, and that no list of the assets has afterwards. What a model names is there for the
+	// model, and nobody looks for it.
+	void NoteUnclaimed (const FString& Extension, const std::vector<FStringView>& FileNames)
+	{
+		const FString first = unicode::ToDisplayText(FileNames.front());
+		FString note = FileNames.size() == 1u
+			? FString::Format("nothing imports '{}', so it is no asset", first)
+			: FString::Format("nothing imports '{}' and {} more, so they are no assets", first, FileNames.size() - 1u);
+		if (Extension == ".csv")
+		{
+			note += ": a CSV table needs a rule that names its row type (Docs/Assets.md, \"A CSV file as a table\")";
+		}
+		Note(std::move(note));
 	}
 
 	// The view knows only the retired GUIDs that still lead to an asset. A ledger has the others too.
@@ -4107,6 +4252,7 @@ private:
 
 	std::vector<File_D> Files;
 	std::vector<FString> NewFolders;
+	std::unordered_set<FString> NamedByModels;      // the keys of the files that a glTF of this import names
 	std::unordered_map<FString, FString> Sources;   // folded: each place that a file gets -> which file
 	std::unordered_map<FString, Document_T> Documents;
 	std::set<SGuid> Kept;   // the GUIDs that files of this import bring
@@ -4164,7 +4310,9 @@ bool PlanSetMeta (const PlanContext_H& Context, const SAssetCommand& Command, As
 	{
 		return false;
 	}
-	for (const FilePlanner_T::Item_D& item : planner.ResolveItems())
+	std::vector<FilePlanner_T::Item_D> items = planner.ResolveItems();
+	planner.LeaveOutConflicts(items, std::identity());
+	for (const FilePlanner_T::Item_D& item : items)
 	{
 		PlanMetaEdit(planner, item);
 	}

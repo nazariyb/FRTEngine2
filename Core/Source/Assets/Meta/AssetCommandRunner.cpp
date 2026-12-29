@@ -2050,6 +2050,14 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			ticket->Remark = FString::Format(" It cannot be undone: {}.", Outcome.WhyNoInverse);
 		}
+		if (!Job.Plan.LeftOut.empty())
+		{
+			ticket->Text = Job.Plan.TextWithoutThem;
+			ticket->Outcome.LeftOut = Job.Plan.LeftOut;
+			std::erase_if(
+				ticket->Outcome.Moved,
+				[ticket] (const FolderStep_D& Step) { return IsLeftOut(ticket->Outcome, Step.From); });
+		}
 		if (ticket->Command.Kind == AssetCommandKind_E::Import)
 		{
 			TellWhatStayed(*ticket, Job.Plan.Choices);
@@ -2060,6 +2068,12 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		TellNotes(*ticket, Job.Plan);
 		EndOp(*ticket, Outcome);
+	}
+
+	[[nodiscard]] static bool IsLeftOut (const AssetCommandOutcome_D& Outcome, FStringView Path)
+	{
+		return std::ranges::any_of(
+			Outcome.LeftOut, [Path] (const FString& Left) { return Left.FoldCase() == FString(Path).FoldCase(); });
 	}
 
 	// What the plan had to say beside the name of the command: whoever was asked nothing hears it now.
@@ -2108,6 +2122,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 				SDiagnostic problem = MakeRefusal(choice.Proposed, choice.Refusal);
 				problem.Severity = ESeverity::Warning;
 				Ticket.Outcome.Problems.push_back(std::move(problem));
+				Ticket.Outcome.LeftOut.push_back(choice.Subject);
 				if (refused++ == 0u)
 				{
 					Ticket.Remark += FString::Format(" Not imported: {}", choice.Refusal);
@@ -3041,7 +3056,9 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			for (const AssetCommandItem_D& item : items)
 			{
 				after.push_back(
-					item.Asset.IsValid() ? SelectionEntry_D { item.Asset, {} } : SelectionEntry_D { {}, item.To });
+					item.Asset.IsValid()
+						? SelectionEntry_D { item.Asset, {} }
+						: SelectionEntry_D { {}, IsLeftOut(Ticket.Outcome, item.From) ? item.From : item.To });
 			}
 			return after;
 		}

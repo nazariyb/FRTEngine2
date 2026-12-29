@@ -98,8 +98,15 @@ int32 OpenRegistry (
 [[nodiscard]] FString DescribeMounts (const assets::CMountTable& Mounts);
 
 /**
- * A file argument as a mount path: one ("/Project/Textures/Rock.png"), or a path on disk, absolute or relative to the working
- * directory. nullopt, with the usage error reported (OutExit), when it names nothing in the mounts or names a mount root.
+ * MountPath with the mount, the folders and the file in the spelling that they have on the disk, which takes them in any case.
+ * What is not there keeps the name that it is given.
+ */
+[[nodiscard]] FString SpellAsOnDisk (const assets::CMountTable& Mounts, FStringView MountPath);
+
+/**
+ * A file argument as a mount path, spelled as the disk spells it: one ("/Project/Textures/Rock.png"), or a path on disk,
+ * absolute or relative to the working directory. nullopt, with the usage error reported (OutExit), when it names nothing in the
+ * mounts or names a mount root.
  */
 [[nodiscard]] std::optional<FString> ResolveFileArgument (
 	const CCommandletContext& Context,

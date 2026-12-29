@@ -1,6 +1,7 @@
 #include "Commandlet.h"
 
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -92,7 +93,7 @@ struct Target_D
 
 /**
  * Argument as the place for Items: a folder when it is written as one ("Textures/"), is one, or is a mount's root, and else the
- * new path of the one item. A folder in another case is a new name for it.
+ * new path of the one item. A folder in another case is a new name for it, and so is a file's name.
  */
 [[nodiscard]] std::optional<Target_D> ReadTarget (
 	const CCommandletContext& Context,
@@ -106,7 +107,7 @@ struct Target_D
 	Target_D target;
 	if (assets::IsWellFormedMountPath(text) && assets::GetMountPathParent(text).IsEmpty())
 	{
-		target = { FString(text), true };   // the root of a mount
+		target = { SpellAsOnDisk(*Run.Mounts, text), true };   // the root of a mount
 	}
 	else
 	{
@@ -120,6 +121,13 @@ struct Target_D
 		const std::optional<std::filesystem::path> onDisk = Run.Mounts->FromMountPath(target.Path);
 		const std::optional<platform::SFileStat> stat = onDisk.has_value() ? platform::Stat(*onDisk) : std::nullopt;
 		target.bFolder = text.Len() != Argument.Len() || (!bSameFolder && stat.has_value() && stat->bDirectory);
+		// The folders are the ones that are there. The name is what somebody wants the file to be called, its case too.
+		const std::optional<std::filesystem::path> typed = text.TryToPath();
+		const FString name = typed.has_value() ? FString::FromPath(typed->filename()) : FString();
+		if (!target.bFolder && name.FoldCase() == FString(assets::GetMountPathLeaf(target.Path)).FoldCase())
+		{
+			target.Path = FString::Format("{}/{}", assets::GetMountPathParent(target.Path), name);
+		}
 	}
 	if (!IsOwn(Context, Verb, Run, target.Path, OutExit))
 	{
@@ -238,6 +246,17 @@ void PrintAssets (const CCommandletContext& Context, SRegistryRun& Run, const as
 		&& !assets::GetMountPathLeaf(Command.Items.front().To).Contains('.');
 }
 
+// What a command that takes files from their places cannot tell of who names them; empty: the project has no code, or the
+// files stay. The editor's dialogs have the same words.
+[[nodiscard]] FStringView GetCodeNote (const assets::SAssetCommand& Command, const CommandRun_T& Run)
+{
+	const std::shared_ptr<const assets::CodeScan_D> scan = Run.CodeUses->GetReading().Before;
+	const bool bStays = Command.Kind == assets::AssetCommandKind_E::Duplicate;
+	return bStays || scan == nullptr || scan->Files.empty()
+		? FStringView()
+		: FStringView("Paths written as plain text in code are not found.");
+}
+
 // Plans Command and says what somebody should know of it; unless this is a dry run, runs it.
 int32 RunFileCommand (
 	CCommandletContext& Context,
@@ -253,19 +272,28 @@ int32 RunFileCommand (
 	}
 	assets::AssetCommandOutcome_D outcome;
 	size_t steps = 0u;
+	size_t leftOut = 0u;
 	if (const assets::AssetCommandPlan_D* const plan = MakePlan(commands, Command, outcome))
 	{
 		PrintPlan(Context, *plan, bDryRun);
 		steps = plan->Op.Steps.size();
+		leftOut = plan->LeftOut.size();
 	}
 	const bool bPlanned = outcome.State == assets::AssetCommandState_E::Applied;
+	const FStringView note = bPlanned ? GetCodeNote(Command, commands) : FStringView();
+	if (!note.IsEmpty())
+	{
+		Context.Print(FString::Format("  {}", note));
+	}
 	bool bDone = bPlanned;
 	if (bPlanned && !bDryRun)
 	{
 		outcome = commands.Commands->WaitFor(commands.Commands->Submit(Command));
 		bDone = outcome.State == assets::AssetCommandState_E::Applied;
+		leftOut = bDone ? outcome.LeftOut.size() : leftOut;
 		PrintAssets(Context, Run, outcome);
 	}
+	bDone = bDone && leftOut == 0u;   // whoever goes by the exit code takes 0 for all that was asked for
 	PrintProblems(Context, commands, outcome);
 	if (!bPlanned && MayMeanFolder(Command))
 	{
@@ -277,7 +305,7 @@ int32 RunFileCommand (
 		: bDryRun ? FString::Format("{}: {} step(s), and nothing written (a dry run)", Verb, steps)
 		: GetTextWithoutNote(outcome);
 	Context.Print(text);
-	PrintSummary(Context, Verb, steps, bDone, text);
+	PrintSummary(Context, Verb, steps, bDone, text, note, leftOut);
 	return bDone ? ExitSuccess : ExitProblems;
 }
 

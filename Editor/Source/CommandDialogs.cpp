@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <set>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -10,6 +11,7 @@
 #include "Assets/Browsing/PickerQuery.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Reflect/TypeRegistry.h"
+#include "Unicode/Ascii.h"
 #include "Unicode/DisplayText.h"
 
 
@@ -26,8 +28,10 @@ using assets::CRegistryView;
 using assets::PlanChoice_D;
 using assets::SAssetCommand;
 
-// How long a plan may take before the dialog says that it is being made.
-constexpr double kPatienceSeconds = 0.3;
+// How long a plan may take before the line of the commands says that it is being made, and before a dialog does. One that comes
+// up for a moment only to be another at once is no help.
+constexpr double kQuietSeconds = 0.2;
+constexpr double kPatienceSeconds = 1.0;
 // How long one that was made again for a change of the registry is left alone.
 constexpr double kRestSeconds = 0.25;
 // So many things are named in a title, and the rest counted.
@@ -49,6 +53,7 @@ constexpr FStringLiteral kReplace = "Replace";
 constexpr FStringLiteral kReplaceTheRest = "Replace the rest";
 
 constexpr FStringLiteral kTextPaths = "Paths written as plain text in code are not found.";
+constexpr FStringLiteral kChanged = "Changed since you asked: ";
 
 constexpr FStringLiteral kReplaceContents = "Replace its contents";
 constexpr FStringLiteral kSkip = "Skip";
@@ -140,6 +145,67 @@ constexpr CsvSign_D kDecimalSigns[] = { { ".", '.' }, { ",", ',' } };
 		names += FString::Format(" and {} more", Items.size() - kNamedInTitle);
 	}
 	return names;
+}
+
+// "no assets", "1 asset", "3,000 assets"
+[[nodiscard]] FString CountAssets (uint32 Number)
+{
+	const FString digits = FString::Format("{}", Number);
+	FString grouped;
+	for (uint32 i = 0u; i < digits.Len(); ++i)
+	{
+		if (i != 0u && (digits.Len() - i) % 3u == 0u)
+		{
+			grouped += ',';
+		}
+		grouped += digits[i];
+	}
+	return FString::Format("{} asset{}", Number == 0u ? FString("no") : grouped, Number == 1u ? "" : "s");
+}
+
+// Item itself, or the assets in the folder that it is and in those below it.
+[[nodiscard]] uint32 GetAssetCount (const CRegistryView& View, const AssetCommandItem_D& Item)
+{
+	const std::optional<uint32> folder = !Item.Asset.IsValid() ? View.FindFolder(Item.From) : std::nullopt;
+	if (!folder.has_value())
+	{
+		return 1u;
+	}
+	uint32 found = 0u;
+	View.ForEachFileUnder(*folder, [&] (uint32 Row)
+	{
+		assets::SFileData file;
+		found += View.GetFile(Row, file) && file.Record.IsValid() ? 1u : 0u;
+	});
+	return found;
+}
+
+// JoinNames, with what goes with each folder: a name alone does not say that thousands do.
+[[nodiscard]] FString JoinDeleted (const CRegistryView& View, const std::vector<AssetCommandItem_D>& Items)
+{
+	FString names;
+	uint32 more = 0u;
+	bool bMoreFolders = false;
+	for (size_t i = 0u; i < Items.size(); ++i)
+	{
+		const bool bFolder = IsFolder(View, Items[i]);
+		if (i >= kNamedInTitle)
+		{
+			more += GetAssetCount(View, Items[i]);
+			bMoreFolders = bMoreFolders || bFolder;
+			continue;
+		}
+		names.Append(i == 0u ? "" : ", ").Append(GetItemName(View, Items[i]));
+		if (bFolder)
+		{
+			names += FString::Format(" ({})", CountAssets(GetAssetCount(View, Items[i])));
+		}
+	}
+	if (Items.size() > kNamedInTitle)
+	{
+		names += FString::Format(" and {} more", Items.size() - kNamedInTitle);
+	}
+	return bMoreFolders ? FString::Format("{} ({})", names, CountAssets(more)) : names;
 }
 
 // "2 assets", "1 folder and 2 assets"
@@ -358,7 +424,7 @@ void AddRefusals (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
 	switch (Command.Kind)
 	{
 		case AssetCommandKind_E::Delete:
-			return FString::Format("Delete {}: {}", CountItems(View, items), JoinNames(View, items));
+			return FString::Format("Delete {}: {}", CountItems(View, items), JoinDeleted(View, items));
 		case AssetCommandKind_E::Import:
 			return FString::Format(
 				"Import {} into {}", Count(items.size(), "file"),
@@ -624,27 +690,31 @@ void MakeReplaceDialog (
 		pick.PickedText = FString(with->Name);
 	}
 	Dialog.Pick = std::move(pick);
-	FString fixed;
+	std::vector<std::pair<FString, FString>> fixed;   // a reason, and the names of those that it holds for
 	for (const PlanChoice_D& choice : Plan.Choices)
 	{
 		if (choice.Refusal.IsEmpty())
 		{
 			Dialog.Lines.push_back(choice);
+			continue;
 		}
-		else
+		auto reason = std::ranges::find(fixed, choice.Refusal, &std::pair<FString, FString>::first);
+		if (reason == fixed.end())
 		{
-			fixed.Append(fixed.IsEmpty() ? "" : ", ").Append(GetLeaf(choice.Subject));
+			reason = fixed.insert(fixed.end(), { choice.Refusal, FString() });
 		}
+		reason->second.Append(reason->second.IsEmpty() ? "" : ", ").Append(GetLeaf(choice.Subject));
 	}
 	Dialog.Text = Plan.Choices.empty()
 		? FString(Plan.Refusals.empty() ? "Nothing refers to it." : "")
 		: FString::Format("in {}{}", Count(Dialog.Lines.size(), "file"), Dialog.Lines.empty() ? "." : ":");
 	Dialog.bTicks = true;
-	if (!fixed.IsEmpty())
+	for (const auto& [reason, names] : fixed)
 	{
-		Dialog.Notes.push_back(FString::Format("Cannot be changed: {}.", fixed));
+		Dialog.Notes.push_back(FString::Format(
+			"Cannot be changed: {}. {}{}.", names, ascii::ToUpper(reason[0]), reason.View().RightChop(1u)));
 	}
-	Dialog.Buttons = { { fixed.IsEmpty() ? kReplace : kReplaceTheRest }, { kCancel } };
+	Dialog.Buttons = { { fixed.empty() ? kReplace : kReplaceTheRest }, { kCancel } };
 }
 
 void MakeExtractDialog (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
@@ -1177,6 +1247,92 @@ std::optional<SAssetCommand> MakeAnsweredCommand (
 }
 
 
+namespace
+{
+// Changes as the first note of Dialog, in the place of an older one.
+void TellChanges (const FString& Changes, EditorDialog_D& Dialog)
+{
+	std::erase_if(Dialog.Notes, [] (const FString& Note) { return Note.StartsWith(kChanged); });
+	if (!Changes.IsEmpty())
+	{
+		Dialog.Notes.insert(Dialog.Notes.begin(), Changes);
+	}
+}
+}
+
+
+CommandDialogs_T::AskedFiles_T CommandDialogs_T::ReadAskedFiles (
+	const CRegistryView& View,
+	const SAssetCommand& Command)
+{
+	AskedFiles_T files;
+	const auto read = [&] (uint32 Row)
+	{
+		assets::SFileData file;
+		if (View.GetFile(Row, file) && file.Class != assets::EFileClass::Meta)
+		{
+			files.try_emplace(
+				FString(file.MountPath), AskedFile_D { file.ContentHash, file.MetaHash, file.Size, file.MTime });
+		}
+	};
+	for (const AssetCommandItem_D& item : Command.Items)
+	{
+		const std::optional<uint32> folder = !item.Asset.IsValid() ? View.FindFolder(item.From) : std::nullopt;
+		if (folder.has_value())
+		{
+			View.ForEachFileUnder(*folder, read);
+		}
+		else if (
+			const std::optional<uint32> file = View.FindFileExact(GetItemPath(View, item).View().SplitFirst('#').Left))
+		{
+			read(*file);
+		}
+	}
+	return files;
+}
+
+FString CommandDialogs_T::DescribeChanges (const AskedFiles_T& Asked, const AskedFiles_T& Now)
+{
+	// What the registry only learns later is no change: a hash, or the meta of a file that is new.
+	const auto isSame = [] (const AskedFile_D& A, const AskedFile_D& B)
+	{
+		const bool bHashed = A.ContentHash.IsValid() && B.ContentHash.IsValid();
+		return (bHashed ? A.ContentHash == B.ContentHash : A.Size == B.Size && A.MTime == B.MTime)
+			&& (A.MetaHash == B.MetaHash || A.MetaHash == 0u || B.MetaHash == 0u);
+	};
+	std::set<FStringView> changed;
+	for (const auto& [path, file] : Asked)
+	{
+		if (const auto now = Now.find(path); now == Now.end() || !isSame(file, now->second))
+		{
+			changed.insert(path);
+		}
+	}
+	for (const auto& [path, file] : Now)
+	{
+		if (!Asked.contains(path))
+		{
+			changed.insert(path);
+		}
+	}
+	if (changed.empty())
+	{
+		return {};
+	}
+	FString text(kChanged);
+	size_t named = 0u;
+	for (const FStringView path : changed)
+	{
+		if (named == kNamedInTitle)
+		{
+			text += FString::Format(" and {} more", changed.size() - named);
+			break;
+		}
+		text.Append(named++ == 0u ? "" : ", ").Append(GetLeaf(path));
+	}
+	return text;
+}
+
 void CommandDialogs_T::Open (SAssetCommand Command)
 {
 	Command_D& command = Commands.emplace_back();
@@ -1211,6 +1367,7 @@ void CommandDialogs_T::Ask (DialogQueue_T& Queue, Command_D& Command, EditorDial
 			Changed.bBusy = true;
 		}
 		UpdateCommandDialog(command->Command, command->Plan, Changed);
+		TellChanges(command->Changes, Changed);
 	});
 }
 
@@ -1241,6 +1398,7 @@ bool CommandDialogs_T::TakePlan (const CommandDialogsHost_H& Host, DialogQueue_T
 		return true;
 	}
 	Command.bPlanned = true;
+	Command.Changes = DescribeChanges(Command.AskedFiles, ReadAskedFiles(*Host.View, Command.Command));
 	const bool bWaited = std::exchange(Command.bWaits, false);
 	const CsvPreview_D csv =
 		Command.Plan.Csv && Host.DescribeCsv ? Host.DescribeCsv(*Command.Plan.Csv) : CsvPreview_D {};
@@ -1254,17 +1412,20 @@ bool CommandDialogs_T::TakePlan (const CommandDialogsHost_H& Host, DialogQueue_T
 			Queue.Drop(Command.Dialog);
 		}
 		UpdateCommandDialog(Command.Command, Command.Plan, dialog);
+		TellChanges(Command.Changes, dialog);
 		Ask(Queue, Command, std::move(dialog));
 		return false;
 	}
 	KeepChanges(*shown, *Host.View, dialog);
 	UpdateCommandDialog(Command.Command, Command.Plan, dialog);
+	TellChanges(Command.Changes, dialog);
 	*shown = std::move(dialog);
 	return false;
 }
 
 void CommandDialogs_T::Update (const CommandDialogsHost_H& Host, DialogQueue_T& Queue)
 {
+	FString before = std::exchange(Preparing, {});
 	if (Host.View == nullptr)
 	{
 		for (const Command_D& command : Commands)
@@ -1300,6 +1461,7 @@ void CommandDialogs_T::Update (const CommandDialogsHost_H& Host, DialogQueue_T& 
 		{
 			command.Asked = Host.Seconds;
 			NameFolderCopy(*Host.View, command.Command);
+			command.AskedFiles = ReadAskedFiles(*Host.View, command.Command);
 			RequestPlan(Host, command);
 		}
 		if (command.Ticket != 0u && TakePlan(Host, Queue, command))
@@ -1329,6 +1491,12 @@ void CommandDialogs_T::Update (const CommandDialogsHost_H& Host, DialogQueue_T& 
 			dialog.bBusy = true;
 			command.bWaits = true;
 			Ask(Queue, command, std::move(dialog));
+		}
+		else if (shown == nullptr && !command.bPlanned && Host.Seconds - command.Asked > kQuietSeconds)
+		{
+			Preparing = !before.IsEmpty()
+				? std::move(before)
+				: FString::Format("Preparing: {}", MakeTitle(command.Command, *Host.View));
 		}
 		return;
 	}

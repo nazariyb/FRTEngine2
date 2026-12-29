@@ -75,8 +75,9 @@ void CommandLine_T::Update (const assets::AssetCommands_T* Commands, bool bInFin
 		Since = Now;
 	}
 	bFinishing = bInFinishing;
-	Text.Clear();
-	if (Status.Ticket != 0u && (bRunning || Status.bRefused || Now - Since < kSeconds))
+	bPreparing = !bRunning && !Preparing.IsEmpty();
+	Text = bPreparing ? Preparing : FString();
+	if (!bPreparing && Status.Ticket != 0u && (bRunning || Status.bRefused || Now - Since < kSeconds))
 	{
 		Text = bFinishing && bRunning ? FString::Format("Finishing: {}", Status.Text) : Status.Text;
 	}
@@ -89,9 +90,9 @@ void CommandLine_T::Draw (assets::AssetCommands_T* Commands, float Width)
 		return;
 	}
 	const std::pair<const char*, bool> actions[] = {
-		{ "Undo", Status.bCanUndo && !bRunning },
-		{ "Details", Status.bRefused },
-		{ ui::kClearText, Status.bRefused },
+		{ "Undo", Status.bCanUndo && !bRunning && !bPreparing },
+		{ "Details", IsRefused() },
+		{ ui::kClearText, IsRefused() },
 		{ "Close now", bFinishing && bRunning },
 	};
 	static_assert(std::size(actions) == static_cast<size_t>(LineAction_E::Count));
@@ -106,7 +107,7 @@ void CommandLine_T::Draw (assets::AssetCommands_T* Commands, float Width)
 	ImGui::PushItemFlag(ImGuiItemFlags_NoFocus, true);
 	ImGui::AlignTextToFramePadding();
 	DrawCutText(
-		Text, Status.bRefused ? ui::kErrorColor : bRunning ? ui::kPendingColor : kDoneColor,
+		Text, IsRefused() ? ui::kErrorColor : bRunning || bPreparing ? ui::kPendingColor : kDoneColor,
 		std::max(room, ImGui::GetFontSize()));
 	LineAction_E pressed = LineAction_E::Count;
 	for (uint32 i = 0u; i < std::size(actions); ++i)

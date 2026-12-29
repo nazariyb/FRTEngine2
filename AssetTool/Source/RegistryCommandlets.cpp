@@ -328,6 +328,30 @@ FString DescribeMounts (const assets::CMountTable& Mounts)
 	return text;
 }
 
+FString SpellAsOnDisk (const assets::CMountTable& Mounts, FStringView MountPath)
+{
+	FStringView mountName;
+	FStringView relative;
+	const std::optional<std::filesystem::path> absolute = Mounts.FromMountPath(MountPath);
+	const assets::SMount* const mount =
+		assets::SplitMountPath(MountPath, mountName, relative) ? Mounts.Find(mountName) : nullptr;
+	if (!absolute.has_value() || mount == nullptr)
+	{
+		return FString(MountPath);
+	}
+	// The last names of the path are those of MountPath. The mount's own folder may be called anything.
+	std::filesystem::path listed = platform::GetListedSpelling(*absolute);
+	FString spelled;
+	while (!relative.IsEmpty())
+	{
+		spelled = FString::Format("/{}{}", FString::FromPath(listed.filename()), spelled);
+		listed = listed.parent_path();
+		const uint32 slash = relative.FindLast('/');
+		relative = slash != FStringView::NotFound ? relative.Left(slash) : FStringView();
+	}
+	return mount->GetRootMountPath() + spelled;
+}
+
 std::optional<FString> ResolveFileArgument (
 	const CCommandletContext& Context,
 	FStringView Verb,
@@ -370,7 +394,7 @@ std::optional<FString> ResolveFileArgument (
 		OutExit = Context.Fail(ExitUsage, FString::Format("{}: {} is a mount root, not a file", Verb, mountPath));
 		return std::nullopt;
 	}
-	return mountPath;
+	return SpellAsOnDisk(Mounts, mountPath);
 }
 
 
@@ -1685,7 +1709,8 @@ CJsonObject ProvenanceObject (const assets::SProvenance* Source)
  * explain <file>: the effective importer, class, settings, cook rule, chunk and labels of one file, each with the rule
  * file and line that set it (§13.2; no step list until M6), the rule files consulted, the notes, and what the registry
  * holds for it. <file> is a mount path ("/Project/Textures/Rock.png") or a disk path, absolute or relative to the
- * working directory.
+ * working directory. Where no file is, it says so first and what the rules would make of one, and ends as an argument does
+ * that names nothing.
  */
 int32 RunExplain (CCommandletContext& Context)
 {
@@ -1722,6 +1747,9 @@ int32 RunExplain (CCommandletContext& Context)
 			facts.Type = record.Type;
 		}
 	}
+	const std::optional<std::filesystem::path> onDisk = run.Mounts->FromMountPath(mountPath);
+	const std::optional<platform::SFileStat> stat = onDisk.has_value() ? platform::Stat(*onDisk) : std::nullopt;
+	const bool bExists = stat.has_value() && !stat->bDirectory;
 	// The file's meta applies last (importer default < rules < meta), so its fields name it as their provenance.
 	const SExplainMeta meta = ReadExplainMeta(view, *run.Mounts, mountPath);
 	if (meta.Parsed.State == assets::EMetaParseState::Ok && !meta.File.IsEmpty())
@@ -1734,9 +1762,14 @@ int32 RunExplain (CCommandletContext& Context)
 	const assets::SRuleExplanation explanation = rules.Explain(*scope, mountPath, facts);
 	const assets::SEffectiveFileSettings& settings = explanation.Settings;
 
+	if (!bExists)
+	{
+		Context.Print(
+			FString::Format("no file is at {}: this is what the rules would make of one", ToDisplayText(mountPath)));
+	}
 	Context.Print(ToDisplayText(mountPath));
 	CJsonObject json;
-	json.AddString("path", mountPath);
+	json.AddString("path", mountPath).AddBool("exists", bExists);
 	if (!explanation.Verdict)
 	{
 		Context.Print(FString::Format("  excluded: {}", explanation.ExcludedBy));
@@ -1896,7 +1929,7 @@ int32 RunExplain (CCommandletContext& Context)
 		.AddStringArray("formerPaths", formerPaths)
 		.AddStringArray("formerNames", formerNames);
 	Context.PrintJson(json);
-	return ExitSuccess;
+	return bExists ? ExitSuccess : ExitUsage;
 }
 
 // ---- list-rules ----

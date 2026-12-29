@@ -314,7 +314,7 @@ fixed.
 | `PATH002` | a name illegal on a supported platform, or not valid UTF-8 | error (a warning before M4) | Scan |
 | `PATH003` | a mount-relative path longer than 180 UTF-8 bytes | warning | Scan |
 | `RULE001` | a rule file error: unknown key, wrong type, bad glob, unknown importer, setting, preset or target, a mount-level section in a folder file | error | Rules |
-| `RULE002` | an unclaimed file not in `Scan.Quiet`, once per folder and extension | warning | Unclaimed |
+| `RULE002` | an unclaimed file not in `Scan.Quiet`, once per folder and extension; for `.csv` files the message has the rule that makes them tables ("A CSV file as a table") | warning | Unclaimed |
 | `RULE003` | a primary asset outside the `Directories` that `PrimaryAssetTypes` lists for its type; move the file, or add its folder (M10) | warning | `validate` |
 | `REF001` | a declared reference that resolves to nothing: the message says where the asset last was and names the first candidate; not for a build input or a companion, which their importers report, and not before the initial scan is complete | warning (a cook that meets one stops with `COOK001`) | Registry |
 | `REF005` | a reference to a sub-asset whose label its asset no longer has, or to a model's `image:` entry whose image lives in a file of its own (refer to the file); silent while the labels are pending or the importer is unavailable or failed | error | Registry |
@@ -836,6 +836,47 @@ Rows:
   while its GUID as a whole is an alias of another asset: the one of the same id there answers. A reference by a retired id
   counts for the row or sub-asset that the id leads to, in the referrer counts, the queries and the reference checks as in
   a lookup by id. The engine and the templates keep it off and commit no ledger.
+
+### A CSV file as a table
+
+A `.csv` may hold anything, so no importer takes one by itself: the file lies in the project, no list of assets has it, and
+`RULE002` names it. A rule that names its row type makes it a data table. A whole example, with three files. The table,
+`Content/Data/Props.csv`:
+
+```csv
+Name,Price,Title
+Chair,12,Wooden chair
+Lamp,30,Desk lamp
+```
+
+The row type, in the game's code. The first column holds the keys of the rows; each other column is a field of its name:
+
+```cpp
+struct SPropRow { int32 Price = 0; FString Title; };
+
+FRT_DECLARE_TYPE(SPropRow, "Game.PropRow");
+FRT_REFLECT_STRUCT(SPropRow, meta::TableRow)
+	FRT_FIELD(Price)
+	FRT_FIELD(Title)
+FRT_REFLECT_END()
+
+static void RegisterTypes (SGameTypeRegistrar& Registrar) { FRT_REGISTER_TYPES(Registrar.Types, SPropRow); }
+```
+
+And the rule, in `Content/Data/Assets.yml`, which holds for the `.csv` files of this folder and of those below it ("Open
+folder rules" in the Content Browser makes the file where there is none):
+
+```yaml
+FormatVersion: 1
+Rules:
+  - { Match: "*.csv", Importer: DataTable.Csv, Settings: { RowType: Game.PropRow } }
+```
+
+As soon as the rule is saved, the project has the data table `Props` with the rows `Chair` and `Lamp`, in the Content Browser
+and the Data Browser, and references find them (`DataTable:Props#Chair`). While no loaded module has the row type, the table
+is there with `TYPE001`, and its cells are text. The other settings stand beside `RowType`: `Delimiter: ";"` and
+`DecimalSeparator: ","` for what many spreadsheets write, `KeyColumn` for keys in another column. The cells are changed in a
+spreadsheet or a text editor, and the table is read again when the file is saved.
 
 ## Data Browser (M5, `Editor/Source/DataBrowserPanel.h`)
 
@@ -3365,10 +3406,13 @@ refused by its name.
   command runs. A command that has nothing to ask runs at once, else a dialog shows who uses what goes, what stays
   behind, which documents are unsaved and which lines wait for an answer. `Submit` never trusts a plan that somebody was
   shown: it plans again, and at most twice more when files change meanwhile, then it is refused. What a plan had to say
-  is told with the outcome too, for whoever saw no dialog.
+  is told with the outcome too, for whoever saw no dialog. A question that is open while one of its files changes names that
+  file: "Changed since you asked: Rock.png".
 - **One line says what the commands do**, on the toolbar and at the foot of the Content Browser: what is at work, for
   eight seconds what went well, with "Undo", and in red what was refused, with "Details", until it is dismissed or the
-  next command ends. A refusal begins with what was not done: "Not moved: ...", "Not deleted: ...", "Not undone: ...".
+  next command ends. A command whose plan takes longer than a moment stands there too, "Preparing: Delete 1 folder: Tiles
+  (3,000 assets)", until its question is there; after a second a dialog says it, with "Cancel". A refusal begins with what was
+  not done: "Not moved: ...", "Not deleted: ...", "Not undone: ...".
   A deletion with "Replace with" is called what its button says: "Replaced and deleted M_Slot.frt.", in the undo history
   "Replace and delete M_Slot.frt", and "Not replaced: ..." when it is refused.
 - **What writes files runs in the order it was given**, a save included. An edit of an open document waits for no
@@ -3405,12 +3449,12 @@ journal"). "Undo" says whether the command is an entry of the history. A **part*
 |---|---|---|---|
 | **Create**: a material, a data asset, a data table, an input action, an input action map; "Open folder rules" in a folder that has none | the `.frt` document with its `.meta`; the folder's `Assets.yml` | a name that is taken there, in any case; one that not every platform takes, that is too long, or under which the file would be no asset | yes |
 | **New folder** | the folder | the same | yes |
-| **Import...**, and files dropped from the Explorer | copies of files and folders from outside the mounts, a glTF with the files that it names beside it, each asset with a `.meta`. A `.meta` that lies beside the file outside comes along; a GUID in it that is known here, or that the id ledger has retired, is replaced by a new one | a taken name, until somebody chooses "Keep both", "Replace its contents" or "Skip"; for its line alone a URI that leaves the glTF's folder, or a broken `.meta`. Nothing is replaced behind a link | yes |
+| **Import...**, and files dropped from the Explorer | copies of files and folders from outside the mounts, a glTF with the files that it names beside it, each asset with a `.meta`. A `.meta` that lies beside the file outside comes along; a GUID in it that is known here, or that the id ledger has retired, is replaced by a new one. A file that nothing imports is copied all the same, and named afterwards, since it is no asset | a taken name, until somebody chooses "Keep both", "Replace its contents" or "Skip"; for its line alone a URI that leaves the glTF's folder, or a broken `.meta`. Nothing is replaced behind a link | yes |
 | **Rename**, **Move** | the files at their new place, with their metas, companions and rule files. A meta keeps the old path (`FormerPaths`), a primary asset's also the old name (`FormerNames`); a path or name that comes back leaves its list. No referrer by GUID is written | a taken name; a folder that would change in case alone; a move to another mount (duplicate it there); a place where the asset would be none | yes |
 | **Duplicate** | copies with GUIDs of their own, under the next free name (`Rifle_1`). What the copied files say of one another, by GUID, path or name, they say of the copies | a place that this process does not write | yes |
-| **Delete...** | nothing: the files go to the Recycle Bin with their metas. A file beside an asset, or in a folder below it, that is no asset and that nothing else uses goes too, as a glTF's `.bin` does, and the dialog names it. Assets stay, also those that only the deleted one used, as a model's textures. Who uses what goes is named and left as it is: a reference leads to nothing then (`REF001`), and so does a use in the source code (`REF008`); of an image that a glTF names, its importer reports it. Where the id ledger leads on from what goes, or another asset had its name or path before, a reference leads to the asset that the dialog names | a file that somebody holds open, or that the Recycle Bin does not take | yes |
+| **Delete...** | nothing: the files go to the Recycle Bin with their metas. A file beside an asset, or in a folder below it, that is no asset and that nothing else uses goes too, as a glTF's `.bin` does, and the dialog names it. A folder stands there with the number of its assets. Assets stay, also those that only the deleted one used, as a model's textures. Who uses what goes is named and left as it is: a reference leads to nothing then (`REF001`), and so does a use in the source code (`REF008`); of an image that a glTF names, its importer reports it. Where the id ledger leads on from what goes, or another asset had its name or path before, a reference leads to the asset that the dialog names | a file that somebody holds open, or that the Recycle Bin does not take | yes |
 | **Delete...** with "Replace with" | the second asset's `.meta`, which takes over all by which the first was found: its GUID and `Aliases`, its path and `FormerPaths`, its primary name and `FormerNames`. The first goes to the Recycle Bin. No referrer is written | two types; a part or a row that somebody refers to and that the second asset lacks or has under another id; a source file that cannot be read, since it may name what goes | yes |
-| **Replace references...** | the referrers that are ticked, each reference to the first asset now to the second. The first stays | a CSV cell, the source code, a glTF's URI and a bare path or name, each listed with its line: change it there | yes |
+| **Replace references...** | the referrers that are ticked, each reference to the first asset now to the second. The first stays | a CSV cell, the source code, a glTF's URI and a bare path or name, each listed with its line and with where it is changed | yes |
 | **Refresh references** | the `path` beside each GUID, the GUID of an asset that took another one over, a row's former key: today's, in the asset and in what refers to it | an asset or a folder that is not there any more, or a selection in both engine and project. One file does not stop the others: one that cannot be read or written, that has changed since it was read, that a newer engine wrote, or that lies where this command does not write stays as it is and is named. A bare former path or name is listed, since only a person can say what it shall be | yes |
 | **Extract materials...** | for each ticked `material:` part of a model a `.frt` material that holds only its `base:`, and `SubAssets.Remap` in the model's meta. The model looks the same until somebody changes the file. A material without a name gets its number (`Sponza_3.frt`) | a part that has its file already, the material that the engine adds to a model without one, a model whose parts are not known yet | yes |
 | **Confirm rename...** | `SubAssets.Renamed` in the meta of a model or a CSV table: the old label leads to the new one, and the part's lines in `SubAssets.Remap` and `SubAssets.Overrides` go along. A part that has its first name again needs no line, and its line goes | a `.frt` table: its rows keep their id with a `$id` pin | yes |
@@ -3436,6 +3480,12 @@ More on some of them:
   "Move together" takes all of them along, what those name in turn, and so on, and it says beforehand how many files
   that is; "Move anyway" moves only what was chosen, and stands alone where nothing but the source code uses it. The
   dialog of a rename names the users too, and has "Rename anyway" alone: they keep working through the old path.
+- **In the middle of a merge** a `.meta` has the lines of both sides, and either may be right. No command writes or moves it,
+  nor the asset that it belongs to, nor a folder around the two: "Rock.png.meta has merge conflicts: resolve them first".
+  What else was chosen goes on, the command is called by it, and a note names what was left out; a verb ends with exit code 1
+  then. "Replace with" does nothing at all while one of its assets is in that state. "Delete..." takes such a file too. A
+  document or a rule file in that state is reported with the line, "has merge conflicts (line 12)", and not with what its
+  parser makes of it.
 - **"Replace its contents"** on an import leaves the asset that is here who it is, and what comes with the file refers to
   that one.
 - **Rebuild** builds an asset once more from the inputs of now, a model's import first, and compares every value with the
@@ -3601,7 +3651,7 @@ on a source file it cannot read, whatever `Validation:` says; everywhere else th
 
 The fix-it of `REF010` and `REF006` (`AssetCommandKind_E::PinCodeUse`, `scan-code --fix`) writes the right GUID and path
 into the macro and no other byte of the file, while the file still has the content that the scan read; a read-only file is
-refused. It is no operation of the journal and has no undo here: undo it in your code editor. A use that no GUID can name
+refused. Where the GUID is right already, only the path is written, and the button and the line of the commands say so. It is no operation of the journal and has no undo here: undo it in your code editor. A use that no GUID can name
 (yet) stays as it is, and so does one of `REF008`: what that shall name only a person can say.
 
 ### How a reference is rewritten
@@ -3768,7 +3818,7 @@ end. A cook in a terminal is noticed within some seconds.
 | `REF001` | `Use <name>` or "Use the asset at that path", up to three assets that the reference may have meant and that the field takes; "Clear" |
 | `REF005` | "Confirm rename...", or for a model's image that lives in a file of its own "Use the file". The rename of a part that the settings of the file make (`variant:`) cannot be confirmed |
 | `REF002` | "Pin row", or "Clear" where the row is gone for good; for a CSV table "Confirm rename..." |
-| `REF006`, `REF010` | "Refresh its references"; for a reference by a path without an id "Write its id and path"; in the source code "Write its GUID" |
+| `REF006`, `REF010` | "Refresh its references"; for a reference by a path without an id "Write its id and path"; in the source code "Write its GUID", or "Write its path" where the GUID is right |
 | `TYPE003` | "Drop the field", or "Copy the line for the code" (`meta::FormerNames`) |
 | `NAME003` | `Drop <name>`, the former name |
 | `PATH001`, `PATH002` | `Rename to <name>`, a free one that every platform takes |
@@ -3805,7 +3855,9 @@ none then. "Find references" in the same menu lists the assets that use one in t
 `prune-aliases` make the commands that the browser's menus make ("AssetTool and `FRT.bat assets`" has their rows). An
 asset or folder is named by its mount path, its path on disk or, an asset, its GUID. Where something goes is a folder
 when it is one, ends in `/` or is a mount, and what comes keeps its name in it; else it is the new path, which only one
-thing can have: for several, a folder that is not there yet has to end in `/`, or the verb ends with exit code 2. An
+thing can have: for several, a folder that is not there yet has to end in `/`, or the verb ends with exit code 2. A path
+may be typed in another case than the disk has: what is there is meant, and keeps the names that it has. Only a new path of
+an asset that differs from the old one in the case of its name renames it so. An
 asset goes nowhere where it would be none, as under a name without its extension, which a folder that is not there yet
 has when the `/` is forgotten.
 
@@ -3814,9 +3866,13 @@ one that moves names it by its path, the copies that get another name. That hold
 the steps too and writes nothing, is for whoever wants to see it first. It takes the writer lock like the verb itself,
 so neither runs beside an open editor or with `--ci`, and an operation that an earlier run left unfinished is finished
 first, before a dry run too. There is no verb for the undo: do the reverse, or ask the version control system. Exit 0
-done, 1 refused or not applied, with the reasons, 2 for arguments that name no such command or nothing that it can use (a
-GUID that nothing has or that another asset took over, which is named then, a path where nothing is, a file of a mount
-that the run does not write), 4 while another process owns the mount.
+done, 1 refused, not applied or done without some of what was named (an asset in the middle of a merge), with the reasons,
+2 for arguments that name no such command or nothing that it can use (a GUID that nothing has or that another asset took
+over, which is named then, a path where nothing is, a file of a mount that the run does not write), 4 while another process
+owns the mount.
+
+`move` and `delete` say once that paths which the code has as plain text are not found, where the project has code ("What the
+source code names").
 
 Where a verb is not like the editor:
 
@@ -4850,7 +4906,7 @@ run from the engine checkout's own `FRT.bat`: a project's `FRT.bat` always names
 | `query "<text>" [--columns=a,b] [--limit=<n>] [--rows] [--cooked[=<target>]\|--cooked-registry=<file>]` | the records a query matches (default columns `$Name,$Type,$Path,$Size,$Problems`; several arguments are one text; a term with one dash is text, so `query -label:Debug` and `query "-label:Debug type:Model"` work, and after `--` every argument is; `--rows` matches the rows of data tables instead, as the text's `rows` does (`query "table:Ammo Damage>10" --rows`), with default columns `$Name` (the row's key), `$Path` (`<table>#<key>`) and every tag key of the rows' types that is not Hidden, in column order, enums by name and numbers with their units, as the Data Browser shows them). `--cooked`: the query as `CAssetManager::Query` (with `--rows` or `rows` as `QueryRows`) runs it in a package of that target (without one: of this build's), over what a cook ships and in a package's order (the order key, then the asset's id, then the row's): `COOK004` for what a package has not, default columns `$Name`, `$Type`, `$Path` and each cooked key of the results' types; exit 1, once it has printed, when a record that ships is not settled. `--cooked-registry=<file>`: the same over the `AssetRegistry.bin` of a cook or a package, whatever its target, with no registry of the project's; exit 1 with `LOAD005` for a file this executable does not mount |
 | `refs <asset>` | the edges an asset declares, with flags and field paths (`<asset>`: a mount path, `#label` for a sub-asset, or a unique name, resolved as `dep:` resolves it) |
 | `referencers <asset> [--transitive]` | the edges that reach an asset; with `--transitive` every record that reaches it (`ref:~X`) |
-| `explain <file>` | a file's importer, class, settings, cook rule, chunk and labels (the meta's marked authored), each with the rule file and line or the meta that set it (`Content/Art/Assets.yml:4 (rule 2)`, `Content/Art/Rock.png.meta:5`), the rule files consulted, notes, its meta (file, state, GUID), the aliases and former paths that resolve to its record, and the names it had as a primary asset (its meta's `FormerNames`, the id ledger's), those that find nothing or another asset marked `NAME003`; `<file>` is a mount path or a disk path (absolute or relative to the working directory) |
+| `explain <file>` | a file's importer, class, settings, cook rule, chunk and labels (the meta's marked authored), each with the rule file and line or the meta that set it (`Content/Art/Assets.yml:4 (rule 2)`, `Content/Art/Rock.png.meta:5`), the rule files consulted, notes, its meta (file, state, GUID), the aliases and former paths that resolve to its record, and the names it had as a primary asset (its meta's `FormerNames`, the id ledger's), those that find nothing or another asset marked `NAME003`; `<file>` is a mount path or a disk path (absolute or relative to the working directory). Where no file is, the first line says so, the rest is what the rules would make of one, and the exit code is 2 |
 | `list-rules` | every rule file of the mounts with its normalised entries; with `--json` exactly Rules.cache's lines (it writes no Rules.cache: an M3 deviation, only the lock holder writes it) |
 | `dump registry [--text\|--json] [--mount=<name>,...]` | the deterministic registry dump (design §5.3; the golden files), of every mount or the ones named |
 | `dump bundles <asset>` | the bundles of a primary asset: each name its type declares, the members a package holds of it, what a request for that bundle loads besides the asset (a member that is a primary asset brings its own members under the same name), and the members the package leaves out. An asset that is not primary is a usage error (exit 2) |
@@ -4897,11 +4953,11 @@ commands as verbs"). A query that does not parse or compile, and an `<asset>` th
 | `query` | one per record: a field per column (`$Size` -> `size`, `$ImportStatus` -> `importStatus`, a tag key as named; counts as numbers, `$Labels` and multi-value tags as arrays), then `{"matched","shown"}`; `--cooked` and `--cooked-registry`: `id` (16 hex) and a field per column, each as text (`$Labels` and multi-value tags as arrays), then `{"shown"}` |
 | `dump bundles`, `dump types` | `bundles`: one `{"kind":"bundle"}` per bundle (`asset`, `primaryId`, `bundle`, `members`, `omitted`, `expansion`: names); `types`: one `{"kind":"type"}` per type (`name`, `row`, `alias`, `bundles`, `keys`: `{"name","type","multiValue","cooked"}` each); `types --cooked`: one `{"kind":"type"}` per type (`name`, `assets`, `subAssets`, `keys`) and one `{"kind":"rowType"}` per row type (`name`, `tables`, `rows`, `keys`) |
 | `refs`, `referencers` | one per edge: `from`, `target` (as written), `resolved` (the record reached, else ""), `flags` (array), `field`, `state` (`Resolved`, `Unresolved`, `Ambiguous`, `Companion`); `referencers --transitive`: one per record, `path`, `type` |
-| `explain` | one: `path`, `excluded`, `excludedBy`, `importer`, `class`, `quiet`, `cook`, `chunk`, each source as `{"file","line","rule"}` (`importerSource`, `cookSource`, `chunkSource`), `labels` (with `source` and `authored`) and `settings` (with `source`), `settingsTable`, `typeIncluded`, `chain`, `notes`, `record`, `recordType`, `meta` (`state`; with a meta also `file`, `path`, `guid`, `parses`), `aliases`, `formerPaths`, `formerNames` |
+| `explain` | one: `path`, `exists` (false: no file is there, and the rest is what the rules would make of one), `excluded`, `excludedBy`, `importer`, `class`, `quiet`, `cook`, `chunk`, each source as `{"file","line","rule"}` (`importerSource`, `cookSource`, `chunkSource`), `labels` (with `source` and `authored`) and `settings` (with `source`), `settingsTable`, `typeIncluded`, `chain`, `notes`, `record`, `recordType`, `meta` (`state`; with a meta also `file`, `path`, `guid`, `parses`), `aliases`, `formerPaths`, `formerNames` |
 | `validate`, `fix` | `fix`: one `{"kind":"repair"}` per planned repair (`action`, `path`, `to`, `outcome`: `applied`, `refused` (the VCS refused it, `VCS002`, or its operation failed, perhaps with a part written: its problem says which) or `not-run`, `guid` of a meta it created, "" unless applied, `reason` of a refused one, else ""); the text line of one not applied says so; both: one `{"kind":"problem"}` per problem (`code`, `severity`, `subject`, `file`, `line`, `column`, `field`, `message`), then `{"kind":"summary"}` (`verb`, `errors`, `warnings`, `infos`, `clean`, `staged`, `quick`, `repaired`, `refused`; since M9c `translated` (0) and `tools`); `fix` also: `{"kind":"repair","action":"PinRow"}` per row pin (`path`, `row`, `pin`, `outcome`, `reason` of one not applied; the pins of one table go in as one op) and `{"kind":"ledger"}` per id ledger (`file`, `added`, `written`, `error`) |
 | `scan-code` | with `--fix`, one `{"kind":"left"}` per use left (`file`, `line`, `column`, `why`) and one `{"kind":"fix"}` per use written (`file`, `line`, `column`: where it was; `guid`, `path`: what it says now; `dryRun`), then one `{"kind":"use"}` per use (`file`, `line`, `column`, `form`: `guid` or `path`, `guid`, `path`: as written; `asset`: the mount path of what it names, else ""; `code`), one `{"kind":"problem"}` per problem (as `validate`'s; `field` is the whole place), `{"kind":"summary"}` (`verb`, `files`, `uses`, `dead`, `pathOnly`, `stale`, `fixed`, `refused`, `unread`, `dryRun`, `clean`) |
 | `new-meta` | one `{"kind":"meta"}` per meta created (`path` of the source, `meta`, `guid`), the problems, `{"kind":"summary"}` (`verb`, `created`, `refused`) |
-| `move`, `duplicate`, `delete` | with `--dry-run`, one `{"kind":"step"}` per step (`step`: `Move`, `CopyFile`, `WriteFile`, `MakeFolder`, `Trash` or `RemoveEmptyFolder`; `path`, `to`); one `{"kind":"use"}` per user of what goes (`use`: `reference`, `path`, `row` or `code`; `path`, `where`: the field, or the line and column); one `{"kind":"left"}` per file that stays behind (`path`), `{"kind":"renamed"}` per primary asset whose copy gets another name (`name`, `to`), `{"kind":"note"}` per remark (`text`), `{"kind":"asset"}` per asset made or moved (`path`, `guid`), `{"kind":"problem"}` per reason it was not done (as `validate`'s), then `{"kind":"summary"}` (`verb`, `files`: the plan's steps; `dryRun`, `done`, `text`) |
+| `move`, `duplicate`, `delete` | with `--dry-run`, one `{"kind":"step"}` per step (`step`: `Move`, `CopyFile`, `WriteFile`, `MakeFolder`, `Trash` or `RemoveEmptyFolder`; `path`, `to`); one `{"kind":"use"}` per user of what goes (`use`: `reference`, `path`, `row` or `code`; `path`, `where`: the field, or the line and column); one `{"kind":"left"}` per file that stays behind (`path`), `{"kind":"renamed"}` per primary asset whose copy gets another name (`name`, `to`), `{"kind":"note"}` per remark (`text`), `{"kind":"asset"}` per asset made or moved (`path`, `guid`), `{"kind":"problem"}` per reason it was not done (as `validate`'s), then `{"kind":"summary"}` (`verb`, `files`: the plan's steps; `dryRun`, `done`, `text`, for `move` and `delete` in a project with code `note`: that paths in plain text are not found; and, where some of what was named was left out, `leftOut`: how much, with `done` false) |
 | `migrate` | per step, its own lines (`metas`: one `{"kind":"meta"}` per meta created or, with `--dry-run`, to create: `path`, `meta`, `guid`: `random` with `Safety.DerivedAutoGuids: false`, `dryRun`; `material-refs`: one `{"kind":"material"}` per file converted or to convert: `step`, `path`, `guid`, `from` (its version), `compared` (the defaults the reads agreed over), `completedColours`, `blendEnabled`, `dryRun`; `documents.material`: one `{"kind":"material"}` per file renamed or to rename: `step`, `path`, `to`, `guid`, `compared`, `name`, `nameIsStem`, `dryRun`, and one `{"kind":"hints"}` per referrer whose hints it refreshed: `step`, `path`, `dryRun`; `documents.input` (M10): one `{"kind":"omits"}` per file of which something is left out: `step`, `path`, `lines` (`"3: ..."`), `dryRun`, one `{"kind":"action"}` per action renamed or made: `step`, `path`, `to`, `guid`, `inputKind`, `name`, `nameIsStem`, `created`, `dryRun`, one `{"kind":"map"}` per map: `step`, `path`, `to`, `guid`, `actions`, `overrides`, `reordered`, `dryRun`, and its `hints` lines; `texture-colorspaces` (M8): one `{"kind":"texture"}` per meta written or to write: `step`, `path`, `meta`, `from` (its effective space before), `colorSpace`, `variants`, `dryRun`, and one `{"kind":"document"}` per document rewritten or to rewrite: `step`, `path`, `fields`, `dryRun`), then one `{"kind":"refused"}` per file it left for a person (`step`, `path`; for `metas` a file still without a meta), its problems, and `{"kind":"summary"}` (`step`, `root`: `/Project` or `/Engine`, `changed`: files written or to write, `refused`, `complete`, `recorded`, `skipped`, `waitsFor`, `dryRun`, and since M10 `parts`: one `{part, changed, refused, complete, recorded, skipped}` per part of `documents`, `[]` for every other step); with `--all`, a step the root records already is one summary with `skipped` true; a step a dry run did not preview is one summary with `skipped` true, `complete` false and `waitsFor` the step that would write first (`""` on every other summary) |
 | `resave` | `--metas`: one `{"kind":"meta"}` per meta rewritten, left broken or left newer (`path`, `rewritten`, `broken`, `newer`), the problems, `{"kind":"summary"}` (`verb`, `rewritten`, `canonical`, `broken`, `newer`); `--type`/`--redirected`: one `{"kind":"document"}` per document rewritten or left newer (`path`, `rewritten`, `newer`), a `{"kind":"problem"}` per document left as it is, then `{"kind":"summary"}` (`verb`, `mode`, `rewritten`, `canonical`, `newer`, `skipped`, `dropped`) |
 | `replace`, `consolidate`, `fix-hints`, `fix-references`, `prune-aliases` | one `{"kind":"step"}` per file that changes (`step`: `WriteFile`, `Trash`; `path`), for `replace` one `{"kind":"referrer"}` per referrer (`path`, `uses`, `refusal`: why it stays), one `{"kind":"left"}` per file that the one which goes was read with (`path`), one `{"kind":"note"}` per remark (`text`), one `{"kind":"problem"}` per reason of a refusal, `{"kind":"summary"}` (`verb`, `files`, `dryRun`, `done`, `text`) |

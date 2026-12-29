@@ -129,7 +129,7 @@ enum class ArgumentRole_E : uint8
 	for (const FString& argument : Context.Arguments)
 	{
 		std::optional<FString> path = Run.View().FindFolder(argument).has_value()
-			? std::optional(argument)
+			? std::optional(SpellAsOnDisk(*Run.Mounts, argument))
 			: ResolveFileArgument(Context, Verb, *Run.Mounts, argument, OutExit);
 		if (!path.has_value())
 		{

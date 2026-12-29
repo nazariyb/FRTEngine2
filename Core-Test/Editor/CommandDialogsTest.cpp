@@ -255,6 +255,48 @@ TEST(CommandDialogsTest, ADeletionSaysWhoUsesItAndOffersAReplacement)
 		<< "nothing can take the place of an image and a model";
 }
 
+// A folder says how much goes with it, in the title, which is there before the plan is. (Fails when it has the name alone.)
+TEST(CommandDialogsTest, TheDeletionOfAFolderSaysHowManyAssetsGo)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	SRegistryDelta delta;
+	for (uint32 number = 0u; number < 1200u; ++number)
+	{
+		registry_test::AddTexture(delta, FString::Format("/Project/Плитка/{}/Tile{}.png", number % 3u, number));
+	}
+	registry_test::AddTexture(delta, "/Project/Одна/Rock.png");
+	delta.FileUpserts.push_back(registry_test::MakeFile("/Project/Одна/Rock.png.meta"));
+	delta.FileUpserts.back().Class = EFileClass::Meta;
+	delta.FileUpserts.push_back(registry_test::MakeFile("/Project/Нотатки/план.txt"));
+	delta.FileUpserts.back().Class = EFileClass::Unclaimed;
+	world.Store.Commit(std::move(delta));
+	SAssetCommand command = world.Make(Delete);
+	command.Items = { { {}, "/Project/Плитка", {} } };
+	EXPECT_EQ(world.Show(command, {}).Title, "Delete 1 folder: Плитка (1,200 assets)");
+	command.Items.push_back({ {}, "/Project/Одна", {} });
+	command.Items.push_back({ world.IdOf(kBrick), {}, {} });
+	EXPECT_EQ(
+		world.Show(command, {}).Title,
+		"Delete 2 folders and 1 asset: Плитка (1,200 assets), Одна (1 asset), Цегла.png");
+	command.Items = { { {}, "/Project/Нотатки", {} } };
+	EXPECT_EQ(world.Show(command, {}).Title, "Delete 1 folder: Нотатки (no assets)");
+	command.Items = {
+		{ {}, "/Project/Нотатки", {} },
+		{ {}, "/Project/Одна", {} },
+		{ {}, "/Project/Плитка/0", {} },
+		{ {}, "/Project/Плитка/1", {} },
+		{ {}, "/Project/Плитка/2", {} }
+	};
+	EXPECT_EQ(
+		world.Show(command, {}).Title,
+		"Delete 5 folders: Нотатки (no assets), Одна (1 asset), 0 (400 assets) and 2 more (800 assets)");
+	command.Kind = Move;
+	command.Items.resize(1u);
+	command.Items.front().To = "/Project/Data/Нотатки";
+	EXPECT_EQ(world.Show(command, {}).Title, "Move 1 folder") << "nothing goes";
+}
+
 // A reference that finds another asset by the id ledger is not broken: the plan's note says where it leads.
 TEST(CommandDialogsTest, ADeletionCountsOnlyTheReferencesThatFindNothing)
 {
@@ -263,7 +305,7 @@ TEST(CommandDialogsTest, ADeletionCountsOnlyTheReferencesThatFindNothing)
 	const SAssetCommand command = world.Make(Delete, { kBrick });
 	const FString texts = "Paths written as plain text in code are not found.";
 	const FString bin = "The files go to the Recycle Bin. Undo brings them back.";
-	const FString along = "1 file that is no asset is deleted too";
+	const FString along = "'Duck0.bin' is no asset and is deleted too";
 	AssetCommandPlan_D plan;
 	plan.Uses = {
 		world.MakeUse("/Project/M_Floor.frt", "BaseColor"),
@@ -461,14 +503,19 @@ TEST(CommandDialogsTest, ReferencesAreReplacedInTheTickedFiles)
 		MakeChoice("/Project/M_Floor.frt", {}), MakeChoice("/Project/M_Wall.frt", {}),
 		MakeChoice("/Project/Data/Prices.csv:14", {}), MakeChoice("Source/Game.cpp:41", {})
 	};
-	plan.Choices[2].Refusal = "a CSV table";
-	plan.Choices[3].Refusal = "code";
+	plan.Choices[2].Refusal = "a CSV table is changed in a spreadsheet or a text editor";
+	plan.Choices[3].Refusal = "change it in your code editor";
 	EditorDialog_D dialog = world.Show(command, plan);
 	ASSERT_TRUE(dialog.Pick);
 	EXPECT_EQ(dialog.Pick->Before, "Replace Цегла.png with");
 	EXPECT_TRUE(dialog.Pick->bAbove);
 	EXPECT_EQ(dialog.Text, "in 2 files:");
-	EXPECT_EQ(dialog.Notes, (Names_T { "Cannot be changed: Prices.csv:14, Game.cpp:41." }));
+	EXPECT_EQ(
+		dialog.Notes,
+		(Names_T {
+			"Cannot be changed: Prices.csv:14. A CSV table is changed in a spreadsheet or a text editor.",
+			"Cannot be changed: Game.cpp:41. Change it in your code editor."
+		}));
 	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "(Replace the rest)", "Cancel" })) << "nothing is picked";
 	dialog.Pick->Picked = world.IdOf(kTree);
 	dialog.Lines[1].bSelected = false;
@@ -488,6 +535,14 @@ TEST(CommandDialogsTest, ReferencesAreReplacedInTheTickedFiles)
 
 	plan.Choices.erase(plan.Choices.begin(), plan.Choices.begin() + 2);
 	EXPECT_EQ(world.Show(command, plan).Buttons[0].Refusal, "None of them can be changed");
+	plan.Choices[1] = MakeChoice("/Project/Data/Ціни.csv:3", {});
+	plan.Choices[1].Refusal = plan.Choices[0].Refusal;
+	EXPECT_EQ(
+		world.Show(command, plan).Notes,
+		(Names_T {
+			"Cannot be changed: Prices.csv:14, Ціни.csv:3. A CSV table is changed in a spreadsheet or a text editor."
+		}))
+		<< "one reason is said once";
 	EXPECT_EQ(world.Show(command, {}).Buttons[0].Refusal, "Nothing refers to it") << "whatever is picked";
 }
 
@@ -932,6 +987,60 @@ TEST(CommandDialogsTest, ThePlanIsMadeAgainWhenTheProjectChangesAndTheChoicesSta
 	EXPECT_EQ(world.Requested.size(), 3u);
 }
 
+// What the user was asked about is another file by now: the question names it, for as long as it is open. A change of anything
+// else is no matter here. (Fails when the dialog that a new plan makes says nothing of why it is there.)
+TEST(CommandDialogsTest, TheQuestionNamesTheFilesThatChangedSinceItWasAsked)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	const auto save = [&world] (FStringView Path, uint64 Size)
+	{
+		SRegistryDelta delta;
+		registry_test::AddTexture(delta, Path);
+		delta.FileUpserts.back().Size = Size;
+		world.Store.Commit(std::move(delta));
+		world.Step(90u);   // a plan rests a while before the next one
+	};
+	const auto count = [&world] (FStringView Text)
+	{
+		return world.GetShown() != nullptr
+			? std::ranges::count(world.GetShown()->Notes, FString(Text))
+			: std::ptrdiff_t { -1 };
+	};
+	world.Dialogs.Open(world.Make(Delete, { kBrick, kTree }));
+	world.Step(5u);
+	ASSERT_NE(world.GetShown(), nullptr);
+	const Names_T asked = world.GetShown()->Notes;
+	save("/Project/Images/Новий.png", 5u);
+	EXPECT_EQ(world.Requested.size(), 2u);
+	EXPECT_EQ(world.GetShown()->Notes, asked) << "another file";
+	save(kBrick, 777u);
+	EXPECT_EQ(world.Requested.size(), 3u);
+	EXPECT_EQ(count("Changed since you asked: Цегла.png"), 1);
+	EXPECT_EQ(world.GetShown()->Notes.size(), asked.size() + 1u);
+	world.PressKey(ImGuiKey_LeftArrow);
+	save("/Project/Images/Новий.png", 6u);
+	EXPECT_EQ(count("Changed since you asked: Цегла.png"), 1)
+		<< "it is still another one than the one that was asked about";
+	save(kTree, 888u);
+	EXPECT_EQ(count("Changed since you asked: Дерево.png, Цегла.png"), 1);
+	EXPECT_EQ(world.GetShown()->Notes.size(), asked.size() + 1u);
+	world.PressKey(ImGuiKey_Escape);
+
+	// In a folder: what came, what went and what is another one.
+	SAssetCommand folder = world.Make(Delete);
+	folder.Items = { { {}, "/Project/Images", {} } };
+	world.Dialogs.Open(folder);
+	world.Step(5u);
+	ASSERT_NE(world.GetShown(), nullptr);
+	save("/Project/Images/А1.png", 5u);
+	save("/Project/Images/А2.png", 5u);
+	save(kBrick, 999u);
+	save(kTree, 999u);
+	EXPECT_EQ(count("Changed since you asked: А1.png, А2.png, Дерево.png and 1 more"), 1)
+		<< FString::Join(world.GetShown()->Notes, " | ").CStr();
+}
+
 TEST(CommandDialogsTest, WhatWasPickedAndIsGoneTakesNoPlace)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -1266,11 +1375,17 @@ TEST(CommandDialogsTest, APlanThatTakesLongIsWaitedForAndCanBeGivenUp)
 	world.bHoldPlans = true;
 	world.Dialogs.Open(world.Make(Delete, { kBrick }));
 	world.Step(5u);
+	EXPECT_EQ(world.Dialogs.GetPreparing(), "") << "most plans are there by now";
+	world.Step(10u);
+	EXPECT_EQ(world.Dialogs.GetPreparing(), "Preparing: Delete 1 asset: Цегла.png") << "the key was heard";
+	world.Step(40u);
 	EXPECT_FALSE(world.Queue.IsOpen()) << "nothing flashes up for a moment";
 	EXPECT_TRUE(world.Dialogs.IsWorking());
-	world.Step(20u);
+	EXPECT_EQ(world.Dialogs.GetPreparing(), "Preparing: Delete 1 asset: Цегла.png");
+	world.Step(10u);
 	ASSERT_NE(world.GetShown(), nullptr);
 	EXPECT_EQ(world.GetShown()->Text, "...");
+	EXPECT_EQ(world.Dialogs.GetPreparing(), "") << "the dialog says it now";
 	world.PressKey(ImGuiKey_Escape);
 	world.Step(2u);
 	EXPECT_FALSE(world.Dialogs.IsWorking());
@@ -1282,11 +1397,23 @@ TEST(CommandDialogsTest, APlanThatTakesLongIsWaitedForAndCanBeGivenUp)
 	// And one that comes in time takes the place of the waiting dialog.
 	world.bHoldPlans = true;
 	world.Dialogs.Open(world.Make(Delete, { kTree }));
-	world.Step(25u);
+	world.Step(65u);
 	ASSERT_NE(world.GetShown(), nullptr);
 	world.bHoldPlans = false;
 	world.Step(3u);
 	ASSERT_NE(world.GetShown(), nullptr);
 	EXPECT_EQ(world.GetShown()->Text, "Nothing uses it.");
+	world.PressKey(ImGuiKey_Escape);
+
+	// One that takes less than a second is not followed by a dialog that says so: the question comes at once.
+	world.bHoldPlans = true;
+	world.Dialogs.Open(world.Make(Delete, { kTree }));
+	world.Step(40u);
+	EXPECT_FALSE(world.Queue.IsOpen());
+	world.bHoldPlans = false;
+	world.Step(3u);
+	ASSERT_NE(world.GetShown(), nullptr);
+	EXPECT_EQ(world.GetShown()->Text, "Nothing uses it.");
+	EXPECT_EQ(world.Dialogs.GetPreparing(), "");
 }
 #endif

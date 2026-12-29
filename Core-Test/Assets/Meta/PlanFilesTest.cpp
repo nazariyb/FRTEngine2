@@ -127,6 +127,15 @@ void ExpectNoted (const AssetCommandOutcome_D& Outcome, FStringView Note)
 }
 
 
+// The meta of the asset Number as a merge leaves it whose two sides changed the labels.
+FString MakeConflictedMeta (uint8 Number)
+{
+	return FString::Format(
+		"FormatVersion: 1\nGuid: {}\nLabels:\n<<<<<<< HEAD\n  - Наша\n=======\n  - Їхня\n>>>>>>> гілка\n",
+		MakeId(Number).ToString());
+}
+
+
 // The planner of Command's kind, for a test that has to stand between it and the operation.
 bool PlanFiles (
 	const FileWorld_T& World,
@@ -789,6 +798,26 @@ TEST(PlanFilesTest, ARenameInTheCaseOnlyIsOneMoveAndRemembersNothing)
 	EXPECT_EQ(moves, 1u);
 }
 
+// Somebody types a path in another case, and the disk finds the file all the same: the plan names it as the disk does, and so
+// does the list of former paths. (Fails when only the file's own name is looked up on the disk, and not its folders.)
+TEST(PlanFilesTest, APathInAnotherCaseNamesTheFileAsTheDiskSpellsIt)
+{
+	FileWorld_T world("Як надруковано");
+	world.WriteProject();
+	world.Open();
+	const SAssetCommand command =
+		MakeCommand(AssetCommandKind_E::Move, { OfPath("/Project/МОДЕЛЬ/текстури/КОРА.png", "/Project/Кора.png") });
+	EXPECT_EQ(
+		GetSteps(world.Plan(command)),
+		(std::vector<FString> {
+			"Move /Project/Модель/Текстури/Кора.png -> /Project/Кора.png",
+			"Move /Project/Модель/Текстури/Кора.png.meta -> /Project/Кора.png.meta", "WriteFile /Project/Кора.png.meta"
+		}));
+	(void)world.Do(command);
+	EXPECT_EQ(
+		world.MetaOf("/Project/Кора.png").FormerPaths, std::vector<FString> { "/Project/Модель/Текстури/Кора.png" });
+}
+
 // The old name finds a renamed primary asset, by a reference as text too, and a scan says so (REF006); the name that it gets
 // again is taken out of the list, and an undo leaves neither. (Fails when FormerNames is not written.)
 TEST(PlanFilesTest, ARenamedPrimaryAssetIsStillFoundByItsOldName)
@@ -831,6 +860,85 @@ TEST(PlanFilesTest, ARenamedPrimaryAssetIsStillFoundByItsOldName)
 	world.Undo();
 	world.Undo();
 	EXPECT_EQ(DescribeDifference(before, world.Capture()), "") << "both lists are empty";
+}
+
+// In the middle of a merge a meta still has the markers of both sides: no command writes or moves it, or its file, or a folder
+// that it lies in, and whatever else the command names goes all the same. A deletion takes the file away, which ends the
+// conflict too. (Fails when the meta moves with its markers: the old path is recorded nowhere.)
+TEST(PlanFilesTest, WhatHasAConflictInItsMetaStaysAndTheOthersGo)
+{
+	FileWorld_T world("Злиття");
+	world.WriteProject();
+	const FString bow = "/Project/Зброя/Лук.frt";
+	world.Tree.Write(bow + ".meta", MakeConflictedMeta(4u));
+	world.Open();
+	const Files_D before = world.Capture();
+	constexpr FStringLiteral kWhy = "Лук.frt.meta has merge conflicts: resolve them first";
+	SAssetCommand label = MakeCommand(AssetCommandKind_E::SetMeta, { OfPath(bow) });
+	label.Edit.Op = reflect::EReflectedEditOp::AddKey;
+	label.Edit.FieldPath = "Labels.Нова";
+	const std::pair<const char*, SAssetCommand> alone[] = {
+		{ "move", MakeCommand(AssetCommandKind_E::Move, { OfPath(bow, "/Project/Нове/Лук.frt") }) },
+		{ "rename", MakeCommand(AssetCommandKind_E::Move, { OfPath(bow, "/Project/Зброя/Сагайдак.frt") }) },
+		{ "folder", MakeCommand(AssetCommandKind_E::Move, { OfPath("/Project/Зброя", "/Project/Нове/Зброя") }) },
+		{ "copy", MakeCommand(AssetCommandKind_E::Duplicate, { OfPath(bow) }) },
+		{ "copy of the folder", MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Project/Зброя") }) },
+		{ "label", label }
+	};
+	for (const auto& [name, command] : alone)
+	{
+		SCOPED_TRACE(name);
+		const AssetCommandPlan_D plan = world.Plan(command);
+		ASSERT_EQ(plan.Refusals.size(), 1u) << world.Describe(plan).CStr();
+		EXPECT_EQ(plan.Refusals[0].Message, kWhy);
+		EXPECT_EQ(world.Run(command).State, AssetCommandState_E::Refused);
+		EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+	}
+
+	// It is called by what it did, now and in the history.
+	const auto expectNote = [&] (const AssetCommandOutcome_D& Outcome, FStringView Done, FStringView Left)
+	{
+		EXPECT_EQ(Outcome.State, AssetCommandState_E::Applied) << world.Describe(Outcome).CStr();
+		EXPECT_EQ(Outcome.Text, FString::Format("{}. Note: {}. {} is left out.", Done, kWhy, Left));
+	};
+	const auto undo = [&world] (FStringView What)
+	{
+		EXPECT_EQ(world.Commands->WaitFor(world.Commands->Undo()).Text, FString::Format("Undid: {}.", What));
+	};
+	const AssetCommandOutcome_D moved = world.Run(MakeCommand(
+		AssetCommandKind_E::Move, { OfPath(bow, "/Project/Нове/Лук.frt"), OfAsset(1u, "/Project/Нове/Дерево.png") }));
+	expectNote(moved, "Moved Дерево.png to Нове", "Лук.frt");
+	EXPECT_EQ(moved.LeftOut, std::vector<FString> { bow });
+	EXPECT_TRUE(moved.Moved.empty()) << "whoever names the one that stayed by its path would follow it";
+	EXPECT_EQ(world.MetaOf("/Project/Нове/Дерево.png").Guid, MakeId(1u));
+	EXPECT_EQ(world.Tree.Read(bow + ".meta"), MakeConflictedMeta(4u));
+	undo("Move Дерево.png to Нове");
+	EXPECT_EQ(world.Commands->WaitFor(world.Commands->Redo()).Folders, std::vector<FString> { bow })
+		<< "what stayed is selected where it is";
+	undo("Move Дерево.png to Нове");
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+	expectNote(
+		world.Run(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Project/Зброя"), OfAsset(1u), OfAsset(5u) })),
+		"Duplicated 2 assets", "Зброя");
+	EXPECT_TRUE(world.Tree.Exists("/Project/Дерево_1.png"));
+	EXPECT_TRUE(world.Tree.Exists("/Project/Модель/Ящик_1.gltf"));
+	EXPECT_FALSE(world.Tree.Exists("/Project/Зброя_1"));
+	undo("Duplicate 2 assets");
+	label.Items = { OfPath(bow), OfAsset(1u) };
+	expectNote(world.Run(label), "Added Labels.Нова of Дерево.png", "Лук.frt");
+	EXPECT_EQ(world.MetaOf("/Project/Дерево.png").Labels, std::vector<FString> { "Нова" });
+	EXPECT_EQ(world.Tree.Read(bow + ".meta"), MakeConflictedMeta(4u));
+	undo("Add Labels.Нова of Дерево.png");
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+
+	EXPECT_TRUE(world.Plan(MakeCommand(AssetCommandKind_E::Delete, { OfPath(bow) })).Refusals.empty());
+	// One that comes from outside with a meta in that state stays outside.
+	const FString picture = world.WriteOutside("Клен.png", MakePngText(70u));
+	(void)world.WriteOutside("Клен.png.meta", MakeConflictedMeta(9u));
+	const AssetCommandPlan_D import =
+		world.Plan(MakeCommand(AssetCommandKind_E::Import, { OfPath(picture, "/Project/Клен.png") }));
+	ASSERT_EQ(import.Refusals.size(), 1u);
+	EXPECT_EQ(import.Refusals[0].Message, "Клен.png.meta has merge conflicts: resolve them first");
 }
 
 // Another asset that had the name too: the plan says what NAME003 will.
@@ -931,6 +1039,7 @@ TEST(PlanFilesTest, ADeletionNamesWhoWillMissTheFilesAndPutsThemInTheTrash)
 {
 	FileWorld_T world("Кошик");
 	world.WriteProject();
+	world.Tree.Write("/Project/Зброя/нотатки.txt", "x");
 	world.Open();
 	const SAssetCommand rifle = MakeCommand(AssetCommandKind_E::Delete, { OfAsset(2u) });
 	EXPECT_EQ(
@@ -956,6 +1065,10 @@ TEST(PlanFilesTest, ADeletionNamesWhoWillMissTheFilesAndPutsThemInTheTrash)
 		world.Plan(MakeCommand(AssetCommandKind_E::Delete, { OfPath("/Project/Модель") }));
 	EXPECT_EQ(folder.Notes, std::vector<FString> { "3 files that are no assets are deleted too" })
 		<< "the buffer, the rules and a file that nothing reads";
+	EXPECT_EQ(
+		world.Plan(MakeCommand(AssetCommandKind_E::Delete, { OfPath("/Project/Зброя") })).Notes,
+		std::vector<FString> { "'нотатки.txt' is no asset and is deleted too" })
+		<< "one alone has its name";
 	EXPECT_EQ(
 		GetUses(world.Plan(MakeCommand(AssetCommandKind_E::Delete, { OfPath("/Project/Зброя") }))),
 		std::vector<FString> {})
@@ -1203,7 +1316,7 @@ TEST(PlanFilesTest, ACopyThatCannotSayWhatItIsIsRefusedAndOneThatCannotBeChanged
 	FileWorld_T world("Зламані копії");
 	world.WriteProject();
 	world.Tree.Write("/Project/Зламане/а.png", MakePngText(1u));
-	world.Tree.Write("/Project/Зламане/а.png.meta", "<<<<<<< HEAD\nFormatVersion: 1\n");
+	world.Tree.Write("/Project/Зламане/а.png.meta", "FormatVersion: 1\nLabels: [ 1\n");
 	world.Tree.Write("/Project/Новіше/б.png", MakePngText(2u));
 	world.Tree.Write(
 		"/Project/Новіше/б.png.meta", FString::Format("FormatVersion: 99\nGuid: {}\n", MakeId(20u).ToString()));
@@ -1488,6 +1601,71 @@ TEST(PlanFilesTest, WhatThePlanHadToSayIsSaidWhenItIsDone)
 	EXPECT_EQ(copy.Problems.size(), 2u) << "its buffer neither";
 }
 
+// A file that no importer takes is copied and is in no list of the assets: the line about the import says so, once for the
+// files of one kind, and for a table how it becomes one. What a model needs beside it is no such file, whether it is imported
+// alone or with its folder. (Fails when the import says only how many files it brought.)
+TEST(PlanFilesTest, AnImportNamesTheFilesThatWillBeNoAssets)
+{
+	FileWorld_T world("Не ресурси");
+	world.WriteProject();
+	const FString picture = world.WriteOutside("Клен.png", MakePngText(70u));
+	const FString prices = world.WriteOutside("Ціни.csv", "Name,Price\nМеч,3\n");
+	const FString table = world.WriteOutside("Стіл.gltf", MakeGltfText("Стіл.bin", "Дошки/Дуб.png"));
+	(void)world.WriteOutside("Стіл.bin", "abcd");
+	(void)world.WriteOutside("Дошки/Дуб.png", MakePngText(30u));
+	(void)world.WriteOutside("Тека/Крісло.gltf", MakeGltfText("Крісло.bin", "Дуб.png"));
+	(void)world.WriteOutside("Тека/Крісло.bin", "abcd");
+	(void)world.WriteOutside("Тека/Дуб.png", MakePngText(31u));
+	(void)world.WriteOutside("Тека/б.docx", "б");
+	(void)world.WriteOutside("Тека/а.DOCX", "а");
+	world.Open();
+	const FString csv =
+		"nothing imports 'Ціни.csv', so it is no asset: a CSV table needs a rule that names its row type "
+		"(Docs/Assets.md, \"A CSV file as a table\")";
+	const AssetCommandOutcome_D two = world.Run(MakeCommand(
+		AssetCommandKind_E::Import, { OfPath(picture, "/Project/Клен.png"), OfPath(prices, "/Project/Ціни.csv") }));
+	EXPECT_EQ(two.State, AssetCommandState_E::Applied) << world.Describe(two).CStr();
+	EXPECT_EQ(two.Text, FString::Format("Imported 2 files. Note: {}.", csv));
+	EXPECT_TRUE(world.Tree.Exists("/Project/Ціни.csv"));
+
+	const AssetCommandPlan_D model =
+		world.Plan(MakeCommand(AssetCommandKind_E::Import, { OfPath(table, "/Project/Меблі/Стіл.gltf") }));
+	EXPECT_EQ(model.Notes, std::vector<FString> {}) << "its buffer comes with it";
+	const AssetCommandPlan_D folder =
+		world.Plan(MakeCommand(AssetCommandKind_E::Import, { OfPath(world.GetOutside("Тека"), "/Project/Тека") }));
+	EXPECT_EQ(folder.Notes, std::vector<FString> { "nothing imports 'а.DOCX' and 1 more, so they are no assets" });
+
+	// A rule of the folder where it goes makes it one.
+	world.Tree.Write(
+		"/Project/Таблиці/Assets.yml",
+		"FormatVersion: 1\nRules:\n  - { Match: \"*.csv\", Importer: DataTable.Csv, Settings: { RowType: FilesTest.Loot } }\n");
+	EXPECT_EQ(
+		world.Plan(MakeCommand(AssetCommandKind_E::Import, { OfPath(prices, "/Project/Таблиці/Ціни.csv") })).Notes,
+		std::vector<FString> {});
+}
+
+// The buffer of a model that the project has already is read by that model, whether it is there or was missing until now.
+// (Fails when only the models of the same import count: the line calls it a file that nothing imports.)
+TEST(PlanFilesTest, AnImportedFileThatAModelOfTheProjectReadsIsNotCalledUnused)
+{
+	FileWorld_T world("Буфер");
+	world.WriteProject();
+	world.WriteAsset("/Project/Меблі/Стіл.gltf", MakeGltfText("Стіл.bin", "../Дерево.png"), 9u);
+	const FString buffer = world.WriteOutside("буфер.bin", "abcd");
+	world.Open();
+	const auto importTo = [&] (FStringView To)
+	{
+		return world.Run(MakeCommand(AssetCommandKind_E::Import, { OfPath(buffer, To, OnTaken_E::ReplaceContents) }))
+			.Text;
+	};
+	EXPECT_EQ(importTo("/Project/Модель/Ящик.bin"), "Imported буфер.bin.");
+	EXPECT_EQ(world.Tree.Read("/Project/Модель/Ящик.bin"), "abcd");
+	EXPECT_EQ(importTo("/Project/Меблі/Стіл.bin"), "Imported буфер.bin.");
+	EXPECT_EQ(
+		importTo("/Project/Меблі/Інше.bin"),
+		"Imported буфер.bin. Note: nothing imports 'Інше.bin', so it is no asset.");
+}
+
 // A neighbour that two models share comes with the one that is imported, when the other is refused. (Fails when a refused line
 // keeps the places that it had taken before the refusal.)
 TEST(PlanFilesTest, ARefusedModelTakesNoSharedNeighbourAway)
@@ -1505,6 +1683,7 @@ TEST(PlanFilesTest, ARefusedModelTakesNoSharedNeighbourAway)
 		AssetCommandKind_E::Import,
 		{ OfPath(broken, "/Project/Меблі/Стіл.gltf"), OfPath(whole, "/Project/Меблі/Стілець.gltf") }));
 	EXPECT_TRUE(outcome.Text.Contains("cannot be read: mend it first")) << outcome.Text.CStr();
+	EXPECT_EQ(outcome.LeftOut, std::vector<FString> { broken });
 	EXPECT_FALSE(world.Tree.Exists("/Project/Меблі/Стіл.gltf"));
 	EXPECT_TRUE(world.Tree.Exists("/Project/Меблі/Стілець.gltf"));
 	EXPECT_TRUE(world.Tree.Exists("/Project/Меблі/Клен.png"));

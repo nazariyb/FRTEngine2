@@ -46,6 +46,14 @@ namespace frt::assets
 // The meta layout this build reads in full and writes. A newer one is read, never written (bNewerFormat).
 inline constexpr uint32 SupportedMetaFormatVersion = 1u;
 
+/**
+ * The first line of Text that git wrote into it when a merge found two versions of a place, from 1; 0: there is none. Who tells
+ * of a file that does not parse asks this first: each of the two sides may be right, and what the parser says is about neither.
+ */
+[[nodiscard]] FRT_CORE_API uint32 FindConflictLine (FStringView Text) noexcept;
+// "has merge conflicts (line 12)"
+[[nodiscard]] FRT_CORE_API FString DescribeConflict (uint32 Line);
+
 // Replaces Out with what Bytes hold. Never fails as a call: a bad file is State Broken and says why.
 FRT_CORE_API void ParseMeta (FStringView Bytes, SMetaParseResult& Out);
 

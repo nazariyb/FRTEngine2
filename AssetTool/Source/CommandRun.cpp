@@ -131,14 +131,30 @@ FString GetTextWithoutNote (const assets::AssetCommandOutcome_D& Outcome)
 	return FString(Outcome.Text.View().Left(std::min(note, Outcome.Text.Len())));
 }
 
-void PrintSummary (const CCommandletContext& Context, FStringView Verb, size_t Files, bool bDone, FStringView Text)
+void PrintSummary (
+	const CCommandletContext& Context,
+	FStringView Verb,
+	size_t Files,
+	bool bDone,
+	FStringView Text,
+	FStringView Note,
+	size_t LeftOut)
 {
-	Context.PrintJson(CJsonObject()
-		.AddString("kind", "summary")
+	CJsonObject summary;
+	summary.AddString("kind", "summary")
 		.AddString("verb", Verb)
 		.AddUInt("files", Files)
 		.AddBool("dryRun", Context.HasOption("dry-run"))
 		.AddBool("done", bDone)
-		.AddString("text", Text));
+		.AddString("text", Text);
+	if (!Note.IsEmpty())
+	{
+		summary.AddString("note", Note);
+	}
+	if (LeftOut != 0u)
+	{
+		summary.AddUInt("leftOut", LeftOut);
+	}
+	Context.PrintJson(summary);
 }
 }

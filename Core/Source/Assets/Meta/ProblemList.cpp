@@ -1022,8 +1022,11 @@ private:
 		item.Asset = use->Resolved;
 		item.From = FString::Format("{}:{}:{}", use->File, use->Line, use->Column);
 		item.To = use->Path;
-		SProblemFixIt& fix = Add(EProblemFixKind::Apply, "Write its GUID",
-			FString::Format("writes the asset's GUID and path into {}: undo it in your code editor", Problem.File),
+		const bool bPathOnly = use->Guid.IsValid() && use->Guid == use->Resolved.Guid;
+		SProblemFixIt& fix = Add(EProblemFixKind::Apply, bPathOnly ? "Write its path" : "Write its GUID",
+			FString::Format(
+				"writes the asset's {} into {}: undo it in your code editor",
+				bPathOnly ? "path of today" : "GUID and path", Problem.File),
 			MakeCommand(AssetCommandKind_E::PinCodeUse, std::move(item)));
 		if (const FString refusal = ExplainNoPin(*Context.View, use->Resolved);
 			fix.Disabled.IsEmpty() && !refusal.IsEmpty())

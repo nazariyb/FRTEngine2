@@ -354,6 +354,25 @@ TEST_F(CodeUsesTest_T, ThePinWritesTheNamesOfTodayAndNoOtherByteOfTheFile)
 	EXPECT_FALSE(Check(after[1]).has_value());
 }
 
+// The GUID was right all the time, and the path is what was written: the notice says that. With one use among them whose GUID
+// was not there, it says as much as before. (Fails when every pin is told of in the same words.)
+TEST_F(CodeUsesTest_T, ThePinOfAnOldPathSaysThatItWroteThePath)
+{
+	WriteSource("Гра.cpp", GuidForm(kRock, kOldRockPath) + ";\n");
+	WriteSource("Меню.cpp", GuidForm(kRock, kOldRockPath) + ";\n" + PathForm("/Project/Дані/Пісок.bin") + ";\n");
+	StartRegistry();
+	const std::vector<CodeUse_D> uses = Find();
+	ASSERT_EQ(uses.size(), 3u);
+	const CodePin_D path[] = { PinOf(uses[0]) };
+	CodePinResult_D result = PinCodeUses(Registry->Live(), path);
+	EXPECT_EQ(result.Notice, "Wrote the new path into Гра.cpp: undo it in your code editor");
+	EXPECT_EQ(ReadSource("Гра.cpp"), GuidForm(kRock, kRockPath) + ";\n");
+	const CodePin_D both[] = { PinOf(uses[1]), PinOf(uses[2]) };
+	result = PinCodeUses(Registry->Live(), both);
+	EXPECT_EQ(result.Pinned.size(), 2u) << DescribeDiagnostics(result.Refused).CStr();
+	EXPECT_EQ(result.Notice, "Меню.cpp written: undo it in your code editor");
+}
+
 TEST_F(CodeUsesTest_T, AFileIsWrittenWithAllItsPinsOrWithNone)
 {
 	const FString text = PathForm(kRockPath) + ";\n" + PathForm("/Project/Дані/Пісок.bin") + ";\n";

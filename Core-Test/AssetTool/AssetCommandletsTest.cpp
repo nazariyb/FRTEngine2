@@ -255,3 +255,107 @@ TEST_F(AssetCommandletsTest_T, AFileDoesNotGetTheNameThatWasMeantForAFolder)
 	}
 	EXPECT_EQ(ReadContent(), before);
 }
+
+// The drive finds a file by its name in any case, and what the verb means is that file, by the names that it and its folders
+// have there. Only a new name that differs from the old one in its case alone is one: somebody renames it so on purpose.
+// (Fails when the file and its list of former paths take over what was typed.)
+TEST_F(AssetCommandletsTest_T, APathInAnotherCaseKeepsTheNamesThatAreOnTheDisk)
+{
+	WriteAsset("Склад/Глина.bin", "7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061");
+	const auto expect = [this] (std::vector<FString> Arguments, FStringView File, FStringView Former)
+	{
+		const test::SProcessResult result = Run(Arguments);
+		EXPECT_EQ(result.ExitCode, 0) << result.Output.CStr() << result.Errors.CStr();
+		const std::map<FString, FString> files = ReadContent();
+		const FString meta = FString::Format("{}.meta", File);
+		ASSERT_TRUE(files.contains(FString(File)) && files.contains(meta)) << FString(File).CStr() << '\n'
+			<< result.Output.CStr();
+		EXPECT_TRUE(Former.IsEmpty() || files.at(meta).Contains(FString::Format("  - {}\n", Former)))
+			<< files.at(meta).CStr();
+	};
+	expect({ "move", "content/ДАНІ/камінь.BIN", "/project/СКЛАД" }, "Склад/Камінь.bin", "/Project/Дані/Камінь.bin");
+	expect(
+		{ "move", "/project/склад/КАМІНЬ.bin", "/project/ДАНІ/Скеля.bin" }, "Дані/Скеля.bin",
+		"/Project/Склад/Камінь.bin");
+	expect(
+		{ "move", "/project/ДАНІ/скеля.bin", "/project/дані/СКЕЛЯ.bin" }, "Дані/СКЕЛЯ.bin",
+		"/Project/Склад/Камінь.bin");
+	expect({ "duplicate", "content/дані/пісок.BIN", "--to=/PROJECT/СКЛАД/" }, "Склад/Пісок.bin", "");
+	const test::SProcessResult gone = Run({ "delete", "/project/ДАНІ/пісок.BIN", "--dry-run" });
+	EXPECT_EQ(gone.ExitCode, 0) << gone.Output.CStr() << gone.Errors.CStr();
+	EXPECT_TRUE(gone.Output.Contains(" /Project/Дані/Пісок.bin")) << gone.Output.CStr();
+}
+
+// One of two whose meta is in the middle of a merge stays, and the other goes. Whoever goes by the exit code or by the last
+// line of --json hears that not all of it was done, from a dry run too. (Fails when the verb says that it moved both.)
+TEST_F(AssetCommandletsTest_T, WhatIsLeftOutIsNotReportedAsDone)
+{
+	Tree->WriteProjectContent(
+		"Дані/Пісок.bin.meta",
+		FString::Format(
+			"FormatVersion: 1\nGuid: {}\nLabels:\n<<<<<<< HEAD\n  - Наша\n=======\n  - Їхня\n>>>>>>> гілка\n", kSand));
+	constexpr FStringLiteral kNote = "Пісок.bin.meta has merge conflicts: resolve them first. Пісок.bin is left out";
+	std::vector<FString> arguments = {
+		"move", "/Project/Дані/Камінь.bin", "/Project/Дані/Пісок.bin", "/Project/Склад/", "--dry-run", "--json"
+	};
+	const test::SProcessResult plan = Run(arguments);
+	EXPECT_EQ(plan.ExitCode, 1) << plan.Output.CStr();
+	EXPECT_TRUE(plan.Output.Contains(kNote)) << plan.Output.CStr();
+	EXPECT_TRUE(plan.Output.Contains("\"done\":false") && plan.Output.Contains("\"leftOut\":1")) << plan.Output.CStr();
+
+	arguments.resize(4u);
+	const test::SProcessResult moved = Run(arguments);
+	EXPECT_EQ(moved.ExitCode, 1) << moved.Output.CStr();
+	EXPECT_TRUE(moved.Output.Contains(kNote)) << moved.Output.CStr();
+	EXPECT_TRUE(moved.Output.Contains("Moved Камінь.bin to Склад")) << moved.Output.CStr();
+	EXPECT_TRUE(ReadContent().contains("Склад/Камінь.bin") && ReadContent().contains("Дані/Пісок.bin"));
+
+	const test::SProcessResult copied =
+		Run({ "duplicate", "/Project/Склад/Камінь.bin", "/Project/Дані/Пісок.bin", "--json" });
+	EXPECT_EQ(copied.ExitCode, 1) << copied.Output.CStr();
+	EXPECT_TRUE(copied.Output.Contains("\"text\":\"Duplicated Камінь.bin.\",\"leftOut\":1}")) << copied.Output.CStr();
+	const test::SProcessResult whole = Run({ "duplicate", "/Project/Склад/Камінь.bin", "--json" });
+	EXPECT_EQ(whole.ExitCode, 0) << whole.Output.CStr();
+	EXPECT_FALSE(whole.Output.Contains("leftOut")) << whole.Output.CStr();
+}
+
+// What the source code names in FRT_ASSET is found; a path that it has as mere text is not, which whoever moves or deletes a
+// file has to know. A project without code hears nothing of it. (Fails when only the editor's dialogs say it.)
+TEST_F(AssetCommandletsTest_T, WhereThereIsCodeTheVerbsSayThatPathsInPlainTextAreNotFound)
+{
+	constexpr FStringLiteral kSentence = "Paths written as plain text in code are not found.";
+	const auto count = [] (const FString& Output)
+	{
+		uint32 found = 0u;
+		for (uint32 at = Output.View().Find(kSentence); at != FStringView::NotFound;
+			at = Output.View().Find(kSentence, at + kSentence.Len()))
+		{
+			++found;
+		}
+		return found;
+	};
+	const std::vector<FString> move = { "move", "/Project/Дані/Камінь.bin", "/Project/Скеля.bin", "--dry-run" };
+	const std::vector<FString> remove = { "delete", "/Project/Дані/Камінь.bin", "--dry-run" };
+	EXPECT_EQ(count(Run(move).Output), 0u);
+	test::rules::WriteFile(
+		Tree->Tree.ProjectDir() / "Source" / FStringView("Гра.cpp").ToPath(),
+		"const char* path = \"/Project/Дані/Камінь.bin\";\n");
+	for (std::vector<FString> arguments : { move, remove })
+	{
+		SCOPED_TRACE(arguments[0].CStr());
+		const test::SProcessResult text = Run(arguments);
+		EXPECT_EQ(text.ExitCode, 0) << text.Errors.CStr();
+		EXPECT_EQ(count(text.Output), 1u) << text.Output.CStr();
+		arguments.push_back("--json");
+		const test::SProcessResult json = Run(arguments);
+		EXPECT_EQ(json.ExitCode, 0) << json.Errors.CStr();
+		EXPECT_EQ(count(json.Output), 1u) << json.Output.CStr();
+		EXPECT_TRUE(json.Output.Contains(FString::Format("nothing written (a dry run)\",\"note\":\"{}\"}}", kSentence)))
+			<< json.Output.CStr();
+	}
+	EXPECT_EQ(count(Run({ "duplicate", "/Project/Дані/Камінь.bin", "--dry-run" }).Output), 0u)
+		<< "nothing of what is there changes";
+	const test::SProcessResult moved = Run({ "move", "/Project/Дані/Камінь.bin", "/Project/Скеля.bin" });
+	EXPECT_EQ(moved.ExitCode, 0) << moved.Errors.CStr();
+	EXPECT_EQ(count(moved.Output), 1u) << moved.Output.CStr();
+}

@@ -9,6 +9,7 @@
 #include "Asserts.h"
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/MetaTypes.h"
 #include "Assets/Registry/QueryEngine.h"
@@ -639,6 +640,11 @@ public:
 		SDiagnostic parseError;
 		if (!reflect::ParseYaml(Text, tree, &parseError))
 		{
+			if (const uint32 conflict = FindConflictLine(Text); conflict != 0u)
+			{
+				Error(conflict, 1u, DescribeConflict(conflict));
+				return nullptr;
+			}
 			Error(parseError.Line, parseError.Column, FString::Format("not valid YAML: {}", parseError.Message));
 			return nullptr;
 		}
@@ -4503,6 +4509,21 @@ SSafetySwitches ReadSafetyOfRuleFile (const std::filesystem::path& Path)
 	return file != nullptr ? file->GetData().Safety : SSafetySwitches {};
 }
 
+
+namespace
+{
+// How the .csv files of Folder become tables: the smallest rule that does it, and the file that takes it.
+[[nodiscard]] FString DescribeTableRule (FStringView Folder)
+{
+	return FString::Format(
+		": a CSV table needs a rule that names its row type, such as `Rules: [ {{ Match: \"*.csv\", Importer: "
+		"DataTable.Csv, Settings: {{ RowType: Game.PropRow }} }} ]` in {}/Assets.yml, whose first line is "
+		"`FormatVersion: 1` (Docs/Assets.md, \"A CSV file as a table\")",
+		ToDisplayText(Folder));
+}
+}
+
+
 std::vector<SDiagnostic> ReportUnclaimedFiles (std::span<const SUnclaimedFile> Files)
 {
 	struct SGroup
@@ -4573,8 +4594,9 @@ std::vector<SDiagnostic> ReportUnclaimedFiles (std::span<const SUnclaimedFile> F
 		{
 			const uint32 dot = example.SplitLast('.').Left.Len();
 			diagnostic.Message = FString::Format(
-				"no importer for {} under {} ({}); list them in Scan.Quiet if they are not assets",
-				ToDisplayText(example.RightChop(dot)), ToDisplayText(group.Folder), count);
+				"no importer for {} under {} ({}){}; list them in Scan.Quiet if they are not assets",
+				ToDisplayText(example.RightChop(dot)), ToDisplayText(group.Folder), count,
+				group.FoldedExtension == ".csv" ? DescribeTableRule(group.Folder) : FString());
 		}
 		diagnostics.push_back(std::move(diagnostic));
 	}

@@ -1754,6 +1754,28 @@ TEST_F(AssetToolRegistryTest, TheReferenceVerbsWriteWhatTheyPlannedAndTellEachTh
 	EXPECT_EQ(CountIn(lost, "The # comments go in '/Project/Materials/Стіна.frt'"), 1u) << lost.CStr();
 }
 
+// A verb that takes a file or a folder takes it in any case that the drive does. (Fails when a folder in another case is one
+// that is not there, or a file in another case one that has nothing to change.)
+TEST_F(AssetToolRegistryTest, APathInAnotherCaseIsThatOfTheFileOnTheDisk)
+{
+	const std::filesystem::path content = ProjectDir / "Content";
+	const std::filesystem::path wall = content / FStringView("Materials/Стіна.frt").ToPath();
+	const FString old = FString::Format(
+		"$type: frt.Material\n$version: 4\nalbedo:\n  texture: {{ $asset: {}, path: /Project/Textures/Мох.png }}\n",
+		Metas[1].Guid);
+	WriteText(
+		content / FStringView("Materials/Стіна.frt.meta").ToPath(),
+		"FormatVersion: 1\nGuid: 8f3b4c5d6e7f4a8b9c0d1e2f3a4b5c6d\n");
+	for (const char* const scope : { "/project/MATERIALS", "content/materials/СТІНА.frt" })
+	{
+		WriteText(wall, old);
+		const test::SProcessResult result = RunOnProject({ "fix-hints", scope });
+		EXPECT_EQ(result.ExitCode, 0) << result.Output.CStr() << result.Errors.CStr();
+		EXPECT_TRUE(platform::ReadFileText(wall).value_or(FString()).Contains("/Project/Textures/Трава.png"))
+			<< scope << ": " << result.Output.CStr();
+	}
+}
+
 // An argument that names nothing that a verb can use is an error of the arguments, for every verb that makes a command, and it
 // is told once: a GUID that another asset took over, one that nothing has, a path where nothing is, and an asset of another
 // mount than the run's. (Fails when a verb leaves one of them to the command, which refuses it with exit code 1.)
@@ -1892,6 +1914,29 @@ TEST_F(AssetToolRegistryTest, ExplainNamesTheRuleFileAndLineOfEveryValue)
 
 	EXPECT_EQ(RunOnProject({ "explain", "/Nowhere/x.png" }).ExitCode, 2);
 	EXPECT_EQ(RunOnProject({ "explain", FString::FromPath(Dir) }).ExitCode, 2);
+}
+
+// Whoever mistypes a path must not take the answer for one about a file that is there; who asks what a file would become
+// gets it all the same. (Fails when the path is explained like any other, with exit code 0.)
+TEST_F(AssetToolRegistryTest, ExplainSaysFirstThatNoFileIsThere)
+{
+	const test::SProcessResult text = RunOnProject({ "explain", "/Project/Textures/Каміння.png" });
+	EXPECT_EQ(text.ExitCode, 2) << text.Errors.CStr();
+	EXPECT_TRUE(
+		text.Output.StartsWith("no file is at /Project/Textures/Каміння.png: this is what the rules would make of one"))
+		<< text.Output.CStr();
+	EXPECT_TRUE(text.Output.Contains("importer  Texture")) << text.Output.CStr();
+	for (const bool bThere : { false, true })
+	{
+		const test::SProcessResult json =
+			RunOnProject({ "explain", bThere ? "/project/textures/КАМІНЬ.png" : "Content/Каміння.png", "--json" });
+		EXPECT_EQ(json.ExitCode, bThere ? 0 : 2) << json.Errors.CStr();
+		const std::vector<reflect::CDataTree> lines = ParseJsonLines(json.Output);
+		ASSERT_EQ(lines.size(), 1u) << json.Output.CStr();
+		EXPECT_EQ(lines[0].Find("exists").AsBool(), bThere) << json.Output.CStr();
+		EXPECT_EQ(JsonText(lines[0], "path"), bThere ? "/Project/Textures/Камінь.png" : "/Project/Каміння.png");
+	}
+	EXPECT_EQ(RunOnProject({ "explain", "/Project/Textures" }).ExitCode, 2) << "a folder is no file";
 }
 
 // status and scan exit with 1 on an error-severity problem (a malformed rule file's RULE001); list-rules --json is

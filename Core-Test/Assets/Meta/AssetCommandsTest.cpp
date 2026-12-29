@@ -361,8 +361,7 @@ TEST(AssetCommandsTest, AMetaSpelledInAnotherCaseMovesAlongAndTakesTheAssetsCase
 TEST(AssetCommandsTest, ABrokenMetaMovesUnchangedWithAWarning)
 {
 	CWriterTree tree("Зламаний");
-	const FStringView broken =
-		"<<<<<<< HEAD\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n=======\nGuid: 6d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n>>>>>>> b\n";
+	const FStringView broken = "Guid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nGuid: 6d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n";
 	tree.Write("/Project/a.png", "png");
 	tree.Write("/Project/a.png.meta", broken);
 	const std::vector<SAssetMove> move = { SAssetMove { "/Project/a.png", "/Project/b.png", {} } };
@@ -372,6 +371,24 @@ TEST(AssetCommandsTest, ABrokenMetaMovesUnchangedWithAWarning)
 	EXPECT_EQ(result.Problems[0].Severity, ESeverity::Warning);
 	EXPECT_EQ(tree.Read("/Project/b.png.meta"), broken);
 	EXPECT_EQ(result.Op.PlannedGuids.size(), 2u) << "the salvaged GUIDs are what the move keeps";
+}
+
+// The version control system knows the file by the path that it had when the merge began. (Fails when the meta moves with the
+// lines of both sides in it.)
+TEST(AssetCommandsTest, AMetaInTheMiddleOfAMergeStaysWithItsFile)
+{
+	CWriterTree tree("Злиття");
+	const FStringView conflicted =
+		"<<<<<<< HEAD\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n=======\nGuid: 6d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n>>>>>>> b\n";
+	tree.Write("/Project/a.png", "png");
+	tree.Write("/Project/a.png.meta", conflicted);
+	const std::vector<SAssetMove> move = { SAssetMove { "/Project/a.png", "/Project/b.png", {} } };
+	const SAssetCommandResult result = MoveAssets(*tree.Writer, move);
+	EXPECT_FALSE(result.IsOk());
+	ASSERT_EQ(result.Problems.size(), 1u);
+	EXPECT_EQ(result.Problems[0].Message, "a.png.meta has merge conflicts: resolve them first");
+	EXPECT_FALSE(tree.Exists("/Project/b.png"));
+	EXPECT_EQ(tree.Read("/Project/a.png.meta"), conflicted);
 }
 
 // This build would write a newer engine's meta in its own, older layout: a move carries it as it is, and a dedupe of it

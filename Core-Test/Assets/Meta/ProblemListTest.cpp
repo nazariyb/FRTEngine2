@@ -1986,7 +1986,11 @@ TEST(ProblemList, AFixItsCommandNamesWhatItsProblemIsAbout)
 			"OldSize: 3\nSize: 4\n",
 			GuidC, kUnknownGuid));
 	test::rules::WriteFile(
-		tree.Tree.ProjectDir() / "Source" / "Game.cpp", "\nauto a = FRT_ASSET(\"/Project/Textures/Камінь.png\");\n");
+		tree.Tree.ProjectDir() / "Source" / "Game.cpp",
+		FString::Format(
+			"\nauto a = FRT_ASSET(\"/Project/Textures/Камінь.png\");\n"
+			"auto b = FRT_ASSET(\"{}\", \"/Project/Textures/Іржа.png\");\n",
+			GuidB));
 	FixWorld_T world(tree, project.Vcs);
 	ASSERT_TRUE(world.Rig.bOpened);
 	ASSERT_TRUE(world.Run([&] { return world.Uses->GetSnapshot() != nullptr; }));
@@ -2043,6 +2047,16 @@ TEST(ProblemList, AFixItsCommandNamesWhatItsProblemIsAbout)
 	ASSERT_EQ(pin.Command.Items.size(), 1u);
 	EXPECT_EQ(pin.Command.Items[0].Asset, (SAssetId { MakeGuid(GuidA), 0u }));
 	EXPECT_TRUE(pin.Command.Items[0].From.EndsWith("/Source/Game.cpp:2:10")) << pin.Command.Items[0].From.CStr();
+
+	// The second one has its GUID: the button is about what it does write.
+	const SProblemEntry* const moved = Find(world.Entries, Ref006, "/Project");
+	ASSERT_NE(moved, nullptr) << Describe(world.Entries).CStr();
+	const SProblemFixIt path = world.FindFix(*moved, "Write its path");
+	EXPECT_EQ(path.Label, "Write its path") << DescribeFixes(GetProblemFixIts(*moved, world.Context())).CStr();
+	EXPECT_EQ(path.Text, "writes the asset's path of today into Source/Game.cpp: undo it in your code editor");
+	EXPECT_EQ(path.Command.Kind, AssetCommandKind_E::PinCodeUse);
+	ASSERT_EQ(path.Command.Items.size(), 1u);
+	EXPECT_EQ(path.Command.Items[0].Asset, (SAssetId { MakeGuid(GuidB), 0u }));
 }
 
 // The label of a sub-asset is in the document alone: the registry knows only the id that was made of it.
