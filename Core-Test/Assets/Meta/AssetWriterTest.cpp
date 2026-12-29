@@ -15,7 +15,9 @@
 // made for it (an orphan meta is still rewritten), a replay keeps a meta that arrived after the crash and never adds
 // it, a create keeps a meta that lands between plan and write (and the op that left it fails stale), a case-sensitive
 // mount pairs a meta by the fold and takes no folder for a file, and an op planned before Run finished an earlier one
-// is given back to be planned again.
+// is given back to be planned again. An asset whose GUID another meta was to take over stays when that meta was left as it
+// is, on the first run and on a replay; a write keeps what the program that held its file saved; a refused op whose journal
+// somebody holds never runs later.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -26,6 +28,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -33,6 +36,7 @@
 #include <utility>
 #include <vector>
 
+#include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/OpJournal.h"
@@ -647,7 +651,7 @@ TEST(AssetWriterTest, AMetaThatLandsWhileTheOpRunsIsKeptAndTheOpFailsStale)
 	tree.Write("/Project/a.png", "png");
 	tree.Write("/Project/b.png", "png");
 	const FString delivered = MakeMetaText(SGuid::NewRandom());
-	tree.Vcs.SetDuringNextCheckOut([&] { tree.Write("/Project/a.png.meta", delivered); });
+	tree.Vcs.SetDuringNextCheckOut([&] { tree.Write("/Project/b.png.meta", delivered); });
 	SAssetWriteReport report;
 	const SVcsResult result = tree.Writer->Run(
 		MakeOp({
@@ -661,17 +665,279 @@ TEST(AssetWriterTest, AMetaThatLandsWhileTheOpRunsIsKeptAndTheOpFailsStale)
 	EXPECT_TRUE(report.bStale);
 	EXPECT_TRUE(report.bChangedDisk);
 	EXPECT_FALSE(report.bLeftUnfinished);
-	EXPECT_EQ(report.Changed, std::vector<FString> { "/Project/a.png.meta" });
-	EXPECT_EQ(tree.Read("/Project/a.png.meta"), delivered);
-	EXPECT_TRUE(tree.Exists("/Project/b.png.meta"));
+	EXPECT_EQ(report.Changed, std::vector<FString> { "/Project/b.png.meta" });
+	EXPECT_EQ(tree.Read("/Project/b.png.meta"), delivered);
+	EXPECT_TRUE(tree.Exists("/Project/a.png.meta"));
 	EXPECT_FALSE(tree.JournalExists()) << "the op is finished";
 	for (const CRecordingVcsProvider::SCall& call : tree.Vcs.GetWriteCalls())
 	{
 		EXPECT_FALSE(
 			call.Name == "Add"
-			&& std::count(call.Files.begin(), call.Files.end(), tree.VcsPath("/Project/a.png.meta")) != 0)
+			&& std::count(call.Files.begin(), call.Files.end(), tree.VcsPath("/Project/b.png.meta")) != 0)
 			<< "a meta this op did not write is not its to add";
 	}
+}
+
+// Before the first change it is as with every other step: nothing of the op is done, and all of it is given back.
+TEST(AssetWriterTest, AMetaThatLandsBeforeTheFirstWriteGivesTheWholeOpBack)
+{
+	CWriterTree tree("Перед першим записом");
+	tree.Write("/Project/a.png", "png");
+	tree.Write("/Project/b.png", "png");
+	const FString delivered = MakeMetaText(SGuid::NewRandom());
+	tree.Vcs.SetDuringNextCheckOut([&] { tree.Write("/Project/a.png.meta", delivered); });
+	SAssetWriteReport report;
+	const SVcsResult result = tree.Writer->Run(
+		MakeOp({
+			WriteStep("/Project/a.png.meta", MakeMetaText(SGuid::NewRandom())),
+			WriteStep("/Project/b.png.meta", MakeMetaText(SGuid::NewRandom()))
+		}),
+		report);
+	EXPECT_NE(result.Error, EVcsError::None);
+	EXPECT_TRUE(result.Message.EndsWith("nothing was written")) << result.Message.CStr();
+	EXPECT_TRUE(report.bStale);
+	EXPECT_FALSE(report.bChangedDisk);
+	EXPECT_FALSE(report.bLeftUnfinished);
+	EXPECT_EQ(
+		report.Results, (std::vector<AssetStepResult_E> { AssetStepResult_E::Skipped, AssetStepResult_E::NotRun }));
+	EXPECT_EQ(tree.Read("/Project/a.png.meta"), delivered);
+	EXPECT_FALSE(tree.Exists("/Project/b.png.meta"));
+	EXPECT_FALSE(tree.JournalExists());
+}
+
+
+namespace
+{
+// "Стара.png" and its meta go, and the meta of "Нова.png" takes over its identity, which is written first: a consolidation.
+struct Takeover_T
+{
+	explicit Takeover_T (FStringView Name)
+		: Tree(Name)
+	{
+		Tree.Write("/Project/Стара.png", "стара");
+		Tree.Write("/Project/Стара.png.meta", OldMeta);
+		Tree.Write("/Project/Нова.png", "нова");
+		Tree.Write("/Project/Нова.png.meta", MakeTaker({}, {}));
+	}
+
+	// The taker's meta with these other GUIDs and labels.
+	[[nodiscard]] FString MakeTaker (std::vector<SGuid> Aliases, std::vector<FString> Labels) const
+	{
+		SAssetMeta meta;
+		meta.Guid = New;
+		meta.Aliases = std::move(Aliases);
+		meta.Labels = std::move(Labels);
+		FString text;
+		EXPECT_TRUE(EmitMeta(meta, text));
+		return text;
+	}
+
+	[[nodiscard]] std::vector<SAssetOpStep> MakeSteps () const
+	{
+		return {
+			RewriteStep("/Project/Нова.png.meta", MakeTaker({ Old }, {}), MakeTaker({}, {})),
+			FileStep(EAssetOpStep::Trash, "/Project/Стара.png", "стара"),
+			FileStep(EAssetOpStep::Trash, "/Project/Стара.png.meta", OldMeta)
+		};
+	}
+
+	[[nodiscard]] bool IsOldThere () const
+	{
+		return Tree.Read("/Project/Стара.png") == "стара" && Tree.Read("/Project/Стара.png.meta") == OldMeta;
+	}
+
+	CWriterTree Tree;
+	SGuid Old = SGuid::NewRandom();
+	SGuid New = SGuid::NewRandom();
+	FString OldMeta = MakeMetaText(Old);
+};
+}
+
+
+// Somebody saves the taker's meta while the check-out waits: nothing has the GUID of the one that was to go, so it stays.
+TEST(AssetWriterTest, AnAssetStaysWhenItsTakersMetaChangedBeforeTheFirstWrite)
+{
+	Takeover_T world("Ніхто не перейняв");
+	const FString saved = world.MakeTaker({}, { "збережено" });
+	world.Tree.Vcs.SetDuringNextCheckOut([&] { world.Tree.Write("/Project/Нова.png.meta", saved); });
+	SAssetWriteReport report;
+	const SVcsResult result = world.Tree.Writer->Run(MakeOp(world.MakeSteps()), report);
+	EXPECT_NE(result.Error, EVcsError::None);
+	EXPECT_TRUE(world.IsOldThere());
+	EXPECT_EQ(world.Tree.Read("/Project/Нова.png.meta"), saved);
+	EXPECT_TRUE(report.bStale);
+	EXPECT_FALSE(report.bChangedDisk) << "all of it is given back";
+	EXPECT_FALSE(world.Tree.JournalExists());
+}
+
+// The same once a part of the op is done: what depends on the write that was left out is left as well, with its reason, and
+// everything else goes on.
+TEST(AssetWriterTest, AnAssetWhoseIdentityNobodyTookOverIsNotTrashed)
+{
+	Takeover_T world("Не перейняв посередині");
+	const SGuid third = SGuid::NewRandom();
+	const FString thirdMeta = MakeMetaText(third);
+	SAssetMeta other;
+	other.Guid = SGuid::NewRandom();
+	const FString otherMeta = MakeMetaText(other.Guid);
+	world.Tree.Write("/Project/Інша.png", "інша");
+	world.Tree.Write("/Project/Інша.png.meta", otherMeta);
+	world.Tree.Write("/Project/Третя.png", "третя");
+	world.Tree.Write("/Project/Третя.png.meta", thirdMeta);
+	// The other pair of the same command, whose taker nobody touches.
+	other.Aliases = { third };
+	FString otherTaken;
+	ASSERT_TRUE(EmitMeta(other, otherTaken));
+	std::vector<SAssetOpStep> steps = world.MakeSteps();
+	steps.insert(steps.begin(), RewriteStep("/Project/Інша.png.meta", otherTaken, otherMeta));
+	steps.push_back(FileStep(EAssetOpStep::Trash, "/Project/Третя.png", "третя"));
+	steps.push_back(FileStep(EAssetOpStep::Trash, "/Project/Третя.png.meta", thirdMeta));
+
+	const FString saved = world.MakeTaker({}, { "збережено" });
+	world.Tree.Vcs.SetDuringNextCheckOut([&] { world.Tree.Write("/Project/Нова.png.meta", saved); });
+	SAssetWriteReport report;
+	const SVcsResult result = world.Tree.Writer->Run(MakeOp(steps), report);
+	EXPECT_NE(result.Error, EVcsError::None);
+	EXPECT_TRUE(world.IsOldThere());
+	EXPECT_EQ(world.Tree.Read("/Project/Нова.png.meta"), saved);
+	EXPECT_EQ(world.Tree.Read("/Project/Інша.png.meta"), otherTaken);
+	EXPECT_FALSE(world.Tree.Exists("/Project/Третя.png"));
+	EXPECT_FALSE(world.Tree.Exists("/Project/Третя.png.meta"));
+	EXPECT_TRUE(report.bStale);
+	EXPECT_TRUE(report.bChangedDisk);
+	EXPECT_FALSE(world.Tree.JournalExists());
+	using enum AssetStepResult_E;
+	EXPECT_EQ(report.Results, (std::vector<AssetStepResult_E> { Ran, Skipped, Skipped, Skipped, Ran, Ran }));
+	ASSERT_EQ(report.Whys.size(), 3u);
+	const FString whys = FString::Format("{}\n{}", report.Whys[1], report.Whys[2]);
+	EXPECT_TRUE(whys.Contains(
+		"'/Project/Стара.png.meta' was left as it is: '/Project/Нова.png.meta' did not take its identity over"))
+		<< whys.CStr();
+	EXPECT_TRUE(whys.Contains("'/Project/Стара.png' was left as it is: it stays with '/Project/Стара.png.meta'"))
+		<< whys.CStr();
+}
+
+// After a crash too, where a pull has changed the taker's meta since. One that says the GUID now, from whomever, is enough.
+TEST(AssetWriterTest, ARollForwardTrashesNothingWhoseIdentityNobodyTookOver)
+{
+	for (const bool bHasIt : { false, true })
+	{
+		SCOPED_TRACE(bHasIt ? "the pulled meta has the GUID" : "nobody has the GUID");
+		Takeover_T world("Після збою");
+		world.Tree.Writer->SetStopAfterStepForTest(0u);
+		SAssetWriteReport report;
+		(void)world.Tree.Writer->Run(MakeOp(world.MakeSteps()), report);
+		ASSERT_TRUE(world.Tree.JournalExists());
+		const FString pulled =
+			world.MakeTaker(bHasIt ? std::vector<SGuid> { world.Old } : std::vector<SGuid>(), { "отримано" });
+		world.Tree.Write("/Project/Нова.png.meta", pulled);
+		SAssetWriteReport rolled;
+		FString error;
+		EXPECT_TRUE(world.Tree.MakeWriter()->RollForward(rolled, &error)) << error.CStr();
+		EXPECT_EQ(world.Tree.Read("/Project/Нова.png.meta"), pulled);
+		EXPECT_EQ(world.IsOldThere(), !bHasIt);
+		EXPECT_EQ(world.Tree.Exists("/Project/Стара.png.meta"), !bHasIt);
+		EXPECT_EQ(rolled.Whys.size(), bHasIt ? 1u : 3u);
+		EXPECT_FALSE(world.Tree.JournalExists());
+	}
+}
+
+
+namespace
+{
+// Op, run as the queue runs one that can be undone, and its inverse.
+[[nodiscard]] SAssetOp RunAndTurnRound (CWriterTree& Tree, const SAssetOp& Op)
+{
+	const std::filesystem::path folder = GetUndoFolder(Tree.Tree.ProjectDir(), Op.Id);
+	FString why;
+	EXPECT_TRUE(KeepForUndo(Op, Tree.Mounts, folder, why)) << why.CStr();
+	SAssetWriteReport report;
+	const SVcsResult result = Tree.Writer->Run(Op, report);
+	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
+	std::optional<SAssetOp> inverse = MakeInverseOp(Op, report, folder, why);
+	EXPECT_TRUE(inverse.has_value()) << why.CStr();
+	return std::move(inverse).value_or(SAssetOp {});
+}
+}
+
+
+// Done again, the write that takes the identity over is a copy of what was kept, which is left out for more reasons: the
+// taker's meta was changed since, or the kept file is gone, and then nobody can say whose identity it had.
+TEST(AssetWriterTest, ARedoTrashesNothingWhoseIdentityNobodyTookOver)
+{
+	enum class Since_E : uint8
+	{
+		Changed,
+		ChangedAndHasIt,
+		KeptIsGone
+	};
+	using enum Since_E;
+	for (const Since_E since : { Changed, ChangedAndHasIt, KeptIsGone })
+	{
+		SCOPED_TRACE(static_cast<int>(since));
+		Takeover_T world("Повтор після збою");
+		const SAssetOp undo = RunAndTurnRound(world.Tree, MakeOp(world.MakeSteps()));
+		const SAssetOp redo = RunAndTurnRound(world.Tree, undo);
+		ASSERT_EQ(redo.Steps.size(), 3u);
+		ASSERT_EQ(redo.Steps[0].Kind, EAssetOpStep::CopyFile);
+		ASSERT_TRUE(world.IsOldThere());
+		world.Tree.Writer->SetStopAfterStepForTest(0u);
+		SAssetWriteReport report;
+		(void)world.Tree.Writer->Run(redo, report);
+		ASSERT_TRUE(world.Tree.JournalExists());
+		const FString before = world.Tree.Read("/Project/Нова.png.meta");
+		const FString now = since == KeptIsGone
+			? before
+			: world.MakeTaker(
+				since == ChangedAndHasIt ? std::vector<SGuid> { world.Old } : std::vector<SGuid>(), { "отримано" });
+		world.Tree.Write("/Project/Нова.png.meta", now);
+		if (since == KeptIsGone)
+		{
+			ASSERT_TRUE(platform::RemoveTree(GetUndoFolder(world.Tree.Tree.ProjectDir(), undo.Id)));
+		}
+		SAssetWriteReport rolled;
+		FString error;
+		EXPECT_TRUE(world.Tree.MakeWriter()->RollForward(rolled, &error)) << error.CStr();
+		EXPECT_EQ(world.Tree.Read("/Project/Нова.png.meta"), now);
+		EXPECT_EQ(world.IsOldThere(), since != ChangedAndHasIt);
+		EXPECT_EQ(world.Tree.Exists("/Project/Стара.png.meta"), since != ChangedAndHasIt);
+		EXPECT_FALSE(world.Tree.JournalExists());
+	}
+}
+
+// Without a crash too, once a part of the redo is done.
+TEST(AssetWriterTest, AnAssetWhoseIdentityNobodyTookOverIsNotTrashedByARedo)
+{
+	Takeover_T world("Повтор посередині");
+	SAssetMeta other;
+	other.Guid = SGuid::NewRandom();
+	const FString otherMeta = MakeMetaText(other.Guid);
+	const SGuid third = SGuid::NewRandom();
+	const FString thirdMeta = MakeMetaText(third);
+	other.Aliases = { third };
+	FString otherTaken;
+	ASSERT_TRUE(EmitMeta(other, otherTaken));
+	world.Tree.Write("/Project/Інша.png", "інша");
+	world.Tree.Write("/Project/Інша.png.meta", otherMeta);
+	world.Tree.Write("/Project/Третя.png", "третя");
+	world.Tree.Write("/Project/Третя.png.meta", thirdMeta);
+	std::vector<SAssetOpStep> steps = world.MakeSteps();
+	steps.insert(steps.begin(), RewriteStep("/Project/Інша.png.meta", otherTaken, otherMeta));
+	steps.push_back(FileStep(EAssetOpStep::Trash, "/Project/Третя.png", "третя"));
+	steps.push_back(FileStep(EAssetOpStep::Trash, "/Project/Третя.png.meta", thirdMeta));
+	const SAssetOp redo = RunAndTurnRound(world.Tree, RunAndTurnRound(world.Tree, MakeOp(steps)));
+
+	const FString saved = world.MakeTaker({}, { "збережено" });
+	world.Tree.Vcs.SetDuringNextCheckOut([&] { world.Tree.Write("/Project/Нова.png.meta", saved); });
+	SAssetWriteReport report;
+	EXPECT_NE(world.Tree.Writer->Run(redo, report).Error, EVcsError::None);
+	EXPECT_TRUE(report.bStale);
+	EXPECT_TRUE(world.IsOldThere());
+	EXPECT_EQ(world.Tree.Read("/Project/Нова.png.meta"), saved);
+	EXPECT_EQ(world.Tree.Read("/Project/Інша.png.meta"), otherTaken);
+	EXPECT_FALSE(world.Tree.Exists("/Project/Третя.png"));
+	EXPECT_FALSE(world.Tree.Exists("/Project/Третя.png.meta"));
+	EXPECT_FALSE(world.Tree.JournalExists());
 }
 
 // A rewrite matched its prior bytes, which prove the meta is there: its source is never looked for. An orphan meta's
@@ -1206,13 +1472,229 @@ TEST(AssetWriterTest, AFileHeldOpenElsewhereRefusesTheOpBeforeItsFirstWrite)
 	EXPECT_EQ(tree.Writer->Run(ops[0]).Error, EVcsError::None);
 }
 
+// What the program that holds the file saves while the write waits for it is kept, also when it says what the op says. One that
+// lets go of it as it was does not stop the write.
+TEST(AssetWriterTest, AWriteKeepsWhatIsSavedWhileItWaitsForTheFile)
+{
+	for (const char* const saved : { "saved since", "new", "" })
+	{
+		SCOPED_TRACE(saved);
+		CWriterTree tree("Чекає на файл");
+		tree.Write("/Project/a.txt", "old");
+		HANDLE holder = INVALID_HANDLE_VALUE;
+		std::thread saves;
+		tree.Vcs.SetDuringNextCheckOut([&]
+		{
+			// Shares reading and writing, not deleting: a rename over the file waits until it is let go.
+			holder = CreateFileW(
+				tree.Abs("/Project/a.txt").c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+				nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+			saves = std::thread([&holder, saved]
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(300));
+				DWORD written = 0u;
+				if (*saved != '\0')
+				{
+					(void)WriteFile(holder, saved, static_cast<DWORD>(std::strlen(saved)), &written, nullptr);
+				}
+				CloseHandle(holder);
+			});
+		});
+		SAssetWriteReport report;
+		const SVcsResult result = tree.Writer->Run(MakeOp({ RewriteStep("/Project/a.txt", "new", "old") }), report);
+		if (saves.joinable())
+		{
+			saves.join();
+		}
+		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+		const bool bTheirs = FStringView(saved) == "saved since";
+		EXPECT_EQ(tree.Read("/Project/a.txt"), bTheirs ? "saved since" : "new");
+		EXPECT_EQ(result.Error == EVcsError::None, !bTheirs) << result.Message.CStr();
+		EXPECT_EQ(report.bStale, bTheirs);
+		EXPECT_FALSE(report.bLeftUnfinished);
+		EXPECT_FALSE(tree.JournalExists());
+		EXPECT_EQ(
+			report.Results,
+			std::vector<AssetStepResult_E> {
+				bTheirs ? AssetStepResult_E::Skipped
+					: *saved != '\0' ? AssetStepResult_E::AlreadySo
+					: AssetStepResult_E::Ran
+			});
+	}
+}
+
+// A file that nobody can read just now has not changed: the write is refused, and not given back as if somebody had saved the
+// file, for which a person would be told to take that version. After a crash it waits in the journal until it can be read.
+TEST(AssetWriterTest, AFileThatCannotBeReadIsNotTakenForAChangedOne)
+{
+	const auto hold = [] (const CWriterTree& Tree)
+	{
+		const HANDLE holder = CreateFileW(
+			Tree.Abs("/Project/a.txt").c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+			nullptr);
+		EXPECT_NE(holder, INVALID_HANDLE_VALUE);
+		return holder;
+	};
+	for (const bool bDuringTheRun : { false, true })
+	{
+		SCOPED_TRACE(bDuringTheRun ? "held during the check-out" : "held before");
+		CWriterTree tree("Не читається");
+		tree.Write("/Project/a.txt", "old");
+		HANDLE holder = INVALID_HANDLE_VALUE;
+		if (bDuringTheRun)
+		{
+			tree.Vcs.SetDuringNextCheckOut([&] { holder = hold(tree); });
+		}
+		else
+		{
+			holder = hold(tree);
+		}
+		SAssetWriteReport report;
+		const SVcsResult result = tree.Writer->Run(MakeOp({ RewriteStep("/Project/a.txt", "new", "old") }), report);
+		CloseHandle(holder);
+		EXPECT_NE(result.Error, EVcsError::None);
+		EXPECT_EQ(result.Message, "cannot write '/Project/a.txt': it cannot be read, or another program is writing it");
+		EXPECT_FALSE(report.bStale);
+		EXPECT_FALSE(report.bChangedDisk);
+		EXPECT_FALSE(report.bLeftUnfinished);
+		EXPECT_FALSE(tree.JournalExists());
+		EXPECT_EQ(tree.Read("/Project/a.txt"), "old");
+	}
+
+	CWriterTree tree("Не читається після збою");
+	tree.Write("/Project/a.txt", "old");
+	tree.Writer->SetStopAfterStepForTest(0u);
+	(void)tree.Writer->Run(MakeOp({ RewriteStep("/Project/a.txt", "new", "old") }));
+	const HANDLE holder = hold(tree);
+	SAssetWriteReport report;
+	EXPECT_FALSE(tree.MakeWriter()->RollForward(report));
+	CloseHandle(holder);
+	EXPECT_TRUE(report.bLeftUnfinished);
+	EXPECT_TRUE(tree.JournalExists());
+	EXPECT_TRUE(tree.MakeWriter()->RollForward(report));
+	EXPECT_EQ(tree.Read("/Project/a.txt"), "new");
+}
+
+// An op that ended with nothing done never runs later. Whoever reads its journal just then, without sharing its deletion, is
+// waited for; if that takes too long, the op is unfinished, and says so, for somebody to end it.
+TEST(AssetWriterTest, ARefusedOpNeverRunsLaterThoughSomebodyHoldsItsJournal)
+{
+	for (const bool bLetsGo : { true, false })
+	{
+		SCOPED_TRACE(bLetsGo ? "for a moment" : "for long");
+		CWriterTree tree("Хтось читає журнал");
+		tree.Write("/Project/a.png", "a");
+		HANDLE holder = INVALID_HANDLE_VALUE;
+		std::thread reads;
+		tree.Vcs.SetDuringNextDelete([&]
+		{
+			holder = CreateFileW(
+				tree.Writer->GetJournalPath().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+				OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+			if (bLetsGo)
+			{
+				reads = std::thread([&holder]
+				{
+					std::this_thread::sleep_for(std::chrono::milliseconds(200));
+					CloseHandle(holder);
+				});
+			}
+		});
+		tree.Vcs.Refuse("Delete", EVcsError::LockedByOther);
+		SAssetWriteReport report;
+		const SVcsResult result =
+			tree.Writer->Run(MakeOp({ FileStep(EAssetOpStep::Trash, "/Project/a.png", "a") }), report);
+		if (reads.joinable())
+		{
+			reads.join();
+		}
+		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+		EXPECT_EQ(result.Error, EVcsError::LockedByOther);
+		EXPECT_FALSE(report.bChangedDisk);
+		EXPECT_EQ(report.bLeftUnfinished, !bLetsGo);
+		EXPECT_EQ(report.WhyUnfinished.Contains("cannot empty the operation journal"), !bLetsGo)
+			<< report.WhyUnfinished.CStr();
+		EXPECT_EQ(tree.JournalExists(), !bLetsGo);
+		if (!bLetsGo)
+		{
+			CloseHandle(holder);
+			SOpJournalEntry left;
+			SAssetWriteReport ended;
+			FString error;
+			EXPECT_TRUE(tree.Writer->Abandon(left, ended, &error)) << error.CStr();
+		}
+		tree.Vcs.Refuse("Delete", EVcsError::None);
+		EXPECT_EQ(tree.Writer->Run(MakeOp({ WriteStep("/Project/b.txt", "b") })).Error, EVcsError::None);
+		EXPECT_TRUE(tree.Exists("/Project/a.png")) << "nobody asked for it a second time";
+	}
+}
+
+// A verb has no "Retry" and no "Abandon": what it prints says that the refused op is still to run, and why.
+TEST(AssetWriterTest, ARefusalSaysWhenTheOpIsLeftInTheJournalAllTheSame)
+{
+	CWriterTree tree("Відмова з журналом");
+	tree.Write("/Project/a.png", "a");
+	HANDLE holder = INVALID_HANDLE_VALUE;
+	tree.Vcs.SetDuringNextDelete([&]
+	{
+		holder = CreateFileW(
+			tree.Writer->GetJournalPath().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+			OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	});
+	tree.Vcs.Refuse("Delete", EVcsError::LockedByOther);
+	const SAssetOp op = MakeOp({ FileStep(EAssetOpStep::Trash, "/Project/a.png", "a") });
+	const SAssetCommandResult left = RunAssetOp(*tree.Writer, op);
+	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+	CloseHandle(holder);
+	ASSERT_TRUE(left.Report.bLeftUnfinished);
+	ASSERT_EQ(left.Problems.size(), 1u);
+	const FString& message = left.Problems.front().Message;
+	EXPECT_TRUE(message.Contains(left.Report.WhyUnfinished)) << message.CStr();
+	EXPECT_TRUE(message.EndsWith("; the operation is left for start-up to finish")) << message.CStr();
+
+	SOpJournalEntry entry;
+	SAssetWriteReport ended;
+	ASSERT_TRUE(tree.Writer->Abandon(entry, ended));
+	tree.Vcs.Refuse("Delete", EVcsError::LockedByOther);
+	const SAssetCommandResult refused = RunAssetOp(*tree.Writer, op);
+	ASSERT_EQ(refused.Problems.size(), 1u);
+	EXPECT_TRUE(refused.Problems.front().Message.EndsWith("; nothing was written"))
+		<< refused.Problems.front().Message.CStr();
+
+	// Nobody refused this one: its second file is read by a program that shares no deletion, so that no rename replaces it.
+	tree.Write("/Project/b.txt", "old");
+	tree.Vcs.SetDuringNextCheckOut([&]
+	{
+		holder = CreateFileW(
+			tree.Abs("/Project/b.txt").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+			FILE_ATTRIBUTE_NORMAL, nullptr);
+	});
+	const SAssetCommandResult half = RunAssetOp(
+		*tree.Writer, MakeOp({ WriteStep("/Project/c.txt", "new"), RewriteStep("/Project/b.txt", "new", "old") }));
+	CloseHandle(holder);
+	ASSERT_TRUE(half.Report.bLeftUnfinished);
+	ASSERT_TRUE(half.Report.bChangedDisk);
+	ASSERT_EQ(half.Problems.size(), 1u);
+	EXPECT_TRUE(
+		half.Problems.front().Message.EndsWith("; a part of it is done, and the rest is left for start-up to finish"))
+		<< half.Problems.front().Message.CStr();
+}
+
 // A write may be told as failed and its bytes be there all the same: a rename that could not be flushed, or, as here, a program
 // that held the file and saved the same. Then the disk has changed: the op is not given up but stays in the journal, and
-// what a replay finds there is done.
+// what a replay finds there is done. The log is an earlier engine's: a write that says what it found looks at the file again.
 TEST(AssetWriterTest, AWriteThatFailedButIsThereLeavesTheOpUnfinished)
 {
 	CWriterTree tree("Є, хоч і не вийшло");
 	tree.Write("/Project/a.txt", "old");
+	SOpJournalEntry entry;
+	entry.Op = MakeOp({ WriteStep("/Project/a.txt", "new") });
+	entry.Op.Steps[0].Prior = EAssetOpPrior::Unchecked;
+	{
+		COpJournal journal(tree.Writer->GetJournalPath());
+		FString error;
+		ASSERT_TRUE(journal.Begin(entry, &error)) << error.CStr();
+	}
 	HANDLE holder = INVALID_HANDLE_VALUE;
 	std::thread writes;
 	tree.Vcs.SetDuringNextCheckOut([&]
@@ -1229,12 +1711,12 @@ TEST(AssetWriterTest, AWriteThatFailedButIsThereLeavesTheOpUnfinished)
 		});
 	});
 	SAssetWriteReport report;
-	const SVcsResult result = tree.Writer->Run(MakeOp({ RewriteStep("/Project/a.txt", "new", "old") }), report);
+	const bool bFinished = tree.Writer->RollForward(report);
 	ASSERT_TRUE(writes.joinable());
 	writes.join();
 	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
 	CloseHandle(holder);
-	EXPECT_NE(result.Error, EVcsError::None);
+	EXPECT_FALSE(bFinished);
 	EXPECT_EQ(tree.Read("/Project/a.txt"), "new");
 	EXPECT_TRUE(report.bChangedDisk);
 	EXPECT_TRUE(report.bLeftUnfinished);

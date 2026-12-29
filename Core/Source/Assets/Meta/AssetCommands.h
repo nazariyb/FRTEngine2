@@ -112,6 +112,13 @@ struct SAssetDelete
 // disk) is a code-0 warning on the changed file, not a refusal: its caller plans again.
 [[nodiscard]] FRT_CORE_API SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op);
 
+// VCS003 for what the VCS did not take of an op that is done (Report.NotAdded, not empty): the first file by name, and how many
+// others there are, since a person has to add them all. File is that first one, as it lies on disk.
+[[nodiscard]] FRT_CORE_API SDiagnostic MakeNotAddedProblem (
+	const CMountTable& Mounts,
+	FStringView Verb,
+	const SAssetWriteReport& Report);
+
 // The one-call forms plan once more when the writer first finished an earlier op that changed the disk.
 [[nodiscard]] FRT_CORE_API SAssetCommandResult CreateMeta (CAssetWriter& Writer, const SCreateMetaRequest& Request);
 [[nodiscard]] FRT_CORE_API SAssetCommandResult MoveAssets (CAssetWriter& Writer, std::span<const SAssetMove> Moves);

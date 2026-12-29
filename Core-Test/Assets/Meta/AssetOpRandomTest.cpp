@@ -385,13 +385,13 @@ private:
 			return;
 		}
 		Leave(Out, step, target);
-		if (!bCopy)
-		{
-			return;
-		}
 		if (!bReplay && !Out.bChanged)
 		{
 			Out.bAborted = true;
+			return;
+		}
+		if (!bCopy)
+		{
 			return;
 		}
 		const FString meta = GetMetaPath(target);

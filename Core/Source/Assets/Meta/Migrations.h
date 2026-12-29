@@ -219,10 +219,11 @@ struct SMigrationsFile
 [[nodiscard]] FRT_CORE_API std::vector<FStringLiteral> GetMissingMigrations (const SMigrationsFile& File);
 
 /**
- * Adds Step to Root's file (creating it and Schemas/ when missing) and writes it with platform::WriteFileAtomic, after
- * Provider's CheckOut of an existing file (Perforce keeps it read-only; null: None). Nothing is written when the file
- * already lists Step. The file lies outside every mount, so it is no step of an op (OpJournal.h): a crash before this
- * leaves the root behind, and the step, run again, skips what it did and then records itself. False with OutError.
+ * Adds Step to Root's file (creating it and Schemas/ when missing) and writes it, after Provider's CheckOut of an existing
+ * file (Perforce keeps it read-only; null: None) and over what the file holds then: the steps that others recorded meanwhile
+ * stay (Vcs/VcsFileOps.h, AddToSharedFile). Nothing is written when the file already lists Step. The file lies outside
+ * every mount, so it is no step of an op (OpJournal.h): a crash before this leaves the root behind, and the step, run again,
+ * skips what it did and then records itself. False with OutError.
  */
 [[nodiscard]] FRT_CORE_API bool RecordMigration (
 	const std::filesystem::path& Root,

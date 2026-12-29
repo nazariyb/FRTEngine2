@@ -1296,19 +1296,27 @@ public:
 	// ---- Who uses what ----
 
 	// A row of a table is named itself; what an importer makes of a file (an image of a model) by the file.
-	void AddUse (SRecordId User, FStringView Where, AssetUseKind_E Kind)
+	void AddUse (
+		SRecordId User,
+		FStringView Where,
+		AssetUseKind_E Kind,
+		FString LeadsTo = FString(),
+		bool bFormer = false)
 	{
 		SAssetData data;
 		const SRecordId owner = Context.View->GetOwner(User);
 		const bool bRow = Context.View->GetRecord(owner, data) && IsDocumentPath(data.MountPath);
 		if (Context.View->GetRecord(bRow ? User : owner, data))
 		{
-			Out.Uses.push_back(AssetUse_D { data.Id, std::move(data.MountPath), FString(Where), Kind });
+			Out.Uses.push_back(
+				AssetUse_D { data.Id, std::move(data.MountPath), FString(Where), Kind, std::move(LeadsTo), bFormer });
 		}
 	}
 
-	// The uses in the source code that Concerns says yes to.
-	void AddCodeUses (TFunctionRef<bool(const CodeUse_D&)> Concerns)
+	// The uses in the source code that Concerns says yes to. LeadsTo: AssetUse_D's.
+	void AddCodeUses (
+		TFunctionRef<bool(const CodeUse_D&)> Concerns,
+		TFunctionRef<FString(const CodeUse_D&)> LeadsTo = [] (const CodeUse_D&) { return FString(); })
 	{
 		if (Context.CodeUses == nullptr)
 		{
@@ -1319,7 +1327,7 @@ public:
 			if (Concerns(use))
 			{
 				Out.Uses.push_back(AssetUse_D {
-					{}, use.File, FString::Format("{}:{}", use.Line, use.Column), AssetUseKind_E::Code
+					{}, use.File, FString::Format("{}:{}", use.Line, use.Column), AssetUseKind_E::Code, LeadsTo(use)
 				});
 			}
 		}
@@ -2278,15 +2286,30 @@ private:
 			{
 				guids.insert(data.Id.Guid);
 			}
-			Context.View->ForEachReferencer(record, EDepFlags {}, EDepFlags {}, [this] (const SDependencyView& Edge)
+		}
+		// A reference may still find something: what the asset was made into once, though that was undone, or an asset that had
+		// the name or the path before it.
+		const IdLedgerLines_T ledger(Context);
+		const auto getPath = [this] (std::optional<SRecordId> Lead)
+		{
+			return Lead.has_value() ? GetPath(*Lead) : FString();
+		};
+		for (const SRecordId record : Records)
+		{
+			Context.View->ForEachReferencer(record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
 			{
 				if (!Gone.contains(GetPath(Edge.From)))
 				{
 					const bool bRow = HasAnyFlags(Edge.Flags, EDepFlags::Row);
 					const bool bPath = HasAnyFlags(Edge.Flags, EDepFlags::Path | EDepFlags::Build);
+					bool bFormer = !Edge.bGuidTarget && !Edge.bNameTarget;
+					const std::optional<SRecordId> lead = Edge.bGuidTarget ? ledger.Find(Edge.TargetId, guids)
+						: Edge.bNameTarget ? ledger.FindName(Edge.TargetPath, guids, bFormer)
+						: ledger.FindPath(Edge.TargetPath, guids);
 					AddUse(
 						Edge.From, Edge.FieldPath,
-						bRow ? AssetUseKind_E::Row : bPath ? AssetUseKind_E::Path : AssetUseKind_E::Reference);
+						bRow ? AssetUseKind_E::Row : bPath ? AssetUseKind_E::Path : AssetUseKind_E::Reference,
+						getPath(lead), bFormer && lead.has_value());
 				}
 			});
 		}
@@ -2300,8 +2323,18 @@ private:
 				}
 			}
 		}
-		AddCodeUses([&guids] (const CodeUse_D& Use) { return guids.contains(Use.Resolved.Guid); });
+		AddCodeUses(
+			[&guids] (const CodeUse_D& Use) { return guids.contains(Use.Resolved.Guid); }, [&] (const CodeUse_D& Use)
+		{
+			return Use.Guid.IsValid()
+				? getPath(ledger.Find(SAssetId { Use.Guid, Use.Resolved.SubId }, guids))
+				: FString();
+		});
 		SortUses();
+		for (FString& sentence : DescribeLedgerLeads(Out.Uses))
+		{
+			Note(std::move(sentence));
+		}
 	}
 
 	std::unordered_set<FString> Gone;
@@ -3962,10 +3995,6 @@ private:
 }
 
 
-/**
- * Items name assets; Command.Edit is the change of their metas. Two keys can be changed: `RebuildNonce` (Set with a GUID, or
- * with nothing for a new random one; Reset) and `Labels` (Set with a list, AddKey and RemoveKey of `Labels.<label>`, Reset).
- */
 std::optional<SDiagnostic> FindLengthProblem (const CMountTable& Mounts, FStringView To, bool bFolder, FStringView From)
 {
 	const auto getRelativeLength = [] (FStringView Path)
@@ -4003,6 +4032,10 @@ std::optional<SDiagnostic> FindLengthProblem (const CMountTable& Mounts, FString
 	return std::nullopt;
 }
 
+/**
+ * Items name assets; Command.Edit is the change of their metas. Two keys can be changed: `RebuildNonce` (Set with a GUID, or
+ * with nothing for a new random one; Reset) and `Labels` (Set with a list, AddKey and RemoveKey of `Labels.<label>`, Reset).
+ */
 bool PlanSetMeta (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out)
 {
 	Out.Op = MakeOp("set-meta");
@@ -4075,6 +4108,31 @@ bool PlanMove (const PlanContext_H& Context, const SAssetCommand& Command, Asset
 bool PlanDelete (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out)
 {
 	return DeletePlanner_T(Context, Command, Out).Plan();
+}
+
+std::vector<FString> DescribeLedgerLeads (std::span<const AssetUse_D> Uses)
+{
+	std::map<std::pair<FString, bool>, uint32> counts;
+	for (const AssetUse_D& use : Uses)
+	{
+		if (!use.LeadsTo.IsEmpty())
+		{
+			++counts[{ use.LeadsTo, use.bFormer }];
+		}
+	}
+	std::vector<FString> sentences;
+	for (const auto& [lead, count] : counts)
+	{
+		const auto& [path, bFormer] = lead;
+		sentences.push_back(FString::Format(
+			"{} to '{}' from then on: {}",
+			count == 1u ? FString("1 reference leads") : FString::Format("{} references lead", count),
+			unicode::ToDisplayText(path),
+			bFormer
+				? "it had that name, or was at that path, before"
+				: "the id ledger says that it took the place of what goes"));
+	}
+	return sentences;
 }
 
 // What the lifecycle's actions would write, for somebody who asks first: the runner gives each group of them an operation of

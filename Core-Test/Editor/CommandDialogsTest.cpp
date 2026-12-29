@@ -252,6 +252,47 @@ TEST(CommandDialogsTest, ADeletionSaysWhoUsesItAndOffersAReplacement)
 		<< "nothing can take the place of an image and a model";
 }
 
+// A reference that finds another asset by the id ledger is not broken: the plan's note says where it leads.
+TEST(CommandDialogsTest, ADeletionCountsOnlyTheReferencesThatFindNothing)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	const SAssetCommand command = world.Make(Delete, { kBrick });
+	const FString texts = "Paths written as plain text in code are not found.";
+	const FString bin = "The files go to the Recycle Bin. Ctrl+Z brings them back.";
+	const FString along = "1 file that is no asset is deleted too";
+	AssetCommandPlan_D plan;
+	plan.Uses = {
+		world.MakeUse("/Project/M_Floor.frt", "BaseColor"),
+		world.MakeUse("/Project/Data/Weapons.frt#Rifle", "Icon"),
+		world.MakeUse("Source/Game.cpp", "41:7", AssetUseKind_E::Code)
+	};
+	const auto show = [&] (FString Lead)
+	{
+		plan.Notes = DescribeLedgerLeads(plan.Uses);
+		EXPECT_EQ(plan.Notes, (Names_T { std::move(Lead) }));
+		plan.Notes.push_back(along);
+		return world.Show(command, plan);
+	};
+	plan.Uses[0].LeadsTo = "/Project/Images/Rock2.png";
+	plan.Uses[2].LeadsTo = "/Project/Images/Rock2.png";
+	const FString two =
+		"2 references lead to '/Project/Images/Rock2.png' from then on: the id ledger says that it took the "
+		"place of what goes";
+	EXPECT_EQ(show(two).Notes, (Names_T { texts, "1 reference will be reported as REF001.", two, along, bin }));
+
+	plan.Uses[1].LeadsTo = "/Project/Images/Rock2.png";
+	const FString three =
+		"3 references lead to '/Project/Images/Rock2.png' from then on: the id ledger says that it took "
+		"the place of what goes";
+	EditorDialog_D dialog = show(three);
+	EXPECT_EQ(dialog.Notes, (Names_T { texts, three, along, bin }));
+	ASSERT_TRUE(dialog.Pick);
+	dialog.Pick->bTicked = true;
+	UpdateCommandDialog(command, plan, dialog);
+	EXPECT_EQ(dialog.Notes, (Names_T { texts, along, bin })) << "the picked one takes them all over";
+}
+
 TEST(CommandDialogsTest, AnImportAsksWhatToDoWithEachNameThatIsTaken)
 {
 	FRT_TEST_MEMORY_POOL();

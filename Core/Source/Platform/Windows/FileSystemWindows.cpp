@@ -396,13 +396,16 @@ bool ReplaceAtomically (
 
 // The second half of every atomic write: Bytes into the new temporary file open in File, flushed
 // (Durable only), closed, then renamed over Path. Deletes the temporary file on any failure.
+// Replaced and bOutChanged: ReplaceAtomically's.
 bool WriteFlushAndReplace (
 	CScopedHandle& File,
 	const std::filesystem::path& Temp,
 	const std::filesystem::path& Path,
 	std::span<const uint8> Bytes,
 	EWriteDurability Durability,
-	FString* OutError)
+	FString* OutError,
+	const SFileStat* Replaced = nullptr,
+	bool* bOutChanged = nullptr)
 {
 	bool bWritten = WriteAll(File.Get(), Bytes, Temp, OutError);
 	// On disk before the rename makes it visible: otherwise a power loss could leave the new name
@@ -418,7 +421,7 @@ bool WriteFlushAndReplace (
 		bWritten = false;
 	}
 
-	if (!bWritten || !ReplaceAtomically(Temp, Path, Durability, OutError))
+	if (!bWritten || !ReplaceAtomically(Temp, Path, Durability, OutError, Replaced, bOutChanged))
 	{
 		// Gone already when the replace went through but could not be flushed.
 		DeleteFileW(windows::ToWin32Path(Temp).c_str());
@@ -1210,21 +1213,17 @@ bool MakeFolder (const std::filesystem::path& Path, FString* OutError)
 	return false;
 }
 
-bool WriteFileAtomic (
+
+namespace
+{
+// WriteFileAtomic, and with Replaced only over that very file (ReplaceAtomically).
+bool WriteOver (
 	const std::filesystem::path& Path,
 	std::span<const uint8> Bytes,
-	bool bCreateDirectories,
-	FString* OutError)
+	FString* OutError,
+	const SFileStat* Replaced = nullptr,
+	bool* bOutChanged = nullptr)
 {
-	if (!CheckAtomicTarget(Path, OutError))
-	{
-		return false;
-	}
-	if (bCreateDirectories)
-	{
-		CreateParentDirectories(Path);
-	}
-
 	// CREATE_NEW: never reuse a file that happens to have the name (a temporary file left by a
 	// crashed process that had the same id). Its name is longer than the target's, so its path may
 	// pass MAX_PATH where the target's does not: opened by its extended-length form then.
@@ -1246,7 +1245,42 @@ bool WriteFileAtomic (
 		windows::SetError(OutError, "Cannot create a temporary file for", Path, GetLastError());
 		return false;
 	}
-	return WriteFlushAndReplace(file, temp, Path, Bytes, EWriteDurability::Durable, OutError);
+	return WriteFlushAndReplace(file, temp, Path, Bytes, EWriteDurability::Durable, OutError, Replaced, bOutChanged);
+}
+}
+
+
+bool WriteFileAtomic (
+	const std::filesystem::path& Path,
+	std::span<const uint8> Bytes,
+	bool bCreateDirectories,
+	FString* OutError)
+{
+	if (!CheckAtomicTarget(Path, OutError))
+	{
+		return false;
+	}
+	if (bCreateDirectories)
+	{
+		CreateParentDirectories(Path);
+	}
+	return WriteOver(Path, Bytes, OutError);
+}
+
+bool WriteFileIfUnchanged (
+	const std::filesystem::path& Path,
+	std::span<const uint8> Bytes,
+	const SFileStat& Replaced,
+	FString* OutError,
+	bool* bOutChanged)
+{
+	bool bChanged = false;
+	const bool bWritten = CheckAtomicTarget(Path, OutError) && WriteOver(Path, Bytes, OutError, &Replaced, &bChanged);
+	if (bOutChanged != nullptr)
+	{
+		*bOutChanged = bChanged;
+	}
+	return bWritten;
 }
 
 bool WriteFileAtomicVia (

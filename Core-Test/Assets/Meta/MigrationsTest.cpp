@@ -18,8 +18,9 @@
 // model-materials by their names), and one that records every step but documents.input is behind and gets it from
 // --all; with the M7 steps made available WriteCurrentMigrations gives a root that is not behind, under that table
 // and under today's ("content first, then availability"); the metas step's entry reports what MigrateMetas creates and
-// leaves; --material-uses resolves against the working directory, refuses an empty name or a missing file, and reaches
-// the steps' context. Each tree holds at most four files.
+// leaves; what a sync brings into the record while the check-out runs is kept; --material-uses resolves against the
+// working directory, refuses an empty name or a missing file, and reaches the steps' context. Each tree holds at most four
+// files.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -1004,6 +1005,30 @@ TEST_F(MigrationsTest, ARootLackingAnAvailablePartIsMig001InTheGateAndInValidate
 	FString error;
 	ASSERT_TRUE(RecordMigration(root, "docs.x", nullptr, &error)) << error.CStr();
 	EXPECT_FALSE(FindMigrationGap(root, "/Project", false).has_value());
+}
+
+// The check-out is a call to a server, and a sync may write the file meanwhile, with a teammate's step or this very one.
+TEST_F(MigrationsTest, AStepThatIsRecordedDuringTheCheckOutStaysRecorded)
+{
+	for (const bool bOwnArrives : { false, true })
+	{
+		SCOPED_TRACE(bOwnArrives ? "this one too" : "a teammate's");
+		const CRulesTree tree(FString::Format("Чужий крок {}", bOwnArrives));
+		const std::filesystem::path root = tree.Tree.ProjectDir();
+		const std::filesystem::path path = GetMigrationsPath(root);
+		frt::test::rules::WriteFile(path, Ledger({ "first" }));
+		CRecordingVcsProvider vcs;
+		vcs.SetDuringNextCheckOut([&]
+		{
+			frt::test::rules::WriteFile(
+				path, bOwnArrives ? Ledger({ "docs.x", "first", "theirs" }) : Ledger({ "first", "theirs" }));
+		});
+		FString error;
+		EXPECT_TRUE(RecordMigration(root, "docs.x", &vcs, &error)) << error.CStr();
+		SMigrationsFile file;
+		ASSERT_TRUE(ReadMigrations(root, file));
+		EXPECT_EQ(file.Applied, (std::vector<FString> { "docs.x", "first", "theirs" }));
+	}
 }
 
 // A recorded step this engine marks unavailable (a newer engine's, or an M7 step before C7's availability commit) is not

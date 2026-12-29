@@ -3,6 +3,7 @@
 //   is left for the lifecycle to repair;
 // - a file that somebody saves between the plan and the run is taken as it is then, and never written over or trashed as it was;
 // - each ends whole after a stop at any of its steps, by "Retry" or by the next start;
+// - one that ended with a part of it done says why and what is done, and can be given again once that is taken back;
 // - what is open and not saved is saved first, or stops the command, where the command would write its file or take away an id
 //   that it may say;
 // - while a source file cannot be read, nothing that it may name goes;
@@ -57,6 +58,44 @@ namespace
 SAssetCommand MakeRetry ()
 {
 	return MakeCommand(AssetCommandKind_E::RetryOperation, { MakeItem({}, {}, "/Project") });
+}
+
+SAssetCommand MakeMove (std::initializer_list<FStringView> Guids, FStringView Folder)
+{
+	SAssetCommand command = MakeCommand(AssetCommandKind_E::Move, {});
+	for (const FStringView guid : Guids)
+	{
+		command.Items.push_back(MakeItem(IdOf(guid), {}, {}, P(FString::Format("{}/{}.frt", Folder, guid.Left(1u)))));
+	}
+	return command;
+}
+
+SAssetCommand MakeDelete (std::initializer_list<FStringView> Guids)
+{
+	SAssetCommand command = MakeCommand(AssetCommandKind_E::Delete, {});
+	for (const FStringView guid : Guids)
+	{
+		command.Items.push_back(MakeItem(IdOf(guid)));
+	}
+	return command;
+}
+
+// The plan of Command as whoever shows it gets it from the runner.
+AssetCommandPlan_D ShowPlan (ReferenceWorld_T& World, const SAssetCommand& Command)
+{
+	const uint64 ticket = World.Commands->RequestPlan(Command);
+	(void)World.Commands->WaitFor(ticket);
+	const AssetCommandPlan_D* const plan = World.Commands->GetPlan(ticket);
+	EXPECT_NE(plan, nullptr);
+	return plan != nullptr ? *plan : AssetCommandPlan_D {};
+}
+
+// Somebody saves the file with one line more, which means nothing to a command.
+void SaveMore (const ReferenceWorld_T& World, FStringView Relative)
+{
+	EXPECT_TRUE(platform::WriteFileText(
+		World.Abs(Relative),
+		World.Read(Relative) + (Relative.EndsWith(".meta") ? "Labels:\n  - Збережено\n" : "$note: Збережено\n")));
 }
 
 // Files with each GUID that a meta of them has written as that meta's path: a new file's is another one in each run.
@@ -205,6 +244,106 @@ TEST(ReferenceCommandsTest, AStopAtAnyStepEndsWholeAndIsUndoneWhole)
 	}
 }
 
+// Of two files that a command writes, somebody saves the second one while the first is written.
+TEST(ReferenceCommandsTest, ACommandThatDidAPartSaysWhyAndCanBeGivenAgainOnceItIsTakenBack)
+{
+	struct Part_D
+	{
+		const char* Verb;
+		const char* Done;   // the first file and how many more
+		const char* Kept;   // how many files more were left as they are
+		std::function<void(const ReferenceWorld_T&)> Write;
+		SAssetCommand Command;
+	};
+	std::vector<Part_D> parts;
+	parts.push_back({
+		"consolidate", "'Нова.png.meta' and 2 more files", " (and 2 more)",
+		[] (const ReferenceWorld_T& World)
+		{
+			WritePictures(World);
+			World.WritePng("Арт/Шоста.png", kGuidF, 60u);
+			World.WritePng("Арт/Сьома.png", kOlderGuid, 70u);
+		},
+		MakeCommand(
+			AssetCommandKind_E::Consolidate,
+			{ MakeItem(IdOf(kGuidB), IdOf(kGuidA)), MakeItem(IdOf(kGuidF), IdOf(kOlderGuid)) })
+	});
+	parts.push_back({
+		"prune-aliases", "'Нова.png.meta'", "",
+		[] (const ReferenceWorld_T& World)
+		{
+			World.WritePng("Арт/Нова.png", kGuidA, 90u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+			World.WritePng("Арт/Стара.png", kGuidB, 10u, FString::Format("Aliases:\n  - {}\n", kOlderGuid));
+		},
+		MakeCommand(
+			AssetCommandKind_E::PruneAliases,
+			{ MakeItem(IdOf(kGuidA), {}, kOldGuid), MakeItem(IdOf(kGuidB), {}, kOlderGuid) })
+	});
+	parts.push_back({
+		"confirm-rename", "'Ціни.csv.meta'", "",
+		[] (const ReferenceWorld_T& World)
+		{
+			World.WriteCsv(
+				"Дані/Ціни.csv", kGuidA, "Name,Damage\nArbalest,3\n",
+				"SubAssets:\n  Renamed:\n    \"row:Crossbow\": \"row:Bow\"\n");
+			World.WriteGun("Зброя/Меч.frt", kGuidD, FString::Format("Ammo: {}\n", RefTo(kGuidA, {}, ", row: Crossbow")));
+		},
+		MakeConfirm(kGuidA, "row:Crossbow", "row:Arbalest")
+	});
+	for (const Part_D& part : parts)
+	{
+		SCOPED_TRACE(part.Verb);
+		ReferenceWorld_T world(FString::Format("Частина {}", part.Verb));
+		part.Write(world);
+		world.Open();
+		FString later;
+		for (const SAssetOpStep& step : world.Plan(part.Command).Op.Steps)
+		{
+			later = step.Kind == EAssetOpStep::WriteFile ? step.Path : later;
+		}
+		ASSERT_FALSE(later.IsEmpty());
+		const FString relative(later.View().RightChop(FStringView("/Project/").Len()));
+		const Files_T before = world.Capture();
+		world.Vcs.SetDuringNextCheckOut([&] { SaveMore(world, relative); });
+		const AssetCommandOutcome_D outcome = world.Run(part.Command, AssetCommandState_E::NotApplied);
+		ASSERT_FALSE(outcome.Problems.empty());
+		EXPECT_EQ(
+			outcome.Problems.front().Message,
+			FString::Format(
+				"'{}' was not run as planned: '{}' was left as it is: it changed, or is gone, since it was planned{}; the "
+				"rest of the operation is done",
+				part.Verb, later, part.Kept));
+		EXPECT_TRUE(outcome.Text.EndsWith(FString::Format(
+			". A part of it is done ({}): undo takes it back, and then the command can be given again", part.Done)))
+			<< outcome.Text.CStr();
+		EXPECT_NE(world.ChangesSince(before), FString::Format("changed {}", relative)) << "a part of it is done";
+
+		(void)world.End(world.Commands->Undo());
+		EXPECT_EQ(world.ChangesSince(before), FString::Format("changed {}", relative));
+		(void)world.Run(part.Command);
+		world.ExpectQuiet();
+	}
+}
+
+// A verb of the command line has no undo that it could speak of.
+TEST(ReferenceCommandsTest, AVerbThatDidAPartSaysOnlyWhatIsDone)
+{
+	ReferenceWorld_T world("Частина дієслова");
+	world.WritePng("Арт/Нова.png", kGuidA, 90u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+	world.WritePng("Арт/Стара.png", kGuidB, 10u, FString::Format("Aliases:\n  - {}\n", kOlderGuid));
+	world.Open();
+	world.Commands.reset();
+	world.Documents->ShutDown();
+	world.Documents.reset();
+	world.StartCommands();
+	world.Vcs.SetDuringNextCheckOut([&] { SaveMore(world, "Арт/Стара.png.meta"); });
+	const AssetCommandOutcome_D outcome = world.Run(
+		MakeCommand(
+			AssetCommandKind_E::PruneAliases,
+			{ MakeItem(IdOf(kGuidA), {}, kOldGuid), MakeItem(IdOf(kGuidB), {}, kOlderGuid) }),
+		AssetCommandState_E::NotApplied);
+	EXPECT_TRUE(outcome.Text.EndsWith(". A part of it is done ('Нова.png.meta')")) << outcome.Text.CStr();
+}
 
 // ---------------- What is open and not saved ----------------
 
@@ -235,6 +374,62 @@ TEST(ReferenceCommandsTest, AnAliasStaysWhileAnUnsavedDocumentMaySayIt)
 	EXPECT_TRUE(world.ReadMeta("Арт/Нова.png").Aliases.empty()) << "nobody says it any more";
 }
 
+// The other asset has to have each part that is referred to, and the edit is in no file yet. A part can be named in many ways,
+// so every unsaved document is asked, whatever it says.
+TEST(ReferenceCommandsTest, AnAssetWithPartsStaysWhileAnUnsavedDocumentMaySayOne)
+{
+	ReferenceWorld_T world("Не збережено частину");
+	world.WriteModel("Арт/Один.gltf", kGuidB, { "Дуб", "Кришка" });
+	world.WriteModel("Арт/Новий.gltf", kGuidA, { "Дуб" });
+	world.WriteGun("Зброя/Лук.frt", kGuidD, {});
+	world.WriteGun("Зброя/Спис.frt", kGuidE, {});
+	world.Open();
+	const Files_T before = world.Capture();
+	SAssetCommand command = MakeConsolidate(kGuidB, kGuidA);
+	world.Edit("Зброя/Спис.frt", "Next", RefTo(kGuidD));
+	EXPECT_EQ(Join(ShowPlan(world, command).DirtyDocuments), "/Project/Зброя/Спис.frt");
+	(void)world.End(world.Commands->Undo());
+	world.Edit("Зброя/Лук.frt", "Look", RefTo(kGuidB, {}, ", sub: \"material:Кришка\""));
+	EXPECT_EQ(Join(ShowPlan(world, command).DirtyDocuments), "/Project/Зброя/Лук.frt") << "a dialog offers to save it";
+	const AssetCommandOutcome_D refused = world.Run(command, AssetCommandState_E::Refused);
+	EXPECT_EQ(DescribeProblems(refused.Problems), "it has unsaved changes: save them first, or revert them");
+	EXPECT_EQ(world.ChangesSince(before), "");
+
+	command.Options.bSaveDirty = true;
+	const AssetCommandOutcome_D saved = world.Run(command, AssetCommandState_E::Refused);
+	EXPECT_EQ(
+		DescribeProblems(saved.Problems),
+		"'/Project/Арт/Новий.gltf' has nothing for 'material:Кришка' ('/Project/Зброя/Лук.frt' refers to it)");
+	EXPECT_EQ(world.ChangesSince(before), "changed Зброя/Лук.frt");
+}
+
+// A picture has no parts: only who refers to it is asked, by its GUID, by one that it took over, or by its path.
+TEST(ReferenceCommandsTest, AnAssetWithoutPartsAsksOnlyTheUnsavedDocumentsThatReferToIt)
+{
+	for (const auto& [value, bAsks] : {
+		std::pair(RefTo(kGuidB), true), std::pair(RefTo(kOldGuid), true), std::pair(RefTo(kGuidA), false),
+		std::pair(FString("/Project/Арт/Стара.png"), true), std::pair(FString("/Project/Арт/Давня.png"), true),
+		std::pair(FString("/Project/Арт/Нова.png"), false)
+	})
+	{
+		SCOPED_TRACE(value.CStr());
+		ReferenceWorld_T world("Не збережено картинку");
+		world.WritePng(
+			"Арт/Стара.png", kGuidB, 10u,
+			FString::Format("Aliases:\n  - {}\nFormerPaths:\n  - /Project/Арт/Давня.png\n", kOldGuid));
+		world.WritePng("Арт/Нова.png", kGuidA, 90u);
+		world.WriteGun("Зброя/Лук.frt", kGuidD, {});
+		world.Open();
+		world.Edit("Зброя/Лук.frt", "Icon", value);
+		const SAssetCommand command = MakeConsolidate(kGuidB, kGuidA);
+		EXPECT_EQ(Join(ShowPlan(world, command).DirtyDocuments), bAsks ? "/Project/Зброя/Лук.frt" : "");
+		const AssetCommandOutcome_D outcome =
+			world.Run(command, bAsks ? AssetCommandState_E::Refused : AssetCommandState_E::Applied);
+		EXPECT_EQ(
+			DescribeProblems(outcome.Problems), bAsks ? "it has unsaved changes: save them first, or revert them" : "");
+	}
+}
+
 TEST(ReferenceCommandsTest, AnUnsavedReferrerIsSavedAndThenRewritten)
 {
 	ReferenceWorld_T world("Правка");
@@ -259,6 +454,52 @@ TEST(ReferenceCommandsTest, AnUnsavedReferrerIsSavedAndThenRewritten)
 	world.Undo();
 	EXPECT_TRUE(world.Read("Зброя/Лук.frt").Contains(RefTo(kGuidB, "/Project/Арт/Стара.png")));
 	EXPECT_TRUE(world.Read("Зброя/Лук.frt").Contains(RefTo(kGuidE))) << "the edit was saved, and is not what is undone";
+}
+
+// The save before a command stops halfway, so that the command is not done. Once that save is finished or given up nothing
+// stands between "Undo" and the step before.
+TEST(ReferenceCommandsTest, ASaveThatStoppedHalfwayBlocksTheUndoOnlyUntilItsEnd)
+{
+	for (const bool bRetry : { true, false })
+	{
+		SCOPED_TRACE(bRetry ? "retried" : "abandoned");
+		ReferenceWorld_T world(FString::Format("Збереження {}", bRetry ? 1u : 2u));
+		WritePictures(world);
+		world.Open();
+		world.Edit("Зброя/Лук.frt", "Next", RefTo(kGuidE));
+		const FString edit = world.Commands->DescribeUndo();
+		SAssetCommand command = MakeMove({ kGuidC }, "Інше");
+		command.Options.bSaveDirty = true;
+		WriterOf(world).SetStopAfterStepForTest(1u);
+		(void)world.Run(command, AssetCommandState_E::NotApplied);
+		ASSERT_EQ(world.Repairs().GetUnfinishedOps().size(), 1u);
+		(void)world.Run(
+			bRetry ? MakeRetry() : MakeCommand(AssetCommandKind_E::AbandonOperation, { MakeItem({}, {}, "/Project") }));
+		ASSERT_TRUE(world.Repairs().GetUnfinishedOps().empty());
+		EXPECT_EQ(world.Commands->DescribeUndo(), edit);
+		(void)world.End(world.Commands->Undo());
+		EXPECT_EQ(world.Commands->DescribeRedo(), edit);
+		EXPECT_TRUE(world.Exists("Зброя/Лук.frt"));
+	}
+}
+
+// The first of two saves stops halfway, the second one's operation finishes it, and the first is told of twice.
+TEST(ReferenceCommandsTest, ACommandThatWasGivenUpForASaveIsNotDoneAfterwards)
+{
+	ReferenceWorld_T world("Двоє збережень");
+	WritePictures(world);
+	world.Open();
+	world.Edit("Зброя/Лук.frt", "Next", RefTo(kGuidE));
+	world.Edit("Зброя/Спис.frt", "Next", RefTo(kGuidE));
+	WriterOf(world).SetStopAfterStepForTest(1u);   // once
+	SAssetCommand command = MakeMove({ kGuidC, kGuidD }, "Інше");
+	command.Options.bSaveDirty = true;
+	(void)world.Run(command, AssetCommandState_E::NotApplied);
+	EXPECT_TRUE(world.Repairs().GetUnfinishedOps().empty());
+	EXPECT_TRUE(world.Exists("Зброя/Лук.frt") && world.Exists("Зброя/Спис.frt")) << "nothing was moved";
+	EXPECT_FALSE(world.Exists("Інше/c.frt") || world.Exists("Інше/d.frt"));
+	EXPECT_TRUE(world.Read("Зброя/Лук.frt").Contains(RefTo(kGuidE)));
+	EXPECT_TRUE(world.Read("Зброя/Спис.frt").Contains(RefTo(kGuidE)));
 }
 
 
@@ -373,6 +614,38 @@ TEST(ReferenceCommandsTest, WhatTakesAnIdAwayIsAskedAgainWhenItIsDoneAgain)
 	EXPECT_EQ(world.ChangesSince(pruned), "");
 }
 
+// The same of somebody who has not saved it yet: only a file says what the check of the plan reads.
+TEST(ReferenceCommandsTest, WhatTakesAnIdAwayIsNotDoneAgainWhileAnUnsavedDocumentMaySayIt)
+{
+	ReferenceWorld_T world("Ще раз не збережено");
+	world.WritePng("Арт/Стара.png", kGuidB, 10u, FString::Format("Aliases:\n  - {}\n", kOldGuid));
+	world.WritePng("Арт/Нова.png", kGuidA, 90u);
+	world.WriteGun("Зброя/Лук.frt", kGuidD, {});
+	for (const SAssetCommand& command : { MakePrune(kGuidB), MakeConsolidate(kGuidB, kGuidA) })
+	{
+		SCOPED_TRACE(FString::Format("command {}", static_cast<uint32>(command.Kind)).CStr());
+		world.Close();
+		world.Open();
+		(void)world.Run(command);
+		(void)world.End(world.Commands->Undo());
+		// By way of the document, so that the history has nothing new and can still go on.
+		SDiagnostic problem;
+		CDataDocument* const document = world.Documents->Open(IdOf(kGuidD), P("Зброя/Лук.frt"), &problem);
+		ASSERT_NE(document, nullptr) << problem.Message.CStr();
+		SAssetCommand edit;
+		edit.Target = IdOf(kGuidD);
+		edit.Edit.FieldPath = "Icon";
+		FString error;
+		ASSERT_TRUE(reflect::ParseYaml(RefTo(kOldGuid), edit.Edit.Value));
+		ASSERT_TRUE(document->Execute(edit, &error)) << error.CStr();
+		ASSERT_TRUE(document->IsDirty());
+		const Files_T before = world.Capture();
+		const AssetCommandOutcome_D refused = world.End(world.Commands->Redo(), AssetCommandState_E::Refused);
+		EXPECT_EQ(DescribeProblems(refused.Problems), "it has unsaved changes: save them first, or revert them");
+		EXPECT_EQ(world.ChangesSince(before), "");
+	}
+}
+
 // The same of a whole asset: somebody refers by now to a row of it that the other one does not have.
 TEST(ReferenceCommandsTest, AnAssetGoesAgainOnlyWhenTheOtherStillHasAllThatIsAskedOfIt)
 {
@@ -467,6 +740,173 @@ TEST(IdLedgerCommandsTest, TheOldNameOfARenamedPrimaryAssetIsInTheLedger)
 	EXPECT_EQ(world.ChangesSince(before), "");
 	EXPECT_TRUE(HasLine(world, {}, IdOf(kGuidA), "PlanGun:Лук")) << "an undo takes nothing out of the ledger";
 	EXPECT_EQ(world.CountProblems(Meta010), 0u);
+}
+
+// "Лук.frt Icon -> Нова.png" of each use that finds something after the deletion.
+[[nodiscard]] FString DescribeLeads (const AssetCommandPlan_D& Plan)
+{
+	std::vector<FString> lines;
+	for (const AssetUse_D& use : Plan.Uses)
+	{
+		if (!use.LeadsTo.IsEmpty())
+		{
+			lines.push_back(FString::Format(
+				"{}{} -> {}", GetMountPathLeaf(use.UserPath),
+				use.Kind == AssetUseKind_E::Code ? FString() : FString::Format(" {}", use.Where),
+				GetMountPathLeaf(use.LeadsTo)));
+		}
+	}
+	return Join(lines);
+}
+
+// An undo takes nothing out of the ledger, which goes on leading what was consolidated to the asset that took it over. While
+// the asset is there again nobody follows that line, and once it is deleted everybody does who refers by its GUID or its name.
+TEST(IdLedgerCommandsTest, ADeletionSaysWhereTheLedgerLeadsWhoeverRefersToTheAsset)
+{
+	for (const bool bLedger : { true, false })
+	{
+		SCOPED_TRACE(bLedger ? "with an id ledger" : "without one");
+		ReferenceWorld_T world("Куди веде");
+		WritePictures(world);
+		world.WriteCode("Гра.cpp", FString::Format("FRT_ASSET(\"{}\", \"/Project/Арт/Стара.png\")", kGuidB));
+		world.Open(bLedger);
+		world.Settle(60000u);
+		(void)world.Run(MakeConsolidate(kGuidB, kGuidA));
+		world.Settle(60000u);
+		world.Undo();
+		world.Settle(60000u);
+		EXPECT_EQ(HasLine(world, IdOf(kGuidB), IdOf(kGuidA)), bLedger);
+		const AssetCommandPlan_D plan = ShowPlan(world, MakeDelete({ kGuidB }));
+		EXPECT_EQ(
+			Join(plan.Notes),
+			bLedger
+				? "3 references lead to '/Project/Арт/Нова.png' from then on: the id ledger says that it took the "
+					"place of what goes"
+				: "");
+		EXPECT_EQ(plan.Uses.size(), 5u) << DescribePlan(plan).CStr();
+		EXPECT_EQ(
+			DescribeLeads(plan),
+			bLedger ? "Лук.frt Icon -> Нова.png | Спис.frt Icon -> Нова.png | Гра.cpp -> Нова.png" : "");
+		EXPECT_EQ(Join(ShowPlan(world, MakeDelete({ kGuidA, kGuidB })).Notes), "") << "that one goes too";
+
+		(void)world.Run(MakeDelete({ kGuidB }));
+		world.Close();   // nothing watches the files here, so only the next run reads the ledger
+		world.Open(bLedger);
+		const FString icon = bLedger ? "Icon: /Project/Арт/Нова.png (old)" : "Icon: nothing";
+		EXPECT_EQ(world.EdgesOf("Зброя/Лук.frt"), icon);
+		EXPECT_EQ(world.EdgesOf("Зброя/Спис.frt"), icon);
+		EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Icon: nothing | More.0: nothing") << "a path is in no ledger";
+	}
+}
+
+// The same of a primary asset, whose name the ledger has too, and of a part, which the other asset may not have.
+TEST(IdLedgerCommandsTest, ADeletionSaysWhereANameAndAPartLead)
+{
+	ReferenceWorld_T world("Куди веде назва");
+	world.WriteGun("Зброя/Лук.frt", kGuidB, {});
+	world.WriteGun("Зброя/Арбалет.frt", kGuidA, {});
+	world.WriteGun("Зброя/Меч.frt", kGuidC, "Next: \"PlanGun:Лук\"\n");
+	world.WriteTable("Дані/Набої.frt", kGuidD, "  Pistol: {}\n  Rifle: {}\n");
+	world.WriteTable("Дані/Інші.frt", kGuidE, "  Pistol: {}\n");
+	world.Open(true);
+	world.Settle(60000u);
+	(void)world.Run(MakeConsolidate(kGuidB, kGuidA));
+	(void)world.Run(MakeConsolidate(kGuidD, kGuidE));
+	world.Settle(60000u);
+	(void)world.End(world.Commands->Undo());
+	(void)world.End(world.Commands->Undo());
+	world.WriteGun(
+		"Зброя/Спис.frt", kGuidF,
+		FString::Format("Ammo: {}\nNext: {}\n", RefTo(kGuidD, {}, ", row: Pistol"), RefTo(kGuidB)));
+	world.WriteGun("Зброя/Сокира.frt", kOldGuid, FString::Format("Ammo: {}\n", RefTo(kGuidD, {}, ", row: Rifle")));
+	world.Scan();
+	world.Settle(60000u);
+	const AssetCommandPlan_D plan = ShowPlan(world, MakeDelete({ kGuidB, kGuidD }));
+	EXPECT_EQ(
+		Join(plan.Notes),
+		"1 reference leads to '/Project/Дані/Інші.frt' from then on: the id ledger says that it took the place of what "
+		"goes | 2 references lead to '/Project/Зброя/Арбалет.frt' from then on: the id ledger says that it took the place "
+		"of what goes");
+	EXPECT_EQ(plan.Uses.size(), 4u) << DescribePlan(plan).CStr();
+	EXPECT_EQ(
+		DescribeLeads(plan), "Меч.frt Next -> Арбалет.frt | Спис.frt Ammo -> Інші.frt | Спис.frt Next -> Арбалет.frt");
+	// A name that two assets took over, as after a merge of two ledgers, finds neither.
+	const FString ledger = platform::ReadFileText(world.GetLedger()).value_or(FString());
+	ASSERT_TRUE(platform::WriteFileText(
+		world.GetLedger(),
+		FString::Format("{}  - {{ Retired: \"PlanGun:Лук\", Canonical: {}, Kind: FormerName }}\n", ledger, kGuidC)));
+	EXPECT_EQ(
+		DescribeLeads(ShowPlan(world, MakeDelete({ kGuidB, kGuidD }))),
+		"Спис.frt Ammo -> Інші.frt | Спис.frt Next -> Арбалет.frt");
+	ASSERT_TRUE(platform::WriteFileText(world.GetLedger(), ledger));
+	(void)world.Run(MakeDelete({ kGuidB, kGuidD }));
+	world.Close();
+	world.Open(true);
+	EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Next: /Project/Зброя/Арбалет.frt (old)");
+	EXPECT_EQ(
+		world.EdgesOf("Зброя/Спис.frt"),
+		"Ammo: /Project/Дані/Інші.frt#Pistol (old) | Next: /Project/Зброя/Арбалет.frt (old)");
+	EXPECT_FALSE(world.EdgesOf("Зброя/Сокира.frt").Contains("Інші.frt#")) << world.EdgesOf("Зброя/Сокира.frt").CStr();
+}
+
+// What a meta says its asset was called, or where it was, wins over the ledger, and holds without one: whoever says the name or
+// the path of an asset that came to it later finds the earlier one again once that is deleted.
+TEST(IdLedgerCommandsTest, ADeletionSaysWhichAssetHadTheNameOrThePathBefore)
+{
+	for (const bool bLedger : { true, false })
+	{
+		SCOPED_TRACE(bLedger ? "with an id ledger" : "without one");
+		ReferenceWorld_T world("Чия назва");
+		const auto formerly = [] (FStringView Path)
+		{
+			return FString::Format(
+				"FormerPaths:\n  - {}\nFormerNames:\n  - {}\n", Path, GetMountPathLeaf(Path).SplitFirst('.').Left);
+		};
+		world.WriteGun("Зброя/Лук.frt", kGuidB, {});
+		world.WriteGun("Зброя/Арбалет.frt", kGuidA, {});
+		world.WriteGun("Зброя/Меч.frt", kGuidC, "Next: \"PlanGun:Лук\"\n");
+		world.WriteGun(
+			"Зброя/Спис.frt", kGuidF,
+			"Ammo: \"DataTable:Набої#Pistol\"\nNext: /Project/Зброя/Лук.frt\nMore:\n  - \"/Project/Дані/Набої.frt#Pistol\"\n");
+		world.WriteTable("Дані/Набої.frt", kOldGuid, "  Pistol: {}\n");
+		world.Open(bLedger);
+		world.Settle(60000u);
+		(void)world.Run(MakeConsolidate(kGuidB, kGuidA));
+		world.Settle(60000u);
+		(void)world.End(world.Commands->Undo());
+		world.WriteGun("Зброя/Сокира.frt", kGuidD, {}, formerly("/Project/Зброя/Лук.frt"));
+		world.WriteTable("Дані/Старі.frt", kOlderGuid, "  Pistol: {}\n", formerly("/Project/Дані/Набої.frt"));
+		world.Scan();
+		const AssetCommandPlan_D plan = ShowPlan(world, MakeDelete({ kGuidB, kOldGuid }));
+		EXPECT_EQ(
+			DescribeLeads(plan),
+			"Меч.frt Next -> Сокира.frt | Спис.frt Ammo -> Старі.frt | Спис.frt More.0 -> Старі.frt | "
+			"Спис.frt Next -> Сокира.frt");
+		EXPECT_EQ(
+			Join(plan.Notes),
+			"2 references lead to '/Project/Дані/Старі.frt' from then on: it had that name, or was at that path, before | "
+			"2 references lead to '/Project/Зброя/Сокира.frt' from then on: it had that name, or was at that path, before");
+		EXPECT_EQ(
+			DescribeLeads(ShowPlan(world, MakeDelete({ kGuidB, kGuidD }))),
+			bLedger ? "Меч.frt Next -> Арбалет.frt" : "")
+			<< "that one goes too";
+
+		// A name that two of them had finds neither, whatever the ledger says; a path finds the first.
+		world.WriteGun("Зброя/Кинджал.frt", kGuidE, {}, formerly("/Project/Зброя/Лук.frt"));
+		world.Scan();
+		EXPECT_EQ(DescribeLeads(ShowPlan(world, MakeDelete({ kGuidB }))), "Спис.frt Next -> Кинджал.frt");
+		(void)world.Run(MakeDelete({ kGuidB, kOldGuid }));
+		EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Next: nothing");
+		EXPECT_EQ(
+			world.EdgesOf("Зброя/Спис.frt"),
+			"Ammo: /Project/Дані/Старі.frt#Pistol (old) | More.0: /Project/Дані/Старі.frt#Pistol (old) | "
+			"Next: /Project/Зброя/Кинджал.frt (old)");
+		(void)world.Run(MakeDelete({ kGuidE }));
+		EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Next: /Project/Зброя/Сокира.frt (old)");
+		world.Close();
+		world.Open(bLedger);
+		EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Next: /Project/Зброя/Сокира.frt (old)");
+	}
 }
 
 // After an undo the ledger still has the name of the asset that had taken it over, and the meta says whose it is.

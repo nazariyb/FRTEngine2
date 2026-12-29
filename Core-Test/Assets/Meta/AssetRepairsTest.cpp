@@ -2511,6 +2511,86 @@ TEST(AssetRepairs, ACopiedPackWaitsWhileAnOriginalMetaIsHeldAndIsThenDedupedAsOn
 	EXPECT_TRUE(rig.Problems().empty()) << rig.DescribeProblems().CStr();
 }
 
+// Files go on arriving, and each of them starts a run that leaves the same copies out again. The wait for the holder does not
+// grow with that: the copies are repaired soon after he lets go, which nothing tells.
+TEST(AssetRepairs, OtherChangesDoNotPutOffTheRepairOfAHeldPack)
+{
+	CRepairTree tree("Зайнята мета і зміни");
+	WritePack(tree);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CopyPack(tree);
+	rig.Scan("/Project/Pack2");
+	const HANDLE holder = CreateFileW(
+		tree.Abs("Pack/Skin.png.meta").c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+		nullptr);
+	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+	rig.Settle();
+	rig.Settle(1600u);
+	ASSERT_EQ(rig.Problems(Meta003).size(), 2u) << rig.DescribeProblems().CStr();
+	for (uint32 index = 0u; index < 3u; ++index)
+	{
+		const FString folder = FString::Format("Інше{}", index);
+		tree.WritePng(FString::Format("{}/Нова.png", folder), 5u + index);
+		tree.WriteMeta(FString::Format("{}/Нова.png", folder), MetaText(FString::Format("{:032x}", 0x700u + index)));
+		rig.Scan(FString::Format("/Project/{}", folder));
+		rig.Settle(10u);
+	}
+	EXPECT_EQ(rig.Registry->GetCounters().RepairsApplied, 0u);
+
+	CloseHandle(holder);
+	rig.Settle(2000u);
+	ExpectPackDeduped(tree, "free again");
+	EXPECT_TRUE(rig.Problems().empty()) << rig.DescribeProblems().CStr();
+}
+
+// The wait was not in vain when one of the holders had let go, so it stays as long as it was for the others.
+TEST(AssetRepairs, TheWaitForAHeldPackGrowsOnlyWhileTheSameCopiesAreLeftOut)
+{
+	constexpr FStringLiteral kGuidLeaf = "6b7c8d9e0f1a42b3844c5d6e7f8091a2";
+	CRepairTree tree("Дві зайняті мети");
+	WritePack(tree);
+	tree.WritePng("Лист.png", 6u);
+	tree.WriteMeta("Лист.png", MetaText(kGuidLeaf));
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CopyPack(tree);
+	std::error_code ec;
+	std::filesystem::copy_file(tree.Abs("Лист.png"), tree.Abs("Лист2.png"), ec);
+	std::filesystem::copy_file(tree.Abs("Лист.png.meta"), tree.Abs("Лист2.png.meta"), ec);
+	ASSERT_FALSE(ec) << ec.message();
+	rig.Scan();
+	const auto hold = [&tree] (FStringView Path)
+	{
+		return CreateFileW(
+			tree.Abs(Path).c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	};
+	const HANDLE leaf = hold("Лист.png.meta");
+	const HANDLE skin = hold("Pack/Skin.png.meta");
+	ASSERT_TRUE(leaf != INVALID_HANDLE_VALUE && skin != INVALID_HANDLE_VALUE);
+	rig.Settle();
+	rig.Settle(1600u);
+	for (const uint64 wait : { 1000u, 2000u, 4000u })
+	{
+		rig.Settle(wait);
+	}
+	EXPECT_EQ(rig.Problems(Meta003).size(), 3u) << rig.DescribeProblems().CStr();
+
+	CloseHandle(leaf);
+	rig.Settle(7900u);
+	EXPECT_EQ(tree.MetaGuid("Лист2.png"), MakeGuid(kGuidLeaf)) << "it waits eight seconds by now";
+	rig.Settle(100u);
+	EXPECT_NE(tree.MetaGuid("Лист2.png"), MakeGuid(kGuidLeaf));
+	EXPECT_EQ(rig.Problems(Meta003).size(), 2u) << rig.DescribeProblems().CStr();
+
+	CloseHandle(skin);
+	rig.Settle(8000u);
+	ExpectPackDeduped(tree, "after eight seconds more");
+	EXPECT_TRUE(rig.Problems().empty()) << rig.DescribeProblems().CStr();
+}
+
 TEST(AssetRepairs, EveryCrashPointOfTheDedupeOpRollsForwardToBothLosersAndOneRealKillDoesToo)
 {
 	CRepairTree tree("Збій дедуплікації");
@@ -3491,6 +3571,54 @@ TEST(AssetRepairs, AnOpWhoseFilesTheVcsDidNotTakeIsAppliedAndSaysSo)
 		EXPECT_TRUE(outcome.Problems[0].Message.Contains("the server is away")) << outcome.Problems[0].Message.CStr();
 	}
 	EXPECT_TRUE(tree.Exists("a.txt") && tree.Exists("b.txt"));
+}
+
+// Whoever runs the operation says it in the same words: one of the files, and how many more there are.
+TEST(AssetRepairs, AllFilesThatTheVcsDidNotTakeAreCounted)
+{
+	CRepairTree tree("Не додано три");
+	CRig rig(tree);
+	rig.Vcs.Refuse("Add", EVcsError::Failed, "the server is away");
+	rig.Open();
+	rig.Settle();
+	CAssetRepairs& repairs = rig.Repairs();
+	const auto make = [] (FStringView Name, uint32 Count)
+	{
+		std::vector<SAssetOpStep> steps;
+		for (uint32 index = 0u; index < Count; ++index)
+		{
+			SAssetOpStep& step = steps.emplace_back();
+			step.Kind = EAssetOpStep::WriteFile;
+			step.Path = FString::Format("/Project/{}{}.txt", Name, index);
+			step.Bytes = { uint8('t') };
+		}
+		return MakeQueueOp("create", std::move(steps));
+	};
+	const auto say = [] (FStringView Path)
+	{
+		return FString::Format(
+			"'create' is done, but the version control system did not take '{}: the server is away", Path);
+	};
+	Told_T told;
+	(void)repairs.SubmitOp(MakeRequest(told, [&make] (const CRegistryView&) { return make("Черга", 3u); }));
+	ASSERT_TRUE(repairs.WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 1u) << told.Describe().CStr();
+	EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Applied);
+	ASSERT_EQ(told.Outcomes[0].Problems.size(), 1u);
+	EXPECT_EQ(told.Outcomes[0].Problems[0].Message, say("/Project/Черга0.txt' and 2 more"));
+	EXPECT_EQ(told.Outcomes[0].Problems[0].Subject, "/Project/Черга0.txt");
+
+	for (const uint32 count : { 1u, 3u })
+	{
+		const FString name = FString::Format("Прямо{}-", count);
+		const SAssetCommandResult result = RunAssetOp(*repairs.GetWriter(), make(name, count));
+		EXPECT_TRUE(result.IsOk()) << result.Vcs.Message.CStr();
+		ASSERT_EQ(result.Problems.size(), 1u);
+		EXPECT_EQ(result.Problems[0].Code, Vcs003);
+		EXPECT_EQ(
+			result.Problems[0].Message,
+			say(FString::Format("/Project/{}0.txt'{}", name, count == 1u ? "" : " and 2 more")));
+	}
 }
 
 // Somebody brought the deleted asset back himself, under another name: an undo of the delete would make two of one identity.

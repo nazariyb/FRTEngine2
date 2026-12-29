@@ -170,4 +170,56 @@ SVcsResult RunMoves (std::span<const SVcsMove> Moves, TFunctionRef<SVcsResult(co
 	}
 	return {};
 }
+
+bool AddToSharedFile (
+	const std::filesystem::path& File,
+	IVcsProvider* Provider,
+	TFunctionRef<std::optional<FString>(FString& OutError)> Make,
+	FString& OutError)
+{
+	constexpr uint32 kMaxTries = 8u;   // a program that writes the file all the while ends it
+	bool bCheckedOut = Provider == nullptr;
+	for (uint32 tries = 1u;; ++tries)
+	{
+		std::optional<platform::SFileStat> seen = platform::Stat(File);
+		if (seen.has_value() && !bCheckedOut)
+		{
+			const FString files[] = { FString::FromPath(File) };
+			SVcsResult checkedOut = Provider->CheckOut(files);
+			if (checkedOut.Error != EVcsError::None)
+			{
+				OutError = std::move(checkedOut.Message);
+				return false;
+			}
+			bCheckedOut = true;
+			seen = platform::Stat(File);
+		}
+		const std::optional<FString> text = Make(OutError);
+		if (!text.has_value())
+		{
+			return OutError.IsEmpty();
+		}
+		bool bChanged = false;
+		bool bWritten = false;
+		FString why;
+		if (seen.has_value())
+		{
+			bWritten = platform::WriteFileIfUnchanged(File, text->View().AsBytes(), *seen, &why, &bChanged);
+		}
+		else
+		{
+			platform::MakeFolder(File.parent_path());   // where it cannot be made, the write says so
+			bWritten = platform::WriteFileNew(File, text->View().AsBytes(), &why, &bChanged);
+		}
+		if (bWritten)
+		{
+			return true;
+		}
+		if (!bChanged || tries == kMaxTries)
+		{
+			OutError = FString::Format("cannot write {}: {}", unicode::ToDisplayText(FString::FromPath(File)), why);
+			return false;
+		}
+	}
+}
 }
