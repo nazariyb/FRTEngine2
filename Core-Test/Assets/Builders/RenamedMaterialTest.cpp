@@ -234,10 +234,11 @@ TEST(SubAssetRenameOrderTest, TheOrderOfRandomChainsAndCirclesIsThatOfTheSimpleW
 
 // A meta that somebody made, or that a tool did, may be one chain whose first label in byte order is the farthest from its
 // end: it is walked in one go. The time is far from what it takes, and far below that of a walk that looks each label up
-// among all those before it.
+// among all those before it, in a Debug build too, whose containers are ten times slower.
 TEST(SubAssetRenameOrderTest, ALongChainInOneMetaIsOrderedAtOnce)
 {
 	constexpr uint32 kEntries = 60000u;
+	constexpr double kMaxSeconds = FRT_BUILD_DEBUG ? 15.0 : 2.0;
 	Renames_D renames;
 	for (uint32 i = 0u; i < kEntries; ++i)
 	{
@@ -247,7 +248,7 @@ TEST(SubAssetRenameOrderTest, ALongChainInOneMetaIsOrderedAtOnce)
 	const Renames_D ordered = OrderSubAssetRenames(renames);
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
 	std::printf("[ %u entries, %.3f s ]\n", kEntries, seconds);
-	EXPECT_LT(seconds, 2.0);
+	EXPECT_LT(seconds, kMaxSeconds);
 	std::reverse(renames.begin(), renames.end());
 	EXPECT_TRUE(ordered == renames) << "the label that nobody else names comes last";
 }
