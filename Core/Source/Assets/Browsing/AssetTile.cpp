@@ -20,14 +20,14 @@ namespace
 // A tooltip is read at a glance: past these, "and 12 more".
 constexpr uint32 kMaxProblemsInTooltip = 5u;
 
-void AddBadge (AssetTile_D& Tile, AssetBadge_E Badge, FStringView Text, bool bError = true)
+void AddBadge (AssetTile_D& Tile, AssetBadge_E Badge, FStringView Text)
 {
 	FString tooltip = GetBadgeText(Badge);
 	if (!Text.IsEmpty())
 	{
 		tooltip.Append(": ").Append(Text);
 	}
-	Tile.Badges.push_back({ Badge, bError, std::move(tooltip) });
+	Tile.Badges.push_back({ Badge, ESeverity::Error, std::move(tooltip) });
 }
 
 // The file's state, for its record and what is in it.
@@ -51,21 +51,24 @@ void AddFileBadges (AssetTile_D& Tile, const SFileData& File)
 void AddProblems (AssetTile_D& Tile, const CRegistryView& View, SRecordId Record, const AssetTileSources_H& Sources)
 {
 	uint32 count = 0u;
-	bool bError = false;
+	ESeverity severity = ESeverity::Info;
 	FString text;
+	FString first;
 	View.ForEachDiagnostic(Record, [&] (const SDiagnostic& Problem)
 	{
-		bError = bError || Problem.Severity == ESeverity::Error;
+		const FString said = Problem.Code != 0u
+			? FString::Format("{} {}", FormatDiagnosticCode(Problem.Code), Problem.Message)
+			: Problem.Message;
+		if (count == 0u || Problem.Severity > severity)
+		{
+			severity = Problem.Severity;
+			first = said;
+		}
 		if (count++ >= kMaxProblemsInTooltip)
 		{
 			return;
 		}
-		text.Append("\n");
-		if (Problem.Code != 0u)
-		{
-			text.Append(FormatDiagnosticCode(Problem.Code)).Append(" ");
-		}
-		text.Append(Problem.Message);
+		text.Append("\n").Append(said);
 		const FString fixes = Sources.DescribeFixes ? Sources.DescribeFixes(Problem) : FString();
 		if (!fixes.IsEmpty())
 		{
@@ -80,8 +83,10 @@ void AddProblems (AssetTile_D& Tile, const CRegistryView& View, SRecordId Record
 	{
 		text.AppendFormat("\nand {} more", count - kMaxProblemsInTooltip);
 	}
-	Tile.Badges.push_back(
-		{ AssetBadge_E::Problems, bError, FString::Format("{} problem{}{}", count, count == 1u ? "" : "s", text) });
+	Tile.Badges.push_back({
+		AssetBadge_E::Problems, severity, FString::Format("{} problem{}{}", count, count == 1u ? "" : "s", text),
+		std::move(first)
+	});
 }
 
 void AddBuild (AssetTile_D& Tile, const AssetBuild_D& Build)

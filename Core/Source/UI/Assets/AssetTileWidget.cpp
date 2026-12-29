@@ -313,7 +313,10 @@ const AssetGlyph_D& GetBadgeGlyph (const assets::AssetTileBadge_D& Badge) noexce
 		case assets::AssetBadge_E::Crashed: return kCrashedGlyph;
 		case assets::AssetBadge_E::ImporterUnavailable: return kImporterUnavailableGlyph;
 		case assets::AssetBadge_E::MetaMissing: return kMetaMissingGlyph;
-		case assets::AssetBadge_E::Problems: return Badge.bError ? kErrorGlyph : kProblemsGlyph;
+		case assets::AssetBadge_E::Problems:
+			return Badge.Severity == ESeverity::Error ? kErrorGlyph
+				: Badge.Severity == ESeverity::Warning ? kProblemsGlyph
+				: kInfoGlyph;
 		case assets::AssetBadge_E::Building: return kBuildingGlyph;
 		case assets::AssetBadge_E::MetaPending: return kMetaPendingGlyph;
 		case assets::AssetBadge_E::Redirected: return kRedirectedGlyph;

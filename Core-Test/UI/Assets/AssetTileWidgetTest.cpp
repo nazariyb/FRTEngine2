@@ -235,7 +235,7 @@ TEST(AssetTileWidgetTest, ASignSaysNothingThroughWhatIsOverIt)
 {
 	FRT_TEST_MEMORY_POOL();
 	TileWorld_T world;
-	world.Tiles[0].Badges.push_back({ AssetBadge_E::Failed, true, "Failed: no picture" });
+	world.Tiles[0].Badges.push_back({ AssetBadge_E::Failed, ESeverity::Error, "Failed: no picture" });
 	bool bMenu = false;
 	world.DrawContent = [&]
 	{
@@ -265,6 +265,17 @@ TEST(AssetTileWidgetTest, ASignSaysNothingThroughWhatIsOverIt)
 	bMenu = true;
 	world.Run(5u);
 	EXPECT_FALSE(isSaid());
+}
+
+TEST(AssetTileWidgetTest, TheSignOfProblemsIsThatOfTheWorstOne)
+{
+	const auto glyphOf = [] (ESeverity Severity)
+	{
+		return FStringView(ui::GetBadgeGlyph({ AssetBadge_E::Problems, Severity, {} }).Text);
+	};
+	EXPECT_EQ(glyphOf(ESeverity::Error), ui::kErrorGlyph.Text);
+	EXPECT_EQ(glyphOf(ESeverity::Warning), ui::kProblemsGlyph.Text);
+	EXPECT_EQ(glyphOf(ESeverity::Info), ui::kInfoGlyph.Text) << "the one that the problems panel has for it";
 }
 
 TEST(AssetTileWidgetTest, TheMouseChoosesFromAMenuThatLiesOverTheTiles)
@@ -457,7 +468,8 @@ TEST(AssetTileWidgetTest, EveryTileHasTheSameSizeWhateverItSays)
 	AssetTile_D& changed = world.Tiles[1];
 	changed.Name = "Дуже довга назва каменю, яка не вміщується ні в один рядок, ні у два рядки під картинкою";
 	changed.Badges = {
-		{ AssetBadge_E::Failed, true, {} }, { AssetBadge_E::Problems, true, {} }, { AssetBadge_E::Unsaved, false, {} }
+		{ AssetBadge_E::Failed, ESeverity::Error, {} }, { AssetBadge_E::Problems, ESeverity::Error, {} },
+		{ AssetBadge_E::Unsaved, ESeverity::Error, {} }
 	};
 	changed.Vcs = EVcsState::LockedByOther;
 	world.Run(2u);

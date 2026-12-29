@@ -33,7 +33,7 @@ inline constexpr AssetGlyph_D kFailedGlyph { "\xE2\x9C\x96", kErrorColor };     
 inline constexpr AssetGlyph_D kCrashedGlyph { "\xE2\x9B\x94", kErrorColor };                     // U+26D4 no entry
 inline constexpr AssetGlyph_D kImporterUnavailableGlyph { "\xF0\x9F\x94\xA7", kWarningColor };   // U+1F527 wrench
 inline constexpr AssetGlyph_D kMetaMissingGlyph { "\xE2\x97\x8C", kErrorColor };                 // U+25CC dotted circle
-// Problems of which none is an error; if one is, kErrorGlyph.
+// Problems of which the worst is a warning; an error has kErrorGlyph, and what is only said kInfoGlyph.
 inline constexpr AssetGlyph_D kProblemsGlyph { "\xE2\x9A\xA0", kWarningColor };   // U+26A0 warning sign
 inline constexpr AssetGlyph_D kBuildingGlyph { "\xE2\x8F\xB3", kPendingColor };   // U+23F3 hourglass
 inline constexpr AssetGlyph_D kMetaPendingGlyph { "\xE2\x97\x8C", kInfoColor };   // U+25CC dotted circle

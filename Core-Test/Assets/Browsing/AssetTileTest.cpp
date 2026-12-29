@@ -138,7 +138,7 @@ TEST(AssetTileTest, ProblemsAreAnErrorWhenOneOfThemIsAndSayWhatHelps)
 	const AssetTile_D warned =
 		world.MakeTile({ .Problems = { MakeProblem(ESeverity::Warning, "нічого не знайдено") } }, sources);
 	ASSERT_EQ(BadgesOf(warned), (Badges_T { AssetBadge_E::Problems }));
-	EXPECT_FALSE(warned.Badges.front().bError);
+	EXPECT_EQ(warned.Badges.front().Severity, ESeverity::Warning);
 	const FStringView tooltip = warned.Badges.front().Tooltip;
 	EXPECT_TRUE(tooltip.Contains("1 problem\n")) << FString(tooltip).CStr();
 	EXPECT_TRUE(tooltip.Contains("REF001 нічого не знайдено")) << FString(tooltip).CStr();
@@ -147,8 +147,15 @@ TEST(AssetTileTest, ProblemsAreAnErrorWhenOneOfThemIsAndSayWhatHelps)
 		.Problems = { MakeProblem(ESeverity::Warning, "одне"), MakeProblem(ESeverity::Error, "друге") }
 	});
 	ASSERT_EQ(BadgesOf(wrong), (Badges_T { AssetBadge_E::Problems }));
-	EXPECT_TRUE(wrong.Badges.front().bError);
+	EXPECT_EQ(wrong.Badges.front().Severity, ESeverity::Error);
 	EXPECT_TRUE(wrong.Badges.front().Tooltip.View().StartsWith("2 problems"));
+	EXPECT_EQ(wrong.Badges.front().Problem, "REF001 друге") << "the worst of them, which is not the first";
+	const AssetTile_D told = world.MakeTile({
+		.Problems = { MakeProblem(ESeverity::Info, "старе ім'я"), MakeProblem(ESeverity::Info, "старий шлях") }
+	});
+	ASSERT_EQ(BadgesOf(told), (Badges_T { AssetBadge_E::Problems }));
+	EXPECT_EQ(told.Badges.front().Severity, ESeverity::Info) << "nothing is wrong with it";
+	EXPECT_EQ(told.Badges.front().Problem, "REF001 старе ім'я");
 }
 
 TEST(AssetTileTest, AllBadgesTogetherStandInTheOrderOfTheirImportance)
