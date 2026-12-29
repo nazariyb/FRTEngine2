@@ -29,6 +29,7 @@
 #include "TestProcess.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <fcntl.h>
 #include <filesystem>
@@ -2287,6 +2288,68 @@ TEST_F(AssetToolRegistryTest, FixSaysOfARefusedRepairThatItsOperationFailed)
 	}
 	EXPECT_EQ(repairs, 2u) << json.Output.CStr();
 	EXPECT_EQ(platform::ReadFileText(meta), before);
+}
+
+// The same operation stops halfway where the folder of the second copy takes no new file, which nothing can ask beforehand: a
+// write puts a temporary file beside its target. Then a part is written, fix says that the next run finishes it, and it does.
+TEST_F(AssetToolRegistryTest, FixSaysOfARepairThatStoppedHalfwayThatTheNextRunFinishesIt)
+{
+	const std::filesystem::path content = ProjectDir / "Content";
+	const std::array<std::filesystem::path, 2u> files = { "Rock.png", std::filesystem::path("Skins") / "Skin.png" };
+	static constexpr FStringLiteral kGuids[] = {
+		"8f3b405c6d7e4f809b1c2d3e4f506172", "904c516d7e8f40918c2d3e4f50617283"
+	};
+	std::array<std::filesystem::path, 2u> metas;
+	for (size_t i = 0u; i < files.size(); ++i)
+	{
+		WritePng(content / "Twins" / files[i], 32u + static_cast<uint32>(i));
+		std::filesystem::path name = files[i];
+		name += ".meta";
+		WriteText(content / "Twins" / name, FString::Format("FormatVersion: 1\nGuid: {}\n", kGuids[i]));
+		metas[i] = content / "Twins2" / name;
+	}
+	std::error_code ec;
+	std::filesystem::copy(content / "Twins", content / "Twins2", std::filesystem::copy_options::recursive, ec);
+	ASSERT_FALSE(ec) << ec.message();
+	const auto isWritten = [&metas] (size_t Index)
+	{
+		return !platform::ReadFileText(metas[Index]).value_or(FString()).Contains(kGuids[Index]);
+	};
+	const auto runIcacls = [&content] (const std::vector<FString>& Change)
+	{
+		std::vector<FString> arguments = { FString::FromPath(content / "Twins2" / "Skins") };
+		arguments.insert(arguments.end(), Change.begin(), Change.end());
+		const std::filesystem::path windows = platform::GetEnvironmentPath("SystemRoot");
+		return test::RunProcess(windows / "System32" / "icacls.exe", arguments).ExitCode;
+	};
+	// Everyone, by the SID, which has the same text in every language: no new file in the folder.
+	ASSERT_EQ(runIcacls({ "/deny", "*S-1-1-0:(WD)" }), 0);
+	const test::SProcessResult halfway = RunOnProject({ "fix", "--json" });
+	ASSERT_EQ(runIcacls({ "/remove:d", "*S-1-1-0" }), 0);
+
+	EXPECT_EQ(halfway.ExitCode, 1) << halfway.Output.CStr() << halfway.Errors.CStr();
+	uint32 repairs = 0u;
+	for (const reflect::CDataTree& line : ParseJsonLines(halfway.Output))
+	{
+		if (JsonText(line, "kind") == "repair")
+		{
+			++repairs;
+			EXPECT_EQ(JsonText(line, "outcome"), "refused") << JsonText(line, "path").CStr();
+			EXPECT_EQ(JsonText(line, "reason"), "its operation stopped halfway, and the next run finishes it");
+		}
+		else if (JsonText(line, "kind") == "summary")
+		{
+			EXPECT_EQ(JsonInt(line, "repaired"), 0);
+			EXPECT_EQ(JsonInt(line, "refused"), 2);
+		}
+	}
+	EXPECT_GE(repairs, 2u) << halfway.Output.CStr();
+	EXPECT_TRUE(isWritten(0u)) << halfway.Output.CStr();
+	EXPECT_FALSE(isWritten(1u)) << halfway.Output.CStr();
+
+	const test::SProcessResult finished = RunOnProject({ "fix" });
+	EXPECT_EQ(finished.ExitCode, 0) << finished.Output.CStr() << finished.Errors.CStr();
+	EXPECT_TRUE(isWritten(1u)) << finished.Output.CStr();
 }
 
 // validate --staged, the pre-commit hook's check 6, over what a commit stages outside every mount's content, which the

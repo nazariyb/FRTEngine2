@@ -124,6 +124,7 @@ struct SRepairReport
 	std::vector<SLifecycleAction> AppliedActions;
 	std::vector<SLifecycleAction> RefusedActions;
 	std::vector<SLifecycleAction> VcsRefusedActions;   // of RefusedActions, RunNow's: the VCS refused the op (VCS002)
+	std::vector<SLifecycleAction> HalfwayActions;      // of RefusedActions, RunNow's: the next op finishes its op
 	std::vector<SDiagnostic> Problems;
 };
 
@@ -131,8 +132,7 @@ struct SRepairReport
 // What became of one of a report's Planned actions, so that a verb prints a repair only as what it was.
 enum class ERepairOutcome : uint8
 {
-	// Neither of the two: a dry run, a held run, a reader's, an op planned for a writer since rebuilt, a stale op, and one that
-	// a failed write stopped halfway (a part is written, and the next op finishes it first).
+	// Neither of the two: a dry run, a held run, a reader's, an op planned for a writer since rebuilt, and a stale op.
 	NotRun,
 	Applied,   // its op ran
 	Refused,   // its op was refused (VCS002) or failed, perhaps with a part written: it stays a proposal

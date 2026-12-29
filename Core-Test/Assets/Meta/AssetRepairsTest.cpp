@@ -2758,6 +2758,53 @@ TEST(AssetRepairs, ADedupeSetLeftHalfWrittenKeepsItsFullRemapWhenTheRestIsPlanne
 	EXPECT_FALSE(rig.Repairs().GetWriter()->GetUnfinished().has_value());
 }
 
+// The report of RunNow on such an op: refused, both losers alike, while somebody holds the second one's meta, for the next run
+// has to finish it; applied when a later round of the same run did.
+TEST(AssetRepairs, RunNowsReportSaysThatARepairStoppedHalfwayOrWasFinishedInALaterRound)
+{
+	for (const bool bHeld : { true, false })
+	{
+		SCOPED_TRACE(bHeld ? "held" : "let go");
+		CRepairTree tree("Спинений набір");
+		WriteTwins(tree);
+		CRig rig(tree);
+		rig.Open();
+		rig.Settle();
+		std::error_code ec;
+		std::filesystem::copy(tree.Abs("Twins"), tree.Abs("Twins2"), std::filesystem::copy_options::recursive, ec);
+		ASSERT_FALSE(ec) << ec.message();
+		rig.Scan("/Project/Twins2");
+		HANDLE holder = INVALID_HANDLE_VALUE;
+		rig.Repairs().GetWriter()->SetStopAfterStepForTest(1u, [&]
+		{
+			if (bHeld)
+			{
+				holder = CreateFileW(
+					tree.Abs("Twins2/Skin.png.meta").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+					FILE_ATTRIBUTE_NORMAL, nullptr);
+				EXPECT_NE(holder, INVALID_HANDLE_VALUE);
+			}
+		});
+		const SRepairReport report = rig.Repairs().RunNow(SRepairOptions {});
+		if (bHeld)
+		{
+			CloseHandle(holder);
+		}
+		EXPECT_NE(tree.MetaGuid("Twins2/Rock.png"), MakeGuid(GuidA)) << "it is written";
+		EXPECT_EQ(tree.MetaGuid("Twins2/Skin.png") == MakeGuid(GuidB), bHeld);
+		EXPECT_EQ(rig.Repairs().GetWriter()->GetUnfinished().has_value(), bHeld);
+		EXPECT_GE(report.Planned.size(), 2u);
+		for (const SLifecycleAction& action : report.Planned)
+		{
+			EXPECT_EQ(GetRepairOutcome(report, action), bHeld ? ERepairOutcome::Refused : ERepairOutcome::Applied)
+				<< action.Path.CStr();
+			EXPECT_TRUE(!bHeld || DescribeRefusal(report, action).Contains("halfway")) << action.Path.CStr();
+		}
+		EXPECT_EQ(report.Applied, bHeld ? 0u : 2u);
+		EXPECT_EQ(report.Refused, bHeld ? 2u : 0u);
+	}
+}
+
 // ---------------- Through the file watcher ----------------
 
 TEST(AssetRepairs, ALiveRegistryCreatesAMetaForAFileTheWatcherReportsWithItsOwnClock)
