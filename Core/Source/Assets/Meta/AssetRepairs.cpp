@@ -2452,9 +2452,10 @@ struct CAssetRepairs::SImpl
 				}
 			}
 			const uint64 group = ++LastRefusedGroup;
+			const bool bWaits = !result.Result.Report.WhyUnfinished.IsEmpty();
 			for (SLifecycleAction& action : result.Actions)
 			{
-				RefusedActions.push_back(SRefusedAction { std::move(action), group });
+				RefusedActions.push_back(SRefusedAction { std::move(action), group, bWaits });
 			}
 			Places.reset();
 			for (SDiagnostic& problem : result.Result.Problems)
@@ -2975,6 +2976,22 @@ struct CAssetRepairs::SImpl
 		Tell(*op, State);
 	}
 
+	// An op that was unfinished is over, and nothing on the disk says so to the repairs that it held up: they are proposed
+	// again. Where another one still waits, they are refused again.
+	void EndRefusalsOfWaiting ()
+	{
+		std::set<uint64> ended;
+		for (const SRefusedAction& refused : RefusedActions)
+		{
+			if (refused.bWaits)
+			{
+				ended.insert(refused.Group);
+			}
+		}
+		bDirty = bDirty || !ended.empty();
+		EndRefusals(ended);
+	}
+
 	// What a job that writes tells beside its own op: the ops of earlier jobs that it finished, what is unfinished now, and
 	// the files that the registry has to read again.
 	void TakeWriterSetResult (WriterSetResult_D& Result, bool bRescan = true)
@@ -2985,8 +3002,12 @@ struct CAssetRepairs::SImpl
 			std::optional<Unfinished_D>& now = Result.Unfinished[index];
 			if (!now.has_value())
 			{
-				Changes += root.Unfinished.has_value() ? 1u : 0u;
-				root.Unfinished.reset();
+				if (root.Unfinished.has_value())
+				{
+					++Changes;
+					root.Unfinished.reset();
+					EndRefusalsOfWaiting();
+				}
 				continue;
 			}
 			UnfinishedOp_D line = MakeUnfinishedLine(index, *now);
@@ -3336,7 +3357,8 @@ struct CAssetRepairs::SImpl
 	struct SRefusedAction
 	{
 		SLifecycleAction Action;
-		uint64 Group = 0u;   // the refused op it was in: its actions end and are retried together
+		uint64 Group = 0u;     // the refused op it was in: its actions end and are retried together
+		bool bWaits = false;   // refused only because an op that is unfinished has to end first
 	};
 
 

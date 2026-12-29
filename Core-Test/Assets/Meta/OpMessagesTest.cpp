@@ -359,6 +359,41 @@ TEST(OpMessagesTest, WhatAStartFinishedIsSaidUntilTheNextCommandEnds)
 	}
 }
 
+// A file that comes while an operation waits gets its meta once that is over, and nothing says any more that it cannot.
+TEST(OpMessagesTest, WhatAnOperationThatWaitsHeldUpIsDoneWhenItIsOver)
+{
+	for (const AssetCommandKind_E kind : { AssetCommandKind_E::AbandonOperation, AssetCommandKind_E::RetryOperation })
+	{
+		SCOPED_TRACE(static_cast<int>(kind));
+		FileWorld_T world(kind == AssetCommandKind_E::AbandonOperation ? "Кинуто" : "Далі");
+		world.WriteProject();
+		world.Open();
+		TakeTheFirstAway(world);
+		(void)world.Run(MakeCommand(AssetCommandKind_E::Move, { OfPath(kFrom, kTo) }));
+		world.Tree.Vcs.SetBetweenMoves(nullptr);
+		const std::filesystem::path meta = world.Tree.Abs("/Project/Нова.png.meta");
+		world.Tree.Write("/Project/Нова.png", MakePngText(7u));
+		const auto isHeldUp = [&world]
+		{
+			return std::ranges::any_of(
+				world.GetProblems(),
+				[] (const FString& Problem) { return Problem.Contains("has to be finished or abandoned first"); });
+		};
+		const FString come[] = { FString("/Project/Нова.png") };
+		ASSERT_TRUE(world.Registry->ScanPathsSynchronous(come, 60.0));
+		world.Settle();
+		world.Settle();   // what was refused in one run is said by the next
+		EXPECT_TRUE(isHeldUp());
+		EXPECT_FALSE(platform::Stat(meta).has_value());
+
+		EXPECT_EQ(world.Run(MakeCommand(kind, { OfPath("/Project") })).State, AssetCommandState_E::Applied);
+		world.Settle();
+		world.Settle();
+		EXPECT_TRUE(platform::Stat(meta).has_value());
+		EXPECT_FALSE(isHeldUp());
+	}
+}
+
 TEST(OpMessagesTest, ARetryThatIsStoppedAgainSaysTheSame)
 {
 	FileWorld_T world("Знову");
