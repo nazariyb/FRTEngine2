@@ -1358,7 +1358,8 @@ TEST(RulesUnclaimed, UnclaimedFilesAreReportedOncePerFolderAndExtensionUnlessQui
 }
 
 // A table is what somebody wants of a .csv more often than silence: the message has the rule that makes it one, before the way
-// to hush it, and that rule works as it stands. (Fails when it names Scan.Quiet alone.)
+// to hush it, and that rule works as it stands, in the file that the message names. (Fails when it names Scan.Quiet alone, a
+// file whose rules do not reach the folder, or a rule that a new file refuses.)
 TEST(RulesUnclaimed, TheMessageAboutACsvFileHasTheRuleThatMakesItATable)
 {
 	const SUnclaimedFile files[] = { { "/Project/Дані/Ціни.CSV" }, { "/Project/Дані/Props.csv" } };
@@ -1371,20 +1372,42 @@ TEST(RulesUnclaimed, TheMessageAboutACsvFileHasTheRuleThatMakesItATable)
 		message,
 		"no importer for .csv under /Project/Дані (2 files, e.g. Props.csv): a CSV table needs a rule that names its row type, "
 		"such as `Rules: [ { Match: \"*.csv\", Importer: DataTable.Csv, Settings: { RowType: Game.PropRow } } ]` in "
-		"/Project/Дані/Assets.yml (Docs/Assets.md, \"A CSV file as a table\"); list them in Scan.Quiet if they are not "
-		"assets");
+		"/Project/Дані/Assets.yml, whose first line is `FormatVersion: 1` (Docs/Assets.md, \"A CSV file as a table\"); "
+		"list them in Scan.Quiet if they are not assets");
+}
 
-	const FStringView rule = message.SplitFirst('`').Right.SplitFirst('`').Left;
-	ASSERT_TRUE(rule.StartsWith("Rules: [")) << diagnostics[0].Message.CStr();
-	SEngineFixture fixture("Csv");
-	fixture.Tree.WriteEngineRules(EngineDefaults);
-	CRulesEngine& engine = fixture.Start();
-	const FString text = FString::Format("FormatVersion: 1\n{}\n", rule);
-	const auto folder = fixture.Enter(fixture.Open("/Project"), "/Project/Дані", text.View());
-	const SRuleExplanation table = engine.Explain(*folder, "/Project/Дані/Props.csv");
-	ASSERT_NE(table.Settings.Importer, nullptr);
-	EXPECT_EQ(table.Settings.Importer->Name, "DataTable.Csv");
-	EXPECT_EQ(table.Settings.Class, EFileClass::Asset);
+TEST(RulesUnclaimed, TheRuleInTheMessageAboutACsvFileWorksInTheFileThatItNames)
+{
+	for (const FStringView folder : { "/Project/Дані", "/Project", "/Engine" })
+	{
+		SCOPED_TRACE(FString(folder).CStr());
+		const FString csv = FString::Format("{}/Ціни.csv", folder);
+		const SUnclaimedFile files[] = { { csv } };
+		const std::vector<SDiagnostic> diagnostics = ReportUnclaimedFiles(files);
+		ASSERT_EQ(diagnostics.size(), 1u);
+		const FStringView message = diagnostics[0].Message;
+		const FStringView behindRule = message.SplitFirst('`').Right;
+		const FStringView rule = behindRule.SplitFirst('`').Left;
+		const FStringView behindFile = behindRule.SplitFirst('`').Right.SplitFirst("in ").Right;
+		const FStringView file = behindFile.SplitFirst(',').Left;
+		const FStringView firstLine = behindFile.SplitFirst('`').Right.SplitFirst('`').Left;
+		ASSERT_EQ(GetMountPathLeaf(file), "Assets.yml") << diagnostics[0].Message.CStr();
+
+		// The file is made with nothing but what the message says.
+		SEngineFixture fixture("Csv");
+		fixture.Tree.WriteEngineRules(EngineDefaults);
+		const CRulesEngine& engine = fixture.Start();
+		const std::optional<std::filesystem::path> place = fixture.Mounts.FromMountPath(file);
+		ASSERT_TRUE(place.has_value()) << FString(file).CStr();
+		test::rules::WriteFile(*place, FString::Format("{}\n{}\n", firstLine, rule));
+		std::vector<SDiagnostic> refusals;
+		const auto scope = engine.OpenFolderScope(folder, refusals);
+		EXPECT_TRUE(refusals.empty()) << DescribeDiagnostics(refusals).CStr();
+		const SRuleExplanation table = engine.Explain(*scope, csv);
+		ASSERT_NE(table.Settings.Importer, nullptr) << diagnostics[0].Message.CStr();
+		EXPECT_EQ(table.Settings.Importer->Name, "DataTable.Csv");
+		EXPECT_EQ(table.Settings.Class, EFileClass::Asset);
+	}
 }
 
 

@@ -4515,13 +4515,11 @@ namespace
 // How the .csv files of Folder become tables: the smallest rule that does it, and the file that takes it.
 [[nodiscard]] FString DescribeTableRule (FStringView Folder)
 {
-	FStringView mount;
-	FStringView relative;
-	const bool bRoot = SplitMountPath(Folder, mount, relative) && relative.IsEmpty();
 	return FString::Format(
 		": a CSV table needs a rule that names its row type, such as `Rules: [ {{ Match: \"*.csv\", Importer: "
-		"DataTable.Csv, Settings: {{ RowType: Game.PropRow }} }} ]` in {}/{} (Docs/Assets.md, \"A CSV file as a table\")",
-		ToDisplayText(Folder), bRoot ? "Config/Assets.yml" : "Assets.yml");
+		"DataTable.Csv, Settings: {{ RowType: Game.PropRow }} }} ]` in {}/Assets.yml, whose first line is "
+		"`FormatVersion: 1` (Docs/Assets.md, \"A CSV file as a table\")",
+		ToDisplayText(Folder));
 }
 }
 
