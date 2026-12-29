@@ -682,8 +682,31 @@ TEST(ReferenceCommandsTest, TheOutcomeNamesWhatWasLeftOnceAndNothingWhereNothing
 	EXPECT_EQ(world.Commands->Undo(), 0u) << "what did nothing is nothing to undo";
 
 	const AssetCommandOutcome_D done = world.Run(MakeConsolidate(kGuidB, kGuidA));
-	EXPECT_EQ(done.Text, "Consolidated Один.gltf. Note: '/Project/Арт/Од.bin' stays where it is.");
+	EXPECT_EQ(done.Text, "Replaced and deleted Один.gltf. Note: '/Project/Арт/Од.bin' stays where it is.");
 	EXPECT_EQ(DescribeProblems(done.Problems), "'/Project/Арт/Од.bin' stays where it is");
+}
+
+// The button of the dialog is "Replace and delete": whatever is said of the command afterwards says so too.
+TEST(ReferenceCommandsTest, AnAssetThatIsReplacedAndDeletedIsNamedByTheButtonThatDidIt)
+{
+	ReferenceWorld_T world("Слова кнопки");
+	WritePictures(world);
+	world.WritePng("Арт/Шоста.png", kGuidF, 60u);
+	world.Open();
+	EXPECT_EQ(
+		world.Run(MakeConsolidate(kGuidB, kGuidB), AssetCommandState_E::Refused).Text,
+		"Not replaced: '/Project/Арт/Стара.png' cannot take its own place");
+
+	const uint64 ticket = world.Commands->Submit(MakeCommand(
+		AssetCommandKind_E::Consolidate,
+		{ MakeItem(IdOf(kGuidB), IdOf(kGuidA)), MakeItem(IdOf(kGuidF), IdOf(kGuidA)) }));
+	EXPECT_EQ(world.Commands->GetStatus().Text, "Replacing and deleting 2 assets");
+	EXPECT_EQ(world.End(ticket).Text, "Replaced and deleted 2 assets.");
+	EXPECT_EQ(world.Commands->DescribeUndo(), "Replace and delete 2 assets");
+	const uint64 undo = world.Commands->Undo();
+	EXPECT_EQ(world.Commands->GetStatus().Text, "Undoing: Replace and delete 2 assets");
+	EXPECT_EQ(world.End(undo).Text, "Undid: Replace and delete 2 assets.");
+	EXPECT_EQ(world.End(world.Commands->Redo()).Text, "Redid: Replace and delete 2 assets.");
 }
 
 // The registry knows the material as one of the model, and the meta has the model use a file for it already.
