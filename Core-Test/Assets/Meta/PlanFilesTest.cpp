@@ -1587,6 +1587,49 @@ TEST(PlanFilesTest, WhatThePlanHadToSayIsSaidWhenItIsDone)
 	EXPECT_EQ(copy.Problems.size(), 2u) << "its buffer neither";
 }
 
+// A file that no importer takes is copied and is in no list of the assets: the line about the import says so, once for the
+// files of one kind, and for a table how it becomes one. What a model needs beside it is no such file, whether it is imported
+// alone or with its folder. (Fails when the import says only how many files it brought.)
+TEST(PlanFilesTest, AnImportNamesTheFilesThatWillBeNoAssets)
+{
+	FileWorld_T world("Не ресурси");
+	world.WriteProject();
+	const FString picture = world.WriteOutside("Клен.png", MakePngText(70u));
+	const FString prices = world.WriteOutside("Ціни.csv", "Name,Price\nМеч,3\n");
+	const FString table = world.WriteOutside("Стіл.gltf", MakeGltfText("Стіл.bin", "Дошки/Дуб.png"));
+	(void)world.WriteOutside("Стіл.bin", "abcd");
+	(void)world.WriteOutside("Дошки/Дуб.png", MakePngText(30u));
+	(void)world.WriteOutside("Тека/Крісло.gltf", MakeGltfText("Крісло.bin", "Дуб.png"));
+	(void)world.WriteOutside("Тека/Крісло.bin", "abcd");
+	(void)world.WriteOutside("Тека/Дуб.png", MakePngText(31u));
+	(void)world.WriteOutside("Тека/б.docx", "б");
+	(void)world.WriteOutside("Тека/а.DOCX", "а");
+	world.Open();
+	const FString csv =
+		"nothing imports 'Ціни.csv', so it is no asset: a CSV table needs a rule that names its row type "
+		"(Docs/Assets.md, \"A CSV file as a table\")";
+	const AssetCommandOutcome_D two = world.Run(MakeCommand(
+		AssetCommandKind_E::Import, { OfPath(picture, "/Project/Клен.png"), OfPath(prices, "/Project/Ціни.csv") }));
+	EXPECT_EQ(two.State, AssetCommandState_E::Applied) << world.Describe(two).CStr();
+	EXPECT_EQ(two.Text, FString::Format("Imported 2 files. Note: {}.", csv));
+	EXPECT_TRUE(world.Tree.Exists("/Project/Ціни.csv"));
+
+	const AssetCommandPlan_D model =
+		world.Plan(MakeCommand(AssetCommandKind_E::Import, { OfPath(table, "/Project/Меблі/Стіл.gltf") }));
+	EXPECT_EQ(model.Notes, std::vector<FString> {}) << "its buffer comes with it";
+	const AssetCommandPlan_D folder =
+		world.Plan(MakeCommand(AssetCommandKind_E::Import, { OfPath(world.GetOutside("Тека"), "/Project/Тека") }));
+	EXPECT_EQ(folder.Notes, std::vector<FString> { "nothing imports 'а.DOCX' and 1 more, so they are no assets" });
+
+	// A rule of the folder where it goes makes it one.
+	world.Tree.Write(
+		"/Project/Таблиці/Assets.yml",
+		"FormatVersion: 1\nRules:\n  - { Match: \"*.csv\", Importer: DataTable.Csv, Settings: { RowType: FilesTest.Loot } }\n");
+	EXPECT_EQ(
+		world.Plan(MakeCommand(AssetCommandKind_E::Import, { OfPath(prices, "/Project/Таблиці/Ціни.csv") })).Notes,
+		std::vector<FString> {});
+}
+
 // A neighbour that two models share comes with the one that is imported, when the other is refused. (Fails when a refused line
 // keeps the places that it had taken before the refusal.)
 TEST(PlanFilesTest, ARefusedModelTakesNoSharedNeighbourAway)

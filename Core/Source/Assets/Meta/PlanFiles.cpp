@@ -3723,6 +3723,7 @@ private:
 			return;
 		}
 		const FString key = GetKey(named);
+		NamedByModels.insert(key);
 		if (std::ranges::none_of(OutFiles, [&key] (const Outside_D& File) { return GetKey(File.Path) == key; }))
 		{
 			OutFiles.push_back(Outside_D { named, *relative });
@@ -4015,9 +4016,14 @@ private:
 		{
 			AddNewFile(file.From, file.To);
 		}
+		std::map<FString, std::vector<FStringView>> unclaimed;   // the names of those that nothing imports, by extension
 		for (File_D& file : Files)
 		{
 			const std::optional<EFileClass> made = ClassifyNew(file.To);
+			if (made == EFileClass::Unclaimed && !NamedByModels.contains(GetKey(file.From)))
+			{
+				unclaimed[FString::FromPath(file.From.extension()).FoldCase()].push_back(GetMountPathLeaf(file.To));
+			}
 			if (!made.has_value() || !GetsMeta(*made))
 			{
 				if (!made.has_value() && !IsRuleFileName(GetMountPathLeaf(file.To)))
@@ -4067,6 +4073,25 @@ private:
 					unicode::ToDisplayText(file.To)));
 			}
 		}
+		for (const auto& [extension, names] : unclaimed)
+		{
+			NoteUnclaimed(extension, names);
+		}
+	}
+
+	// Files that are copied like the others, and that no list of the assets has afterwards. What a model names is there for the
+	// model, and nobody looks for it.
+	void NoteUnclaimed (const FString& Extension, const std::vector<FStringView>& Names)
+	{
+		const FString first = unicode::ToDisplayText(Names.front());
+		FString note = Names.size() == 1u
+			? FString::Format("nothing imports '{}', so it is no asset", first)
+			: FString::Format("nothing imports '{}' and {} more, so they are no assets", first, Names.size() - 1u);
+		if (Extension == ".csv")
+		{
+			note += ": a CSV table needs a rule that names its row type (Docs/Assets.md, \"A CSV file as a table\")";
+		}
+		Note(std::move(note));
 	}
 
 	// The view knows only the retired GUIDs that still lead to an asset. A ledger has the others too.
@@ -4201,6 +4226,7 @@ private:
 
 	std::vector<File_D> Files;
 	std::vector<FString> NewFolders;
+	std::unordered_set<FString> NamedByModels;      // the keys of the files that a glTF of this import names
 	std::unordered_map<FString, FString> Sources;   // folded: each place that a file gets -> which file
 	std::unordered_map<FString, Document_T> Documents;
 	std::set<SGuid> Kept;   // the GUIDs that files of this import bring
