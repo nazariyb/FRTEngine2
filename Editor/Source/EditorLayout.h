@@ -18,6 +18,12 @@ public:
 	// Every frame, after the main menu bar and the toolbar (which shrink the work area) and
 	// before any panel. True on a frame the default layout was (re)built.
 	bool Draw ();
+	/**
+	 * Every frame, after the panels and before the dialogs. A window that appears takes the focus, and the tab bars follow the
+	 * focus: in the first frame every panel appears, and the last one drawn would hide the tab that was in front. So a saved
+	 * layout starts without a focus, and one that is built, at the start or anew, with the Scene view's.
+	 */
+	void SettleFocus ();
 
 	void RequestReset () { bResetRequested = true; }
 
@@ -28,5 +34,7 @@ private:
 
 	bool bResetRequested = false;
 	bool bPanelsAdded = false;   // once a run: a layout is read once
+	bool bBuilt = false;         // in this frame
+	bool bAppearing = true;      // the panels do so in this frame
 };
 }

@@ -52,6 +52,7 @@
 #include "UI/Assets/NameField.h"
 
 #include "imgui.h"
+#include "imgui_internal.h"   // which tab is in front
 
 #include "Editor.h"
 #include "EditorContext.h"
@@ -2003,6 +2004,12 @@ void CEditorSmokeTest::AddBrowserSteps (CEditor& Editor, CEngine& Engine)
 	{
 		skip("the project has no assets to work on");
 		return;
+	}
+	if (bBrowserOnly)
+	{
+		// A scripted run starts with a fresh layout, and nothing has brought a panel to the front yet.
+		const ImGuiWindow* const window = ImGui::FindWindowByName(ContentBrowserPanel_T::kName);
+		Check(window != nullptr && window->DockTabIsVisible, "browser: the editor starts with its tab in front");
 	}
 	const auto browser = std::make_shared<BrowserSmoke_T>(*this, Editor, Engine);
 	if (!registry->IsWriter() && bEditFiles)

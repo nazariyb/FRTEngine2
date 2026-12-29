@@ -39,8 +39,8 @@ project "Core-Test"
 	}
 
 	-- More of the editor (Core-Test/Editor, Core-Test/Input/KeyScopesTest.cpp): which command gets a
-	-- key, the queue of dialogs, what closing asks, and the line about the commands. None of it knows
-	-- the engine. Only where the editor itself is built: Debug and Development.
+	-- key, the queue of dialogs, what closing asks, the line about the commands, and the layout. None
+	-- of it knows the engine. Only where the editor itself is built: Debug and Development.
 	filter { "configurations:not Release*", "configurations:not *-Headless" }
 		files
 		{
@@ -49,6 +49,7 @@ project "Core-Test"
 			rootpath("Editor/Source/DialogQueue.cpp"),
 			rootpath("Editor/Source/EditorClosing.cpp"),
 			rootpath("Editor/Source/EditorInput.cpp"),
+			rootpath("Editor/Source/EditorLayout.cpp"),
 		}
 	filter {}
 
