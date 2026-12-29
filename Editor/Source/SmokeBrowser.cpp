@@ -549,7 +549,17 @@ bool BrowserSmoke_T::IsModelDrawn (const SAssetId& Model) const
 	}
 	graphics::CGpuScene& scene = Engine.GetRenderer()->GetScene();
 	const assets::SGeometryPoolSlotState mesh = scene.GetGeometry().GetSlotState(model->Mesh.Handle);
-	return mesh.bPublished && mesh.PublishedContentVersion == assets::detail::GetContentVersion(model->Mesh.Handle)
+	const graphics::SGeometryBuffers* const buffers = scene.GetGeometry().GetBuffers(model->Mesh.Handle);
+	if (buffers == nullptr || !mesh.bPublished
+		|| mesh.PublishedContentVersion != assets::detail::GetContentVersion(model->Mesh.Handle))
+	{
+		return false;
+	}
+	// In memory is not in the picture: an object of the world has to show it.
+	const nvrhi::IBuffer* const vertices =
+		buffers->Gpu.Buffers[static_cast<uint32>(graphics::EGeometryStream::Vertices)];
+	return vertices != nullptr
+		&& std::ranges::find(scene.GetDraws(), vertices, &graphics::SSceneDraw::VertexBuffer) != scene.GetDraws().end()
 		&& scene.IsStreamingIdle() && Engine.GetAssets().GetStreamableManager().IsIdle() && GetBuilds().IsIdle();
 }
 
