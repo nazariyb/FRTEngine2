@@ -16,8 +16,8 @@
  *   constexpr SAssetRefConst DebugBox = FRT_ASSET("/Project/Debug/Box.gltf");
  *
  * - FRT_ASSET("<guid>", "<path>") is rename-safe: it resolves by GUID, to MakeAssetId64({ Guid, 0 }) with no lookup
- *   (GetIdOf), and the path is a hint dev builds check once (a stale hint logs one [assets] line; REF010 is the source
- *   scanner's, M11). The Content Browser's "Copy C++ reference" writes this form.
+ *   (GetIdOf), and the path is a hint dev builds check once (a stale hint logs one [assets] line; REF006 and
+ *   REF010 are the source scanner's, Meta/CodeUses.h). The Content Browser's "Copy C++ reference" writes this form.
  * - FRT_ASSET("<path>") leaves the GUID zero and resolves by path: one lookup in the path index (the registry in dev,
  *   cooked PATHS in a package), FormerPaths included, never a file-system search. It breaks when the file is renamed
  *   outside the editor; quick debugging only.

@@ -625,7 +625,7 @@ TEST(AssetRepairs, AFolderCopyReGuidsTheCopiesInOneOpAndTheCopyReferencesOnlyThe
 
 // A material's `base:` is a reference like any other (M7 decision 14), so a folder copy's dedupe remaps it with the copies'
 // map: the copied child's base names the copied base, the original child keeps the original, and only that GUID changes
-// (the hint stays as read: fix-hints is M11's).
+// (the hint stays as read: `fix-hints` refreshes it).
 TEST(AssetRepairs, AFolderCopysDedupeRemapsAMaterialsBaseToTheCopiedBase)
 {
 	CRepairTree tree("Копія основи");
