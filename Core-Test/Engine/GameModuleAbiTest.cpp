@@ -464,6 +464,17 @@ static_assert(
 		decltype(&assets::ICatalog::ForEachOmittedBundleMember),
 		void (assets::ICatalog::*)(assets::SAssetId64, FStringView, TFunctionRef<void(assets::SAssetId64)>) const>);
 static_assert(std::is_same_v<decltype(&assets::ICatalog::HasPathLookup), bool (assets::ICatalog::*)() const>);
+// The assets whose labels are not known yet, appended after HasPathLookup.
+static_assert(sizeof(assets::UnlabelledAsset_D) == 16u && alignof(assets::UnlabelledAsset_D) == 8u);
+static_assert(offsetof(assets::UnlabelledAsset_D, Id) == 0u && offsetof(assets::UnlabelledAsset_D, bPending) == 8u);
+static_assert(std::is_same_v<
+	decltype(&assets::ICatalog::FindUnlabelledAsset),
+	assets::UnlabelledAsset_D (assets::ICatalog::*)(assets::SAssetId64, FStringView) const>);
+static_assert(std::is_same_v<
+	decltype(&assets::ICatalog::ForEachPendingHardDependency),
+	void (assets::ICatalog::*)(assets::SAssetId64, TFunctionRef<void(assets::SAssetId64)>) const>);
+static_assert(
+	std::is_same_v<decltype(&assets::ICatalog::HoldsChangeOf), bool (assets::ICatalog::*)(assets::SAssetId64) const>);
 // ---- The pipeline interfaces (v9, decisions 2, 3, 30): virtual signatures and every type they pass ----
 
 // Declaration order is vtable order; these pin each virtual's signature (a reorder is the headers' "never reorder" rule).
@@ -1618,6 +1629,11 @@ public:
 		FStringView Bundle,
 		TFunctionRef<void(assets::SAssetId64)> Visit) const = 0;
 	virtual bool HasPathLookup () const = 0;
+	virtual assets::UnlabelledAsset_D FindUnlabelledAsset (assets::SAssetId64 Id, FStringView MountPath) const = 0;
+	virtual void ForEachPendingHardDependency (
+		assets::SAssetId64 Id,
+		TFunctionRef<void(assets::SAssetId64)> Visit) const = 0;
+	virtual bool HoldsChangeOf (assets::SAssetId64 Id) const = 0;
 };
 }
 
@@ -1724,6 +1740,25 @@ public:
 		return true;
 	}
 
+	virtual assets::UnlabelledAsset_D FindUnlabelledAsset (assets::SAssetId64, FStringView) const override
+	{
+		Called = "FindUnlabelledAsset";
+		return {};
+	}
+
+	virtual void ForEachPendingHardDependency (
+		assets::SAssetId64,
+		TFunctionRef<void(assets::SAssetId64)>) const override
+	{
+		Called = "ForEachPendingHardDependency";
+	}
+
+	virtual bool HoldsChangeOf (assets::SAssetId64) const override
+	{
+		Called = "HoldsChangeOf";
+		return false;
+	}
+
 	mutable const char* Called = "";
 };
 }
@@ -1778,6 +1813,12 @@ TEST(GameModuleAbiTest, ICatalogsVtableKeepsItsSlotOrder)
 	expect("ForEachOmittedBundleMember");
 	(void)frozen.HasPathLookup();
 	expect("HasPathLookup");
+	(void)frozen.FindUnlabelledAsset(id, "/Project/A.frt#Part");
+	expect("FindUnlabelledAsset");
+	frozen.ForEachPendingHardDependency(id, visitId);
+	expect("ForEachPendingHardDependency");
+	(void)frozen.HoldsChangeOf(id);
+	expect("HoldsChangeOf");
 }
 
 TEST(GameModuleAbiTest, CKeyWriterKeepsItsErrorWhereInlineCodeReadsIt)
