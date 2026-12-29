@@ -410,12 +410,11 @@ assets::ProblemListInputs_D CAssetProblemsPanel::GetInputs (const EditorContext_
 assets::SProblemFixContext CAssetProblemsPanel::MakeFixContext (const EditorContext_H& Context) const
 {
 	assets::CAssetRegistry& registry = *Context.Engine.GetAssetRegistry();
+	const assets::CAssetRepairs* const repairs = registry.GetRepairs();
 	FString whyReader;
 	if (!registry.IsWriter())
 	{
-		whyReader = Context.Engine.GetConfig().Get("Assets", "ReadOnly", false)
-			? "this editor was started to read only"
-			: "another editor or tool has this project open: close that one, then start this one again";
+		whyReader = repairs != nullptr ? repairs->GetReadOnlyReason(assets::ProjectMountId) : FString();
 	}
 	return {
 		&registry.GetMounts(), registry.GetRepairs(), &registry.Live(), Context.CodeUses, &registry.GetRules(),
@@ -857,10 +856,12 @@ void CAssetProblemsPanel::DrawButtons (const EditorContext_H& Context)
 		FixAllSafe(Context);
 	}
 	ImGui::EndDisabled();
+	const FString readOnly = repairs != nullptr ? repairs->GetReadOnlyReason(assets::ProjectMountId) : FString();
 	Tooltip(
-		repairs == nullptr ? "Nothing is repaired from here: this editor writes no meta"
-			: SafeCount == 0u ? "Nothing here can be repaired without a decision"
-			: "Everything that needs no decision, as `FRT.bat assets validate --fix` does");
+		!readOnly.IsEmpty() ? FString::Format("Nothing is repaired from here: {}", readOnly)
+			: repairs == nullptr ? FString("Nothing is repaired from here: this editor writes no meta")
+			: SafeCount == 0u ? FString("Nothing here can be repaired without a decision")
+			: FString("Everything that needs no decision, as `FRT.bat assets validate --fix` does"));
 
 	if (LastCookTime != 0)
 	{

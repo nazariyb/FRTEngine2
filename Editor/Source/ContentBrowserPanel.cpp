@@ -212,6 +212,12 @@ void ContentBrowserPanel_T::WithHost (const EditorContext_H& Context, TUse&& Use
 		}
 		return static_cast<uint32>(Mount);
 	};
+	facts.WhyReadOnly = [registry] (FStringView MountName)
+	{
+		const assets::CAssetRepairs* const repairs = registry->GetRepairs();
+		const assets::SMount* const mount = registry->GetMounts().Find(MountName);
+		return repairs != nullptr && mount != nullptr ? repairs->GetReadOnlyReason(mount->Id) : FString();
+	};
 	facts.IsTouched = [&Context] (const assets::SAssetId& Asset, FStringView MountPath)
 	{
 		return Context.Commands != nullptr && Context.Commands->IsTouched(Asset, MountPath);
@@ -223,7 +229,7 @@ void ContentBrowserPanel_T::WithHost (const EditorContext_H& Context, TUse&& Use
 	facts.FindBuild = [this, &Context] (const assets::SAssetId& Asset) { return FindBuild(Context, Asset); };
 	facts.IsInspectable = [&view] (assets::SRecordId Record) { return MakeInspectorTarget(view, Record).has_value(); };
 	facts.bReferenceViewer = ReferenceViewerPanel_T::kbShown;
-	if (!engine.GetAssetStage()->IsEngineOwnerMode())
+	if (registry->IsWriter() && !engine.GetAssetStage()->IsEngineOwnerMode())
 	{
 		facts.EngineHint = engine.GetConfig().Get("Assets", "EngineWritable", false)
 			? "It can be changed after a restart"

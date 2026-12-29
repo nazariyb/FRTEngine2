@@ -90,6 +90,10 @@ struct SLifecycleDesc
 	// A guest's (EOwnerRole::Guest, bRepairs false): the process that owns its mounts (SOwnership::Owner). A META001 there
 	// names it, since that process creates the meta (§5.9). Empty otherwise.
 	FString Owner;
+	// Why this process writes nothing at all, for whoever sits in front of it: "another editor has the project open (Editor,
+	// process 1234). Restart this one when it is closed". And what else keeps it from /Engine. Empty: nothing, or nobody says.
+	FString WhyReadOnly;
+	FString WhyEngineReadOnly;
 	bool bRepairs = false;
 	bool bProvidersPending = false;
 	bool bLive = false;
@@ -429,6 +433,8 @@ public:
 	[[nodiscard]] CAssetWriter* GetWriterOf (MountId Mount) noexcept;
 	// Why GetWriterOf(Mount) is null, as the outcome of an op there says it.
 	[[nodiscard]] FString GetNoWriterReason (MountId Mount) const;
+	// The reason alone, as the host gave it (SLifecycleDesc::WhyReadOnly); empty: it gave none.
+	[[nodiscard]] const FString& GetReadOnlyReason (MountId Mount) const noexcept;
 	// Every mount's provider is known. From then on the writers are not made anew, and a worker may read one until this object
 	// goes; before, GetWriterOf's answer holds for the caller's own call only.
 	[[nodiscard]] bool AreProvidersSettled () const noexcept;

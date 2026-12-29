@@ -221,6 +221,16 @@ TEST(BrowserActionsTest, WhatIsRefusedSaysWhy)
 	BrowserFacts_H facts = world.Facts();
 	facts.EngineHint = "Ask it to";
 	EXPECT_EQ(RefuseBrowserFolder(facts, "/Engine"), "/Engine is read-only. Ask it to");
+	// With the reason that the editor has for it.
+	facts.WhyReadOnly = [] (FStringView Mount) { return FString::Format("{} is somebody else's", Mount); };
+	EXPECT_EQ(RefuseBrowserFolder(facts, "/Engine"), "/Engine is read-only: Engine is somebody else's. Ask it to");
+	const SelectionEntry_D foreign = world.At(kEngineTexture);
+	EXPECT_EQ(
+		JudgeBrowserAction(facts, MakeBrowserTargets(facts, { &foreign, 1u }), Delete).Refusal,
+		"/Engine is read-only: Engine is somebody else's. Ask it to");
+	facts.FindOwnerRoot = [] (MountId) { return std::optional<uint32>(); };
+	facts.WhyReadOnly = [] (FStringView) { return FString("another editor has it open"); };
+	EXPECT_EQ(RefuseBrowserFolder(facts, "/Project"), "/Project is read-only: another editor has it open");
 	world.bOwnsEngine = true;
 	EXPECT_EQ(world.Judge({ kEngineTexture }, Delete), "");
 	EXPECT_EQ(RefuseBrowserFolder(world.Facts(), "/Engine"), "");

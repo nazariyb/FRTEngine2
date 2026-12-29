@@ -36,7 +36,8 @@ struct FolderPaneHost_H
 	const assets::CRegistryView& View;                  // which may be newer than the tree
 	FStringView Folder;                                 // the one that is shown beside the tree; empty: all mounts
 	std::vector<FString>& Expanded;                     // the mount paths of the open ones, which the caller keeps
-	std::function<bool(FStringView Folder)> IsReadOnly;
+	// Why nothing can be changed in it; empty: something can.
+	std::function<FString(FStringView Folder)> DescribeReadOnly;
 	std::function<bool(FStringView Folder)> IsTouched;   // a command is at work on it: it is dimmed
 	std::function<void(FStringView Folder)> DrawMenu;    // inside the popup of the folder's menu
 	FolderDrops_H Drops;

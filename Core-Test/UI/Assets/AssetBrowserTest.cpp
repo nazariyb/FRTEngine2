@@ -69,6 +69,7 @@ struct BrowserWorld_T : test::BrowserHands_A
 		};
 		facts.IsInspectable = [this] (SRecordId) { return bInspectable; };
 		facts.EngineHint = EngineHint;
+		facts.WhyReadOnly = [this] (FStringView Mount) { return Mount == "Engine" ? WhyReadOnly : FString(); };
 		const AssetTileSources_H sources;
 		ui::AssetBrowserHost_H host {
 			.View = view,
@@ -284,7 +285,8 @@ struct BrowserWorld_T : test::BrowserHands_A
 	bool bInspectable = true;
 	bool bScanning = false;
 	FString EngineHint;
-	FString BackKeys;   // what is bound to two of the arrows
+	FString WhyReadOnly;   // /Engine
+	FString BackKeys;      // what is bound to two of the arrows
 	FString UpKeys;
 };
 
@@ -1980,6 +1982,23 @@ TEST(AssetBrowserTest, WhereNothingCanBeWrittenItSaysWhatHelps)
 	world.EngineHint = "File > Edit engine content allows it";
 	world.Do(BrowserAction_E::Delete);
 	EXPECT_EQ(world.Browser.GetNotice(), "Delete: /Engine is read-only. File > Edit engine content allows it");
+	world.EngineHint.Clear();
+	world.WhyReadOnly = "another editor has it open (Editor, process 22308)";
+	world.Do(BrowserAction_E::Delete);
+	EXPECT_EQ(
+		world.Browser.GetNotice(), "Delete: /Engine is read-only: another editor has it open (Editor, process 22308)");
+	// The "(ro)" of the tree says it too, wherever in the row that stands.
+	world.WhyReadOnly = "it is another project's";
+	const std::optional<ImVec4> row = world.Browser.GetTree().FindRow("/Engine");
+	ASSERT_TRUE(row);
+	uint32 said = 0u;
+	for (float x = row->x; x < row->z; x += 8.0f)
+	{
+		world.MoveTo(ImVec2(x, (row->y + row->w) * 0.5f));
+		world.Wait();
+		said += world.Says("/Engine is read-only: it is another project's") ? 1u : 0u;
+	}
+	EXPECT_NE(said, 0u);
 }
 
 TEST(AssetBrowserTest, AnEmptyFolderOffersWhatAFullOneDoes)

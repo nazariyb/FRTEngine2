@@ -2688,10 +2688,21 @@ struct CAssetRepairs::SImpl
 		return Awaited.empty() || Desc.Host->IsQuiet() || platform::ReadTimestamp() >= AwaitedDeadline;
 	}
 
+	[[nodiscard]] const FString& GetReadOnlyReason (MountId Mount) const noexcept
+	{
+		return Mount == EngineMountId && !Lifecycle.WhyEngineReadOnly.IsEmpty()
+			? Lifecycle.WhyEngineReadOnly
+			: Lifecycle.WhyReadOnly;
+	}
+
 	[[nodiscard]] FString GetNoWriterReason (MountId Mount) const
 	{
 		const SMount* mount = Desc.Mounts->Find(Mount);
 		const FString path = mount != nullptr ? mount->GetRootMountPath() : FString("this place");
+		if (const FString& why = GetReadOnlyReason(Mount); !why.IsEmpty())
+		{
+			return FString::Format("{} is read-only: {}", path, why);
+		}
 		return Lifecycle.Owner.IsEmpty() || Mount >= OwnerMounts.size() || OwnerMounts[Mount] == 0u
 			? FString::Format("this process does not write {}", path)
 			: FString::Format("{} owns {}: this process does not write there", Lifecycle.Owner, path);
@@ -3827,6 +3838,11 @@ bool CAssetRepairs::HasRegistryCaughtUp () const
 FString CAssetRepairs::GetNoWriterReason (MountId Mount) const
 {
 	return Impl->GetNoWriterReason(Mount);
+}
+
+const FString& CAssetRepairs::GetReadOnlyReason (MountId Mount) const noexcept
+{
+	return Impl->GetReadOnlyReason(Mount);
 }
 
 CAssetWriter* CAssetRepairs::GetWriterOf (MountId Mount) noexcept

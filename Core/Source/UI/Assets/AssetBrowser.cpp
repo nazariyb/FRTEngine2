@@ -1011,7 +1011,7 @@ void AssetBrowser_T::DrawTreePane (const AssetBrowserHost_H& Host, float Height)
 			.View = *Host.View,
 			.Folder = here,
 			.Expanded = Host.State.ExpandedFolders,
-			.IsReadOnly = [&] (FStringView Folder) { return !MakeFolderTargets(Folder, Host).ReadOnly.IsEmpty(); },
+			.DescribeReadOnly = [&] (FStringView Folder) { return MakeFolderTargets(Folder, Host).ReadOnly; },
 			.IsTouched = [&] (FStringView Folder)
 			{
 				return Host.Facts.IsTouched && Host.Facts.IsTouched(assets::SAssetId {}, Folder);

@@ -142,10 +142,7 @@ assets::SDocumentWriteAccess CEditorDocumentHost::GetWriteAccess (FStringView Mo
 	if (!registry->IsWriter() || repairs == nullptr)
 	{
 		return {
-			nullptr,
-			Engine.GetConfig().Get("Assets", "ReadOnly", false)
-				? FString("this process is read-only (-Assets:ReadOnly=1, or a scripted run)")
-				: FString("a guest: another process owns the project and writes it")
+			nullptr, repairs != nullptr ? repairs->GetReadOnlyReason(assets::ProjectMountId) : FString()
 		};
 	}
 	const assets::CMountTable& mounts = registry->GetMounts();
@@ -156,9 +153,9 @@ assets::SDocumentWriteAccess CEditorDocumentHost::GetWriteAccess (FStringView Mo
 	{
 		return {
 			nullptr,
-			FString::Format(
-				"this process does not write {} (its owner root's mounts only)",
-				mount != nullptr ? FString::Format("/{}", mount->Name) : unicode::ToDisplayText(MountPath))
+			mount != nullptr
+				? repairs->GetReadOnlyReason(mount->Id)
+				: FString::Format("{} is in no folder of the project", unicode::ToDisplayText(MountPath))
 		};
 	}
 	if (repairs->IsWorking())

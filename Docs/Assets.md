@@ -3760,7 +3760,8 @@ end. A cook in a terminal is noticed within some seconds.
   while another file with the same id is open. When the document cannot be saved, the change is taken back, unless
   somebody edits the document as well. A broken reference that a row has from the defaults of its table is changed in
   the row. A grey button says why, and what to do about it: in a mount the process does not write (read-only, a guest,
-  `/Engine` outside engine-owner mode) every command is grey.
+  `/Engine` outside engine-owner mode) every command is grey. Why nothing is written there is said in the same words
+  everywhere: `CAssetStage::StartUp` puts them into `SLifecycleDesc::WhyReadOnly`.
 - **"Fix all safe"** does what `validate --fix` does.
 
 | Code | What is offered |

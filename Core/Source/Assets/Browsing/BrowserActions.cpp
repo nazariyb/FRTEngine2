@@ -61,8 +61,10 @@ constexpr FStringLiteral kMetaExtension = ".meta";
 {
 	const FStringView name = GetMountNameOf(MountPath);
 	const bool bHint = name == "Engine" && !Facts.EngineHint.IsEmpty();
+	const FString why = Facts.WhyReadOnly ? Facts.WhyReadOnly(name) : FString();
 	return FString::Format(
-		"/{} is read-only{}{}", unicode::ToDisplayText(name), bHint ? ". " : "", bHint ? Facts.EngineHint : "");
+		"/{} is read-only{}{}{}{}", unicode::ToDisplayText(name), why.IsEmpty() ? "" : ": ", why, bHint ? ". " : "",
+		bHint ? Facts.EngineHint : "");
 }
 
 // The file of an asset that is found as Alias:Name; empty: there is none, or Alias is.

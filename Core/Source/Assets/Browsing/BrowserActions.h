@@ -73,6 +73,8 @@ struct BrowserFacts_H
 	// The owner root whose files a mount's are, as a number of its own; nullopt: this editor writes nothing there. Not set:
 	// everything is of one.
 	std::function<std::optional<uint32>(MountId Mount)> FindOwnerRoot;
+	// Why this editor writes nothing in the mount of that name, said behind its refusal; empty, or not set: nobody says.
+	std::function<FString(FStringView MountName)> WhyReadOnly;
 	// Whether a command that waits or runs is about it (AssetCommands_T::IsTouched).
 	std::function<bool(const SAssetId& Asset, FStringView MountPath)> IsTouched;
 	std::function<bool(const SAssetId& Asset)> HasBuild;
@@ -110,7 +112,7 @@ struct BrowserTargets_D
 	// ---- why nothing can be done to them; empty: nothing is in the way ----
 	FString Fixed;      // "a mount", "part of Sponza.gltf"
 	FString Row;        // "rows are edited in the file for now"
-	FString ReadOnly;   // "/Engine is read-only"
+	FString ReadOnly;   // "/Engine is read-only: it belongs to the engine"
 	FString Touched;    // a command is at work on it
 	FString NoPin;      // of files: why code cannot name one of them by its GUID
 };
