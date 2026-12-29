@@ -3874,8 +3874,8 @@ View > Inspector (`Editor/Source/InspectorPanel.h`; closed by default, docked be
 row (a data asset or a `.frt` table row) or the Asset problems panel's Go to opens it. It draws the value through
 `ui::DrawReflectedObject` (`UI/ReflectedObjectWidgets.h`) over a document accessor (`Assets/Editing/DataDocument.h`).
 
-- **Edits are commands** (`SAssetCommand { SAssetId Target; reflect::SReflectedEdit Edit; }`,
-  `Assets/Meta/AssetCommands.h`: Set, Reset, AddKey, RemoveKey, MoveItem) applied at the next frame's start. Undo
+- **Edits are asset commands** of the kind `Edit` (`SAssetCommand::Target` and `Edit`, a `reflect::SReflectedEdit`: Set,
+  Reset, AddKey, RemoveKey, MoveItem; `Assets/Meta/AssetCommands.h`), applied at the next frame's start. Undo
   (Ctrl+Z) and Redo (Ctrl+Y) go over the one history of all asset commands ("The queue of commands and their undo").
   Save (Ctrl+S) writes the canonical bytes as an operation of the same queue (check-out, atomic write, the operation
   journal) and never the meta; Revert reads the file again (also for a read-only document, so a refused check-out can be
