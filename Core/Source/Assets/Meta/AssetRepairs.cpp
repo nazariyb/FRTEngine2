@@ -1406,6 +1406,7 @@ struct HalfwayOp_D
 {
 	SGuid Id;
 	std::vector<SLifecycleAction> Actions;
+	std::vector<SDiagnostic> Problems;   // why it stopped
 };
 
 
@@ -1438,7 +1439,7 @@ void RecordOutcomes (const SOpsOutput& Output, SRepairReport& Report, std::vecto
 		{
 			if (result.Result.Report.bLeftUnfinished)
 			{
-				InOutHalfway.push_back(HalfwayOp_D { result.Result.Op.Id, result.Actions });
+				InOutHalfway.push_back(HalfwayOp_D { result.Result.Op.Id, result.Actions, result.Result.Problems });
 			}
 			continue;
 		}
@@ -3576,15 +3577,27 @@ SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)
 	}
 	for (const HalfwayOp_D& op : halfway)
 	{
+		bool bTold = false;
 		for (const SLifecycleAction& action : op.Actions)
 		{
-			// The rest of it may have been planned again and refused, for it could not be finished first.
-			if (!HasAction(report.RefusedActions, MakeActionKey(action)))
+			// The rest of it may have been planned again and refused, for it could not be finished first: the refusal says why.
+			if (HasAction(report.RefusedActions, MakeActionKey(action)))
+			{
+				bTold = true;
+			}
+			else
 			{
 				report.RefusedActions.push_back(action);
 				++report.Refused;
 			}
 			report.HalfwayActions.push_back(action);
+		}
+		// Where all that is left is no repair of its own (a document's references, once each meta has its new GUID), no later
+		// round had anything to refuse.
+		for (SDiagnostic problem : bTold ? std::vector<SDiagnostic>() : op.Problems)
+		{
+			problem.Severity = ESeverity::Error;   // also where the op was stale when it stopped: a part of it is written
+			report.Problems.push_back(std::move(problem));
 		}
 	}
 	impl.bDirty = false;

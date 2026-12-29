@@ -2802,7 +2802,57 @@ TEST(AssetRepairs, RunNowsReportSaysThatARepairStoppedHalfwayOrWasFinishedInALat
 		}
 		EXPECT_EQ(report.Applied, bHeld ? 0u : 2u);
 		EXPECT_EQ(report.Refused, bHeld ? 2u : 0u);
+		const auto whys = std::count_if(
+			report.Problems.begin(), report.Problems.end(),
+			[] (const SDiagnostic& Problem) { return Problem.Severity == ESeverity::Error && Problem.Code == 0u; });
+		EXPECT_EQ(whys, bHeld ? 1 : 0) << "once: the refusal of what was planned again says it";
 	}
+}
+
+// A copied material that references what was copied with it is written last, after both metas. When that write fails, no GUID is a
+// duplicate any more and no later round has anything to refuse: the report itself has to say why the operation stopped, as an
+// error, or a run that left the copy on the original's base would end as a clean one.
+TEST(AssetRepairs, RunNowsReportSaysWhyARepairStoppedHalfwayWhenNothingIsLeftToPlan)
+{
+	CRepairTree tree("Незаписаний матеріал");
+	tree.WriteProjectContent("Mats/Base.frt", "$type: frt.Material\n$version: 4\nroughness: 0.5\n");
+	tree.WriteMeta("Mats/Base.frt", MetaText(GuidA));
+	const FString child = FString::Format(
+		"$type: frt.Material\n$version: 4\nbase: {{ $asset: {}, path: /Project/Mats/Base.frt }}\nmetallic: 1\n", GuidA);
+	tree.WriteProjectContent("Mats/Child.frt", child);
+	tree.WriteMeta("Mats/Child.frt", MetaText(GuidB));
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	std::error_code ec;
+	std::filesystem::copy(tree.Abs("Mats"), tree.Abs("Mats2"), std::filesystem::copy_options::recursive, ec);
+	ASSERT_FALSE(ec) << ec.message();
+	rig.Scan("/Project/Mats2");
+	rig.Repairs().GetWriter()->SetStopAfterStepForTest(2u);
+	const SRepairReport report = rig.Repairs().RunNow(SRepairOptions {});
+
+	EXPECT_NE(tree.MetaGuid("Mats2/Base.frt"), MakeGuid(GuidA));
+	EXPECT_NE(tree.MetaGuid("Mats2/Child.frt"), MakeGuid(GuidB));
+	EXPECT_EQ(tree.Read("Mats2/Child.frt"), child) << "the write that failed";
+	EXPECT_TRUE(rig.Problems(Meta003).empty()) << rig.DescribeProblems().CStr();
+	ASSERT_EQ(report.Planned.size(), 2u);
+	for (const SLifecycleAction& action : report.Planned)
+	{
+		EXPECT_EQ(GetRepairOutcome(report, action), ERepairOutcome::Refused) << action.Path.CStr();
+		EXPECT_TRUE(DescribeRefusal(report, action).Contains("halfway")) << action.Path.CStr();
+	}
+	const auto why = std::find_if(
+		report.Problems.begin(), report.Problems.end(),
+		[] (const SDiagnostic& Problem) { return Problem.Message.Contains("stopped by a test"); });
+	ASSERT_NE(why, report.Problems.end()) << "nothing says why";
+	EXPECT_EQ(why->Severity, ESeverity::Error);
+	EXPECT_EQ(why->Code, 0u);
+	EXPECT_TRUE(why->Message.Contains("a part of it is done")) << why->Message.CStr();
+
+	// What the report promises: the next one finishes it.
+	FString error;
+	ASSERT_TRUE(rig.Repairs().GetWriter()->RollForward(&error)) << error.CStr();
+	EXPECT_EQ(tree.Read("Mats2/Child.frt"), child.Replace(GuidA, tree.MetaGuid("Mats2/Base.frt").ToString()));
 }
 
 // ---------------- Through the file watcher ----------------
