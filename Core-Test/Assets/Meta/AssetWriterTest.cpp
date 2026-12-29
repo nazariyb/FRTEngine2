@@ -36,6 +36,7 @@
 #include <utility>
 #include <vector>
 
+#include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/OpJournal.h"
@@ -1626,6 +1627,57 @@ TEST(AssetWriterTest, ARefusedOpNeverRunsLaterThoughSomebodyHoldsItsJournal)
 		EXPECT_EQ(tree.Writer->Run(MakeOp({ WriteStep("/Project/b.txt", "b") })).Error, EVcsError::None);
 		EXPECT_TRUE(tree.Exists("/Project/a.png")) << "nobody asked for it a second time";
 	}
+}
+
+// A verb has no "Retry" and no "Abandon": what it prints says that the refused op is still to run, and why.
+TEST(AssetWriterTest, ARefusalSaysWhenTheOpIsLeftInTheJournalAllTheSame)
+{
+	CWriterTree tree("Відмова з журналом");
+	tree.Write("/Project/a.png", "a");
+	HANDLE holder = INVALID_HANDLE_VALUE;
+	tree.Vcs.SetDuringNextDelete([&]
+	{
+		holder = CreateFileW(
+			tree.Writer->GetJournalPath().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+			OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	});
+	tree.Vcs.Refuse("Delete", EVcsError::LockedByOther);
+	const SAssetOp op = MakeOp({ FileStep(EAssetOpStep::Trash, "/Project/a.png", "a") });
+	const SAssetCommandResult left = RunAssetOp(*tree.Writer, op);
+	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+	CloseHandle(holder);
+	ASSERT_TRUE(left.Report.bLeftUnfinished);
+	ASSERT_EQ(left.Problems.size(), 1u);
+	const FString& message = left.Problems.front().Message;
+	EXPECT_TRUE(message.Contains(left.Report.WhyUnfinished)) << message.CStr();
+	EXPECT_TRUE(message.EndsWith("; the operation is left for start-up to finish")) << message.CStr();
+
+	SOpJournalEntry entry;
+	SAssetWriteReport ended;
+	ASSERT_TRUE(tree.Writer->Abandon(entry, ended));
+	tree.Vcs.Refuse("Delete", EVcsError::LockedByOther);
+	const SAssetCommandResult refused = RunAssetOp(*tree.Writer, op);
+	ASSERT_EQ(refused.Problems.size(), 1u);
+	EXPECT_TRUE(refused.Problems.front().Message.EndsWith("; nothing was written"))
+		<< refused.Problems.front().Message.CStr();
+
+	// Nobody refused this one: its second file is read by a program that shares no deletion, so that no rename replaces it.
+	tree.Write("/Project/b.txt", "old");
+	tree.Vcs.SetDuringNextCheckOut([&]
+	{
+		holder = CreateFileW(
+			tree.Abs("/Project/b.txt").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+			FILE_ATTRIBUTE_NORMAL, nullptr);
+	});
+	const SAssetCommandResult half = RunAssetOp(
+		*tree.Writer, MakeOp({ WriteStep("/Project/c.txt", "new"), RewriteStep("/Project/b.txt", "new", "old") }));
+	CloseHandle(holder);
+	ASSERT_TRUE(half.Report.bLeftUnfinished);
+	ASSERT_TRUE(half.Report.bChangedDisk);
+	ASSERT_EQ(half.Problems.size(), 1u);
+	EXPECT_TRUE(
+		half.Problems.front().Message.EndsWith("; a part of it is done, and the rest is left for start-up to finish"))
+		<< half.Problems.front().Message.CStr();
 }
 
 // A write may be told as failed and its bytes be there all the same: a rename that could not be flushed, or, as here, a program
