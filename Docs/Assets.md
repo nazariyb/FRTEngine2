@@ -3406,7 +3406,7 @@ journal"). "Undo" says whether the command is an entry of the history. A **part*
 | **Extract materials...** | for each ticked `material:` part of a model a `.frt` material that holds only its `base:`, and `SubAssets.Remap` in the model's meta. The model looks the same until somebody changes the file. A material without a name gets its number (`Sponza_3.frt`) | a part that has its file already, the material that the engine adds to a model without one, a model whose parts are not known yet | yes |
 | **Confirm rename...** | `SubAssets.Renamed` in the meta of a model or a CSV table: the old label leads to the new one, and the part's lines in `SubAssets.Remap` and `SubAssets.Overrides` go along. A part that has its first name again needs no line, and its line goes | a `.frt` table: its rows keep their id with a `$id` pin | yes |
 | **Rebuild every time** | a new `RebuildNonce` in the meta | a meta that a newer engine wrote | yes |
-| **Drop <name>**, the fix-it of `NAME003` | the asset's `.meta`, without that former name | a name by which a file still finds the asset, that a file or the source code still says, or that a file which cannot be read may say. The message names the file | yes |
+| **`Drop <name>`**, the fix-it of `NAME003` | the asset's `.meta`, without that former name | a name by which a file still finds the asset, that a file or the source code still says, or that a file which cannot be read may say. The message names the file | yes |
 | An **edit** of a field, in the inspector or by a fix-it of the Asset problems panel ("Clear", "Drop the field") | nothing before the document is saved. A fix-it saves it at once, unless the document has other unsaved changes | a document that is read-only ("The inspector") | yes, in the open document: the file changes with the next save |
 | **Save**, **Save all** | the canonical bytes of the document | a file that changed on disk since it was read: "Revert" in the inspector takes that version | no |
 | A repair of the lifecycle in the Asset problems panel: those of `META001`-`META009` and `VCS002`, "Pin row"; "Fix all safe" | what the lifecycle writes ("The meta lifecycle's runtime") | what the version control system refuses | no |
@@ -3419,7 +3419,7 @@ More on some of them:
 - **A file that the engine writes keeps no `#` comment**, whether it is a `.frt` or a `.meta`, and whether a command, a
   repair or a save writes it. So a rename or a move takes the comments out of an asset's `.meta`, where the old path is
   noted. What shall stay in a document stands under `$note`. The commands on references, "Replace with", "Extract
-  materials...", "Confirm rename..." and "Drop <name>" name the files that lose comments, in their dialog or with what
+  materials...", "Confirm rename..." and `Drop <name>` name the files that lose comments, in their dialog or with what
   came of them, and so do their verbs; the others do not. An undo brings back the file that was replaced, with its
   comments; that of an edit does not.
 - **Moving what is used by its path.** Whatever names a moved file by its GUID goes on finding it, and so does a file
@@ -3741,7 +3741,7 @@ end. A cook in a terminal is noticed within some seconds.
   panel of its own: a texture, a folder (that one is opened), a file that is gone (its folder). "Show in the browser"
   and all buttons of the line are in its menu too.
 - **Each fix-it is a command** of the table in "What each command writes", so it can be undone where that says so:
-  "Clear" is an edit, "Rename to <name>" a move, "Pin row" a repair (`GetProblemFixIts`; nothing is stored on a
+  "Clear" is an edit, `Rename to <name>` a move, "Pin row" a repair (`GetProblemFixIts`; nothing is stored on a
   diagnostic). One that asks nothing is submitted at once; the line says "fixing..." until a newer list no longer has
   the problem, or the reason stands under it. A fix in a document is saved at once, unless the document has other
   unsaved changes. Several fixes of one document are made and saved one after another. A fix is refused where the field
@@ -3754,13 +3754,13 @@ end. A cook in a terminal is noticed within some seconds.
 
 | Code | What is offered |
 |---|---|
-| `REF001` | "Use <name>" or "Use the asset at that path", up to three assets that the reference may have meant and that the field takes; "Clear" |
+| `REF001` | `Use <name>` or "Use the asset at that path", up to three assets that the reference may have meant and that the field takes; "Clear" |
 | `REF005` | "Confirm rename...", or for a model's image that lives in a file of its own "Use the file". The rename of a part that the settings of the file make (`variant:`) cannot be confirmed |
 | `REF002` | "Pin row", or "Clear" where the row is gone for good; for a CSV table "Confirm rename..." |
 | `REF006`, `REF010` | "Refresh its references"; for a reference by a path without an id "Write its id and path"; in the source code "Write its GUID" |
 | `TYPE003` | "Drop the field", or "Copy the line for the code" (`meta::FormerNames`) |
-| `NAME003` | "Drop <name>", the former name |
-| `PATH001`, `PATH002` | "Rename to <name>", a free one that every platform takes |
+| `NAME003` | `Drop <name>`, the former name |
+| `PATH001`, `PATH002` | `Rename to <name>`, a free one that every platform takes |
 | `IMP010` | "Set Blender location...", once for all files that need it |
 | a failed build | "Retry build", also of a part of a model alone |
 | an operation that did not end | "Retry" or "Abandon" |
