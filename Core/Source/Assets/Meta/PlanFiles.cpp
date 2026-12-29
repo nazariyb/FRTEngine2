@@ -2389,6 +2389,7 @@ public:
 		const std::vector<Item_D> items = ResolveItems();
 		std::vector<FString> folders;
 		uint32 others = 0u;   // files in the folders that no list of assets shows
+		FString other;        // the last of them
 		for (const Item_D& item : items)
 		{
 			if (!item.bFolder)
@@ -2402,15 +2403,21 @@ public:
 			for (const FString& file : tree.Files)
 			{
 				const bool bPaired = IsMetaPath(file) && FindSource(file).has_value();
-				others += !bPaired && !FindRecord(file).has_value() ? 1u : 0u;
+				if (!bPaired && !FindRecord(file).has_value())
+				{
+					++others;
+					other = file;
+				}
 				AddFile(file);
 			}
 		}
 		if (others != 0u)
 		{
-			Note(FString::Format(
-				"{} {} deleted too", others,
-				others == 1u ? "file that is no asset is" : "files that are no assets are"));
+			Note(
+				others == 1u
+					? FString::Format(
+						"'{}' is no asset and is deleted too", unicode::ToDisplayText(GetMountPathLeaf(other)))
+					: FString::Format("{} files that are no assets are deleted too", others));
 		}
 		if (items.empty() && Out.Refusals.empty())
 		{

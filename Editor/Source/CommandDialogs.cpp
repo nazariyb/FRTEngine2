@@ -143,6 +143,67 @@ constexpr CsvSign_D kDecimalSigns[] = { { ".", '.' }, { ",", ',' } };
 	return names;
 }
 
+// "no assets", "1 asset", "3,000 assets"
+[[nodiscard]] FString CountAssets (uint32 Number)
+{
+	const FString digits = FString::Format("{}", Number);
+	FString grouped;
+	for (uint32 i = 0u; i < digits.Len(); ++i)
+	{
+		if (i != 0u && (digits.Len() - i) % 3u == 0u)
+		{
+			grouped += ',';
+		}
+		grouped += digits[i];
+	}
+	return FString::Format("{} asset{}", Number == 0u ? FString("no") : grouped, Number == 1u ? "" : "s");
+}
+
+// Item itself, or the assets in the folder that it is and in those below it.
+[[nodiscard]] uint32 GetAssetCount (const CRegistryView& View, const AssetCommandItem_D& Item)
+{
+	const std::optional<uint32> folder = !Item.Asset.IsValid() ? View.FindFolder(Item.From) : std::nullopt;
+	if (!folder.has_value())
+	{
+		return 1u;
+	}
+	uint32 found = 0u;
+	View.ForEachFileUnder(*folder, [&] (uint32 Row)
+	{
+		assets::SFileData file;
+		found += View.GetFile(Row, file) && file.Record.IsValid() ? 1u : 0u;
+	});
+	return found;
+}
+
+// JoinNames, with what goes with each folder: a name alone does not say that thousands do.
+[[nodiscard]] FString JoinDeleted (const CRegistryView& View, const std::vector<AssetCommandItem_D>& Items)
+{
+	FString names;
+	uint32 more = 0u;
+	bool bMoreFolders = false;
+	for (size_t i = 0u; i < Items.size(); ++i)
+	{
+		const bool bFolder = IsFolder(View, Items[i]);
+		if (i >= kNamedInTitle)
+		{
+			more += GetAssetCount(View, Items[i]);
+			bMoreFolders = bMoreFolders || bFolder;
+			continue;
+		}
+		names.Append(i == 0u ? "" : ", ").Append(GetItemName(View, Items[i]));
+		if (bFolder)
+		{
+			names += FString::Format(" ({})", CountAssets(GetAssetCount(View, Items[i])));
+		}
+	}
+	if (Items.size() > kNamedInTitle)
+	{
+		names += FString::Format(" and {} more", Items.size() - kNamedInTitle);
+	}
+	return bMoreFolders ? FString::Format("{} ({})", names, CountAssets(more)) : names;
+}
+
 // "2 assets", "1 folder and 2 assets"
 [[nodiscard]] FString CountItems (const CRegistryView& View, const std::vector<AssetCommandItem_D>& Items)
 {
@@ -359,7 +420,7 @@ void AddRefusals (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
 	switch (Command.Kind)
 	{
 		case AssetCommandKind_E::Delete:
-			return FString::Format("Delete {}: {}", CountItems(View, items), JoinNames(View, items));
+			return FString::Format("Delete {}: {}", CountItems(View, items), JoinDeleted(View, items));
 		case AssetCommandKind_E::Import:
 			return FString::Format(
 				"Import {} into {}", Count(items.size(), "file"),

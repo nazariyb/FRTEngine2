@@ -255,6 +255,48 @@ TEST(CommandDialogsTest, ADeletionSaysWhoUsesItAndOffersAReplacement)
 		<< "nothing can take the place of an image and a model";
 }
 
+// A folder says how much goes with it, in the title, which is there before the plan is. (Fails when it has the name alone.)
+TEST(CommandDialogsTest, TheDeletionOfAFolderSaysHowManyAssetsGo)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	SRegistryDelta delta;
+	for (uint32 number = 0u; number < 1200u; ++number)
+	{
+		registry_test::AddTexture(delta, FString::Format("/Project/Плитка/{}/Tile{}.png", number % 3u, number));
+	}
+	registry_test::AddTexture(delta, "/Project/Одна/Rock.png");
+	delta.FileUpserts.push_back(registry_test::MakeFile("/Project/Одна/Rock.png.meta"));
+	delta.FileUpserts.back().Class = EFileClass::Meta;
+	delta.FileUpserts.push_back(registry_test::MakeFile("/Project/Нотатки/план.txt"));
+	delta.FileUpserts.back().Class = EFileClass::Unclaimed;
+	world.Store.Commit(std::move(delta));
+	SAssetCommand command = world.Make(Delete);
+	command.Items = { { {}, "/Project/Плитка", {} } };
+	EXPECT_EQ(world.Show(command, {}).Title, "Delete 1 folder: Плитка (1,200 assets)");
+	command.Items.push_back({ {}, "/Project/Одна", {} });
+	command.Items.push_back({ world.IdOf(kBrick), {}, {} });
+	EXPECT_EQ(
+		world.Show(command, {}).Title,
+		"Delete 2 folders and 1 asset: Плитка (1,200 assets), Одна (1 asset), Цегла.png");
+	command.Items = { { {}, "/Project/Нотатки", {} } };
+	EXPECT_EQ(world.Show(command, {}).Title, "Delete 1 folder: Нотатки (no assets)");
+	command.Items = {
+		{ {}, "/Project/Нотатки", {} },
+		{ {}, "/Project/Одна", {} },
+		{ {}, "/Project/Плитка/0", {} },
+		{ {}, "/Project/Плитка/1", {} },
+		{ {}, "/Project/Плитка/2", {} }
+	};
+	EXPECT_EQ(
+		world.Show(command, {}).Title,
+		"Delete 5 folders: Нотатки (no assets), Одна (1 asset), 0 (400 assets) and 2 more (800 assets)");
+	command.Kind = Move;
+	command.Items.resize(1u);
+	command.Items.front().To = "/Project/Data/Нотатки";
+	EXPECT_EQ(world.Show(command, {}).Title, "Move 1 folder") << "nothing goes";
+}
+
 // A reference that finds another asset by the id ledger is not broken: the plan's note says where it leads.
 TEST(CommandDialogsTest, ADeletionCountsOnlyTheReferencesThatFindNothing)
 {
@@ -263,7 +305,7 @@ TEST(CommandDialogsTest, ADeletionCountsOnlyTheReferencesThatFindNothing)
 	const SAssetCommand command = world.Make(Delete, { kBrick });
 	const FString texts = "Paths written as plain text in code are not found.";
 	const FString bin = "The files go to the Recycle Bin. Undo brings them back.";
-	const FString along = "1 file that is no asset is deleted too";
+	const FString along = "'Duck0.bin' is no asset and is deleted too";
 	AssetCommandPlan_D plan;
 	plan.Uses = {
 		world.MakeUse("/Project/M_Floor.frt", "BaseColor"),

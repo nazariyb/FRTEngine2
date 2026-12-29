@@ -1030,6 +1030,7 @@ TEST(PlanFilesTest, ADeletionNamesWhoWillMissTheFilesAndPutsThemInTheTrash)
 {
 	FileWorld_T world("Кошик");
 	world.WriteProject();
+	world.Tree.Write("/Project/Зброя/нотатки.txt", "x");
 	world.Open();
 	const SAssetCommand rifle = MakeCommand(AssetCommandKind_E::Delete, { OfAsset(2u) });
 	EXPECT_EQ(
@@ -1055,6 +1056,10 @@ TEST(PlanFilesTest, ADeletionNamesWhoWillMissTheFilesAndPutsThemInTheTrash)
 		world.Plan(MakeCommand(AssetCommandKind_E::Delete, { OfPath("/Project/Модель") }));
 	EXPECT_EQ(folder.Notes, std::vector<FString> { "3 files that are no assets are deleted too" })
 		<< "the buffer, the rules and a file that nothing reads";
+	EXPECT_EQ(
+		world.Plan(MakeCommand(AssetCommandKind_E::Delete, { OfPath("/Project/Зброя") })).Notes,
+		std::vector<FString> { "'нотатки.txt' is no asset and is deleted too" })
+		<< "one alone has its name";
 	EXPECT_EQ(
 		GetUses(world.Plan(MakeCommand(AssetCommandKind_E::Delete, { OfPath("/Project/Зброя") }))),
 		std::vector<FString> {})
