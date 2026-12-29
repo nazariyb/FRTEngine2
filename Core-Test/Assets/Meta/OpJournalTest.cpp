@@ -249,6 +249,74 @@ TEST_F(OpJournalTest, AFinishedOpIsNothingToDoAndALaterOpIsReadAfterIt)
 	EXPECT_EQ(contents.Unfinished->Op.Id, second.Op.Id);
 }
 
+// An op that stopped for something that a person has to look at first: the log says so until the op ends, whatever else is
+// written behind it, and a note that does not read costs nothing but itself.
+TEST_F(OpJournalTest, AHeldOpKeepsItsReasonUntilItEnds)
+{
+	const SOpJournalEntry entry = MakeEntry();
+	FString error;
+	{
+		COpJournal journal(File);
+		ASSERT_TRUE(journal.Begin(entry, &error)) << error.CStr();
+		EXPECT_TRUE(ReadBack().Held.IsEmpty());
+		ASSERT_TRUE(journal.Hold(entry.Op.Id, "Git змінив файли", &error)) << error.CStr();
+	}
+	SOpJournalContents contents = ReadBack();
+	ASSERT_TRUE(contents.Unfinished.has_value());
+	ExpectSameEntry(*contents.Unfinished, entry);
+	EXPECT_EQ(contents.Held, "Git змінив файли");
+	EXPECT_FALSE(contents.bDroppedTail);
+
+	// By the next process too, which has not begun it.
+	{
+		COpJournal journal(File);
+		ASSERT_TRUE(journal.Hold(entry.Op.Id, "ще раз", &error)) << error.CStr();
+	}
+	EXPECT_EQ(ReadBack().Held, "ще раз") << "the last one counts";
+
+	std::vector<uint8> bytes = platform::ReadFileBytes(File).value_or(std::vector<uint8>());
+	ASSERT_GT(bytes.size(), 8u);
+
+	// The note of another op, whole as it is, says nothing about this one.
+	const SOpJournalEntry other = MakeEntry();
+	const std::vector<uint8> begun = EncodeOpJournalBegin(other);
+	WriteLog(begun);
+	{
+		COpJournal journal(File);
+		ASSERT_TRUE(journal.Hold(other.Op.Id, "чужа", &error)) << error.CStr();
+	}
+	const std::vector<uint8> held = platform::ReadFileBytes(File).value_or(std::vector<uint8>());
+	ASSERT_GT(held.size(), begun.size());
+	std::vector<uint8> foreign = bytes;
+	foreign.insert(foreign.end(), held.begin() + static_cast<ptrdiff_t>(begun.size()), held.end());
+	WriteLog(foreign);
+	EXPECT_EQ(ReadBack().Held, "ще раз");
+
+	bytes[bytes.size() - 6u] ^= 0x20u;   // of the second note
+	WriteLog(bytes);
+	contents = ReadBack();
+	ASSERT_TRUE(contents.Unfinished.has_value());
+	EXPECT_EQ(contents.Held, "Git змінив файли");
+	EXPECT_TRUE(contents.bDroppedTail);
+
+	// Damaged, with a whole one behind it: the op is whole all the same, and no damaged log.
+	const std::vector<uint8> end = EncodeOpJournalEnd(entry.Op.Id);
+	bytes.insert(bytes.end(), end.begin(), end.end());
+	WriteLog(bytes);
+	contents = ReadBack();
+	EXPECT_FALSE(contents.bDamaged);
+	EXPECT_FALSE(contents.Unfinished.has_value());
+	EXPECT_TRUE(contents.Held.IsEmpty());
+
+	// The next op of the same log is not held by what the one before it said.
+	const std::vector<uint8> next = EncodeOpJournalBegin(MakeEntry());
+	bytes.insert(bytes.end(), next.begin(), next.end());
+	WriteLog(bytes);
+	contents = ReadBack();
+	EXPECT_TRUE(contents.Unfinished.has_value());
+	EXPECT_TRUE(contents.Held.IsEmpty());
+}
+
 TEST_F(OpJournalTest, FramesOfAnotherOpAreNeverTakenForThisOnes)
 {
 	const SOpJournalEntry a = MakeEntry();

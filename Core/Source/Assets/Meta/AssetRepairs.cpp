@@ -1757,7 +1757,7 @@ struct QueuedRun_D
 		ReadUnfinished(Set, whys, out.Set);
 		return out;
 	}
-	SAssetCommandResult result = RunAssetOp(writer, std::move(Op));
+	SAssetCommandResult result = RunAssetOp(writer, std::move(Op), bKeep);
 	SAssetWriteReport& report = result.Report;
 	if (report.Rolled != nullptr)
 	{
@@ -3341,7 +3341,8 @@ void CAssetRepairs::Start ()
 		{
 			continue;
 		}
-		if (error.IsEmpty() && writer->RollForward(&error))
+		SAssetWriteReport report;
+		if (error.IsEmpty() && writer->FinishByItself(report, &error, CAssetWriter::kStartWaitMs))
 		{
 			log::Info(
 				log::Assets, "finished an operation a previous run left unfinished ({})",
@@ -4014,7 +4015,8 @@ SOwnership TakeOwnership (
 		out.Error = std::move(rollError);
 		return out;
 	}
-	if (writer.RollForward(&rollError))
+	SAssetWriteReport report;
+	if (writer.FinishByItself(report, &rollError, CAssetWriter::kStartWaitMs))
 	{
 		out.bRolledForward = true;
 		log::Info(

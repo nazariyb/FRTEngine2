@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "Core.h"
@@ -109,6 +110,10 @@ struct SAssetOp
  * to do. Frames are Assets/RecordFrames.h's: checksummed, so a torn or damaged tail never reads as a step. A frame that does
  * not read and has whole ones behind it is no tail: it was damaged after it had been logged, and its op may be half done.
  *
+ * Between the steps and End the log may have notes on how the op went, of a kind of their own. They are part of format 3: a
+ * reader that does not know them stops there and has the op all the same, as every step is in front of them. One that does
+ * not read is passed over, since the op itself is whole.
+ *
  * Not thread-safe: the writer runs one op at a time.
  */
 struct SOpJournalEntry
@@ -123,8 +128,10 @@ struct SOpJournalEntry
 struct SOpJournalContents
 {
 	std::optional<SOpJournalEntry> Unfinished;   // begun, every step logged, no End
-	bool bEmpty = true;                          // no byte at all
-	bool bDroppedTail = false;                   // bytes after the last whole frame, or an op whose frames were incomplete
+	// Not empty: that op stopped because of something that a person has to look at first, in a sentence (COpJournal::Hold).
+	FString Held;
+	bool bEmpty = true;          // no byte at all
+	bool bDroppedTail = false;   // bytes after the last whole frame, or an op whose frames were incomplete
 	// The log cannot be read, because a frame in the middle of it is damaged. Nobody can finish that op or say what it did:
 	// only a person can end it (CAssetWriter::Abandon).
 	bool bDamaged = false;
@@ -155,6 +162,9 @@ public:
 	// that holds anything first, since a reader stops at a torn tail and would never reach the frames after it
 	// (CAssetWriter::Run does).
 	bool Begin (const SOpJournalEntry& Entry, FString* OutError = nullptr);
+	// Notes, flushed, that the op Begin logged has stopped for Why: nothing finishes it by itself from then on, no start and
+	// no later op. A person goes on with it or ends it.
+	bool Hold (const SGuid& OpId, FStringView Why, FString* OutError = nullptr);
 	// The End frame of the op Begin logged, flushed, and then the log emptied.
 	bool End (const SGuid& OpId, FString* OutError = nullptr);
 	// Empties the log: an op that changed nothing and is given up, or a log with nothing unfinished in it. Whoever holds the
@@ -162,6 +172,8 @@ public:
 	bool Clear (FString* OutError = nullptr);
 
 private:
+	bool AppendNote (std::span<const uint8> Frame, FString* OutError);
+
 	std::filesystem::path File;
 	platform::CAppendFile Writer;
 };

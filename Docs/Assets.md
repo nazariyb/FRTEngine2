@@ -444,7 +444,7 @@ mount path with an optional `#label`, an `Alias:Name`, an `Alias:Name#Row`, or a
 | `<root>/Local/Assets/ProjectId` | a random id, so a copied snapshot is never taken for this root's | the root's writer, once |
 | `<root>/Local/Assets/Rules.cache` | the rule files as JSON lines | the root's writer |
 | `<root>/Local/Assets/OpJournal.log` | the planned steps of the operation in progress (checksummed frames, flushed before the first file is touched; emptied when it ends): files written, copied, moved and deleted, folders made and removed, each with what the file held when it was planned; rolled forward at the next start | the root's writer: the lifecycle's repairs, the asset commands and AssetTool's verbs |
-| `<root>/Local/Assets/Undo/<operation>/` | the files that a command of the editor replaced or deleted, for its undo ("An operation of the journal"); emptied when the process that owns the root starts or ends | the editor |
+| `<root>/Local/Assets/Undo/<operation>/` | the files that a command of the editor replaced or deleted, for its undo, and under git a second name of every file that an operation moves ("An operation of the journal"); emptied when the process that owns the root starts or ends | the root's writer |
 | `<project>/Local/Editor/AssetEditor.yml` | what the asset panels remember of the user: the folder, the open folders, the size of the tiles, the order, the recent assets, which panels are open, the signs for CSV files | the editor, never in a scripted run |
 
 A snapshot is sections with their own layout versions and checksums; a bad section is dropped alone and only what it
@@ -3474,6 +3474,16 @@ a crash the next start finishes the operation; each step can run twice without h
   operation asks for a scan of all its folders when it is over, and those that waited are put in order with them. So the
   browser shows nothing of a long operation, nor of another change on disk, before its end; the status bar counts its
   files.
+- **A git command beside a running operation.** `git stash -u` lists the files that git does not know, stores them and then
+  deletes every such file that is there by then, also one that an operation has moved in the meantime and that is not in the
+  stash. So the operation looks at git before each file. While git is at work it waits, for half a minute at most. If its
+  files are as it left them afterwards, it goes on without a word: most often it was only the `git status` of a code
+  editor. If git has changed them, it stops where it is. It moves nothing back, and nothing goes on with it by itself:
+  "Retry" goes on with what is there then, "Abandon" ends it. No file is lost: one that git deleted without having it
+  gets its place back from a second name that every moved file has in `Local/Assets/Undo/<operation>/`, and what is in the
+  stash comes back with `git stash pop`. If git was at work within the last second before an operation, or during it, the
+  operation waits at its end until git has been quiet for a second. What this cannot cover: a disk without second names
+  (FAT, some network shares), and a tree so large that git needs longer than a second to list it.
 - **A version control system that does not add the new files** does not stop the operation: it is done, and `VCS003` names
   the first file and the number of the others, with the system's own message.
 - **An operation that cannot be finished** is listed in the Asset problems panel with its reason. "Retry" runs the rest
@@ -4324,7 +4334,9 @@ lock (`SAssetOwnershipRequest::DetectProviders`): a refused second writer or a g
 |---|---|---|
 | `Detect` | always | `git rev-parse` from the mount root, so worktrees, submodules and `.git` files resolve to their own git dir; a `.git` without `git` on `PATH`, or one git refuses (dubious ownership), gives `None` and one warning quoting git (or saying it timed out); the look for a `.git` behind that warning stops at `GIT_CEILING_DIRECTORIES` as git's own discovery does (Core-Test sets it to the temporary folder, so no repository above that is found from a scratch folder). A mount root that does not exist (a project without `Content/`) is in the repository of the nearest folder above it, and git runs from there until the root appears |
 | `IsBusy` | never | stats only, what `git status` calls an operation in progress: `index.lock`, `HEAD.lock`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `rebase-merge/`, `rebase-apply/`, `sequencer/todo` in that git dir. Not `REBASE_HEAD` alone, which git can leave behind after a rebase ended |
-| `IsRewritingTree` | never | `index.lock` or `HEAD.lock` only, so an open merge holds repairs but never hot reload. Not an `index.lock` with a `COMMIT_EDITMSG` no older than it: `git commit -a` or `git commit <paths>` waiting for its message, which writes no working file (`IsBusy` still counts it, so repairs wait for the commit). A lock held 30 s without a break logs one warning naming the file (and saying when it is a commit waiting for its message); it is never deleted |
+| `IsRewritingTree` | never | `index.lock`, `HEAD.lock` or a stash that goes on only, so an open merge holds repairs but never hot reload. A stash is seen by `index.stash.<process>`, its own index, and after that by its process, until it has ended. Not an `index.lock` with a `COMMIT_EDITMSG` no older than it: `git commit -a` or `git commit <paths>` waiting for its message, which writes no working file (`IsBusy` still counts it, so repairs wait for the commit). A lock held 30 s without a break logs one warning naming the file (and saying when it is a commit waiting for its message); it is never deleted |
+| `Look` | tells nothing | for a running operation: quiet, locked or a stash, how long ago anything was written, and a stamp that changes with it, from the write time of the git dir. Stats, and a listing of the git dir when that time has changed |
+| `FindPutAway` | none | which files a stash made since a given time holds: `git log -g refs/stash`, then `git ls-tree` of the stash and of its untracked files |
 | `CheckOut` | a read-only file fails with `ReadOnly`, naming every read-only file of the call; the attribute is never cleared | the same |
 | `Add` | nothing | nothing: new files are left for the user to stage |
 | `Move` | `platform::MoveFileNoReplace`, and one warning on a case-only rename | the same, with `git mv` for a case-only rename of a tracked file, which `core.ignorecase=true` would hide (a file below a submodule's gitlink by that submodule's git); refused over `index.lock` it returns `Busy` |
@@ -4334,7 +4346,8 @@ lock (`SAssetOwnershipRequest::DetectProviders`): a refused second writer or a g
 | `GetStaged` | empty | `git diff --cached --name-only -z --no-renames --relative` |
 
 A `Move` batch moves as one: what would be refused anyway refuses before anything moves, and what moved moves back if a later
-file fails. Git commands list the mount once and look the batch up, so a command line never grows with a batch. Each runs
+file fails. An operation has both done with a watch (`MoveWatched`, `DeleteWatched`), which looks at git before each file
+and may stop the batch where it is. Git commands list the mount once and look the batch up, so a command line never grows with a batch. Each runs
 through `platform::RunToolProcess`, blocking, on a worker; only `IsBusy` and `IsRewritingTree` run on the owner thread. The
 long-lived `SpawnToolProcess` and `IToolPipe` (M9c) serve the Blender bridge; one spawn routine starts both kinds of
 tool.

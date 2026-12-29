@@ -85,6 +85,19 @@
  * A step that fails before anything changed gives the op up (the log is emptied, a folder it made is removed again); one that
  * fails after leaves the op in the log, and RollForward finishes it, through the provider as well, or Abandon ends it.
  *
+ * Beside a version control system: somebody may run a command of it at any time, and `git stash -u` takes away every file that
+ * git does not know, also one that the op has brought to its new place since git listed them. So before each file the op looks
+ * at what the provider says of its system (IVcsProvider::Look, OpWatch.h):
+ * - it is at work: the op waits until it is done, on this thread, for as long as the provider gives (GetPatienceMs);
+ * - it is done and the op's files are as the op left them: the op goes on without a word;
+ * - it has changed them: the op stops where it is. It moves nothing back, since the files that are at their new places are
+ *   not what the VCS counts on, one way or the other. The log says that it stopped so (COpJournal::Hold): no start and no
+ *   later Run finishes it by itself, only RollForward and Abandon, when a person asks for them.
+ * No file is lost to it: what the op had moved, and the VCS took away without having it, is put back at its new place from
+ * the second name that it has in the op's undo folder (OpUndo.h). That is looked at when the op stops, and behind its last
+ * step when the VCS has written anything since a second before the first one. A move that fails because of such a command is
+ * tried again; one that fails for any other reason goes back, as ever.
+ *
  * Edit [31]'s TakeOwnership(Root) (the Owner.lock, then RollForward, shared by CEngine and AssetTool) is F4's, which wires
  * the hosts; since Run settles the journal itself, it is what lets a host finish an op at start-up rather than at its
  * first write, not a condition of safety.
@@ -126,6 +139,8 @@ struct SAssetWriteReport
 	bool bRefusedByVcs = false;     // a provider refused a call (VCS002); with bChangedDisk false nothing was written
 	bool bChangedDisk = false;      // a step changed a file
 	bool bLeftUnfinished = false;   // the op stays in the journal, for RollForward
+	// Nothing finishes the op that the journal holds by itself: a person has to say whether it goes on or ends.
+	bool bAsksPerson = false;
 	// Planned against files that have changed since: plan it again from what is there now. bChangedDisk says whether other
 	// steps wrote; a step that was skipped, on a first run or a replay, left its file as it was.
 	bool bStale = false;
@@ -174,6 +189,11 @@ public:
 	// (bStale): a meta a pull or a teammate put there after the crash is theirs. The op is finished all the same.
 	bool RollForward (FString* OutError = nullptr);
 	bool RollForward (SAssetWriteReport& OutReport, FString* OutError = nullptr);
+	// RollForward for whoever was not asked to: a start, and a Run that finds an earlier op. False, with nothing changed, for an
+	// op that a person has to decide about (bAsksPerson). LongestWaitMs: how long a command of the VCS is waited for at most.
+	bool FinishByItself (SAssetWriteReport& OutReport, FString* OutError = nullptr, uint32 LongestWaitMs = ~0u);
+	// As long as a start waits, which may be on the main thread.
+	static constexpr uint32 kStartWaitMs = 3000u;
 
 	/**
 	 * Ends the op that the log holds unfinished where it stands: the log is emptied, no file is written, moved or trashed, and
@@ -241,7 +261,13 @@ private:
 	[[nodiscard]] SVcsResult Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, SAssetWriteReport& Report) const;
 	[[nodiscard]] SVcsResult CheckNothingStops (const SPlan& Plan, FStringView Verb) const;
 	[[nodiscard]] SVcsResult CheckOutPlanned (const SPlan& Plan, SAssetWriteReport& Report);
-	[[nodiscard]] SVcsResult Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& Report);
+	// RollForward (bAsked) and FinishByItself.
+	bool FinishLogged (bool bAsked, uint32 LongestWaitMs, SAssetWriteReport& OutReport, FString* OutError);
+	[[nodiscard]] SVcsResult Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& Report, uint32 LongestWaitMs = ~0u);
+	[[nodiscard]] SVcsResult StopForVcs (const SPlan& Plan, bool bReplay, bool bMayWait, SAssetWriteReport& Report);
+	// Of an unfinished op that is not gone on with: puts back what it had moved and the VCS took away without having it. Not
+	// empty: why a file of it is still gone.
+	[[nodiscard]] FString PutBackLost (const SAssetOp& Op, uint32 LongestWaitMs) const;
 	[[nodiscard]] SVcsResult ExecuteMovesOrTrashes (
 		SPlan& Plan,
 		size_t Begin,

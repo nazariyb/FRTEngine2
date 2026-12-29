@@ -52,7 +52,18 @@ FString GetTrashProblem (const std::filesystem::path& File)
 	return {};
 }
 
-SVcsResult TrashFiles (std::span<const FString> Files)
+
+namespace
+{
+// What a batch ends with where its watch says stop: the watch knows why.
+[[nodiscard]] SVcsResult MakeStopped ()
+{
+	return { EVcsError::Busy, FString() };
+}
+}
+
+
+SVcsResult TrashFiles (std::span<const FString> Files, VcsWatch_I* Watch)
 {
 	for (const FString& file : Files)
 	{
@@ -75,15 +86,33 @@ SVcsResult TrashFiles (std::span<const FString> Files)
 			};
 		}
 	}
-	for (const FString& file : Files)
+	for (size_t index = 0u; index < Files.size();)
 	{
-		const std::filesystem::path path = file.ToPath();
+		if (Watch != nullptr && !Watch->BeforeFile(index))
+		{
+			return MakeStopped();
+		}
+		const std::filesystem::path path = Files[index].ToPath();
 		FString error;
-		if (platform::Stat(path).has_value() && !platform::MoveToTrash(path, &error))
+		if (!platform::Stat(path).has_value() || platform::MoveToTrash(path, &error))
+		{
+			if (Watch != nullptr)
+			{
+				Watch->AfterFile(index);
+			}
+			++index;
+			continue;
+		}
+		const VcsFailure_E next = Watch != nullptr ? Watch->OnFailure(index) : VcsFailure_E::GoBack;
+		if (next == VcsFailure_E::Stop)
+		{
+			return MakeStopped();
+		}
+		if (next != VcsFailure_E::TryAgain)
 		{
 			return {
 				EVcsError::Failed,
-				FString::Format("cannot move '{}' to the Recycle Bin: {}", unicode::ToDisplayText(file), error)
+				FString::Format("cannot move '{}' to the Recycle Bin: {}", unicode::ToDisplayText(Files[index]), error)
 			};
 		}
 	}
@@ -110,7 +139,10 @@ SVcsResult MoveFilePlain (const SVcsMove& Move)
 	return {};
 }
 
-SVcsResult RunMoves (std::span<const SVcsMove> Moves, TFunctionRef<SVcsResult(const SVcsMove&)> MoveOne)
+SVcsResult RunMoves (
+	std::span<const SVcsMove> Moves,
+	TFunctionRef<SVcsResult(const SVcsMove&)> MoveOne,
+	VcsWatch_I* Watch)
 {
 	for (const SVcsMove& move : Moves)
 	{
@@ -138,16 +170,34 @@ SVcsResult RunMoves (std::span<const SVcsMove> Moves, TFunctionRef<SVcsResult(co
 		}
 	}
 
-	for (size_t moved = 0u; moved < Moves.size(); ++moved)
+	for (size_t moved = 0u; moved < Moves.size();)
 	{
-		if (Moves[moved].From == Moves[moved].To)
+		if (Watch != nullptr && !Watch->BeforeFile(moved))
+		{
+			return MakeStopped();
+		}
+		SVcsResult result;
+		if (Moves[moved].From != Moves[moved].To)
+		{
+			result = MoveOne(Moves[moved]);
+		}
+		if (result.Error == EVcsError::None)
+		{
+			if (Watch != nullptr)
+			{
+				Watch->AfterFile(moved);
+			}
+			++moved;
+			continue;
+		}
+		const VcsFailure_E next = Watch != nullptr ? Watch->OnFailure(moved) : VcsFailure_E::GoBack;
+		if (next == VcsFailure_E::TryAgain)
 		{
 			continue;
 		}
-		SVcsResult result = MoveOne(Moves[moved]);
-		if (result.Error == EVcsError::None)
+		if (next == VcsFailure_E::Stop)
 		{
-			continue;
+			return MakeStopped();
 		}
 		for (size_t undo = moved; undo-- > 0u;)
 		{
@@ -155,8 +205,19 @@ SVcsResult RunMoves (std::span<const SVcsMove> Moves, TFunctionRef<SVcsResult(co
 			{
 				continue;
 			}
+			if (Watch != nullptr && !Watch->BeforeFile(undo))
+			{
+				return MakeStopped();
+			}
 			const SVcsResult back = MoveOne(SVcsMove { Moves[undo].To, Moves[undo].From });
-			if (back.Error != EVcsError::None)
+			if (back.Error == EVcsError::None)
+			{
+				if (Watch != nullptr)
+				{
+					Watch->AfterBack(undo);
+				}
+			}
+			else
 			{
 				log::Error(
 					log::Assets, "A move failed, and '{}' could not go back to '{}': {}",

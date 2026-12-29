@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -53,6 +54,17 @@ public:
 
 	virtual SVcsResult Move (std::span<const SVcsMove> Moves) override;
 	virtual SVcsResult Delete (std::span<const FString> Files) override;
+	virtual SVcsResult MoveWatched (std::span<const SVcsMove> Moves, VcsWatch_I& Watch) override;
+	virtual SVcsResult DeleteWatched (std::span<const FString> Files, VcsWatch_I& Watch) override;
+	// The stamp is the write time of the git dir: every command that writes makes, renames or deletes a file right in it. A
+	// commit that waits for its message is Quiet, as it is for IsRewritingTree.
+	[[nodiscard]] virtual VcsLook_D Look () const override;
+	[[nodiscard]] virtual uint32 GetPatienceMs () const override { return LockWarningMs; }
+	// In a stash made since: among what it holds of the working tree, or of the files that git did not know.
+	virtual SVcsResult FindPutAway (
+		std::span<const FString> Files,
+		std::chrono::system_clock::time_point Since,
+		std::vector<bool>& Out) override;
 	// In HEAD, under the portable fold, so a file renamed in another case outside git still counts. An unborn HEAD
 	// (`FRT.bat new` commits nothing) means nothing is committed, not an error.
 	virtual SVcsResult GetCommittedFacts (std::span<const FString> Files, std::vector<bool>& OutCommitted) override;
@@ -76,15 +88,20 @@ public:
 
 private:
 	// Which of the two locks git holds: none, one that rewrites the tree, or index.lock kept by a commit that waits for its
-	// message (CheckLocks says how it tells). Stats only, and warns once of a lock held too long.
+	// message (CheckLocks says how it tells); or that a `git stash` goes on. Stats only, and a listing of the git dir when
+	// something was written there. Warns once of a lock held too long.
 	enum class ELockHeld : uint8
 	{
 		None,
 		Rewriting,
-		CommitMessage
+		CommitMessage,
+		Stash
 	};
 
 	[[nodiscard]] ELockHeld CheckLocks () const;
+	// The index of its own that a `git stash` works on, while the stash goes on, though git deletes the file before it takes
+	// the untracked files out of the tree; empty when there is none. One that a killed stash left is none after a while.
+	[[nodiscard]] std::filesystem::path FindStash () const;
 	// The mount root, or while it does not exist the nearest folder above it that did at Detect (git cannot start in a folder
 	// that is not there). RunGit runs there; RunGitIn where it is told.
 	[[nodiscard]] std::filesystem::path GetWorkingDir () const;
@@ -148,5 +165,21 @@ private:
 	uint32 LockWarningMs = StaleLockWarningMs;
 	mutable std::atomic<uint64> LockHeldSinceMs = 0u;   // 0: not held at the last look
 	mutable std::atomic<bool> bLockWarned = false;
+
+
+	// Of a file `index.stash.<process>`, or of its `.lock`.
+	struct StashFile_D
+	{
+		std::filesystem::path File;
+		uint32 ProcessId = 0u;
+		uint64 WrittenMs = 0u;
+	};
+
+
+	mutable std::mutex StashMutex;   // of what FindStash remembers
+	mutable std::vector<StashFile_D> StashFiles;
+	mutable int64 StashListedAt = 0;   // the git dir's write time that they were listed at; 0: list again
+	mutable StashFile_D Stash;         // the last one whose process was seen alive
+	mutable uint64 StashSeenMs = 0u;
 };
 }

@@ -6,11 +6,13 @@
 #include <optional>
 #include <utility>
 
+#include "Assets/Meta/LifecycleTypes.h"
 #include "Assets/Vcs/VcsFileOps.h"
 #include "Containers/StringMap.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Platform/FileSystem.h"
+#include "Platform/Module.h"
 #include "Unicode/DisplayText.h"
 
 
@@ -20,6 +22,14 @@ namespace
 {
 // Longer than any command here takes on a healthy repository; a hung git must not hold a worker for good.
 constexpr uint32 GitTimeoutMs = 120000u;
+
+// On the clock of a file's write time.
+[[nodiscard]] uint64 GetWallClockMs ()
+{
+	return static_cast<uint64>(
+		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+			.count());
+}
 
 [[nodiscard]] FStringView AsText (const std::vector<uint8>& Bytes) noexcept
 {
@@ -253,6 +263,62 @@ bool CGitVcsProvider::Detect (const FString& InMountRoot)
 	return true;
 }
 
+// `git stash` works on an index of its own, `index.stash.<process>`, and holds index.lock for some milliseconds only: at its
+// start, near its end, and never while it stores the files. With -u it then takes every file away that git does not know, and
+// for that time, a tenth of a second for some hundred files, there is no file left to see it by: but its process is there.
+std::filesystem::path CGitVcsProvider::FindStash () const
+{
+	constexpr FStringLiteral kPrefix = "index.stash.";
+	constexpr uint64 kSettledMs = 50u;       // two changes to a folder may leave one write time, for a tick of the clock
+	constexpr uint64 kLongestMs = 600000u;   // by then another process may have the number
+	const std::optional<platform::SFileStat> folder = platform::Stat(GitDir);
+	if (!folder.has_value())
+	{
+		return {};
+	}
+	const uint64 nowMs = GetWallClockMs();
+	const std::scoped_lock lock(StashMutex);
+	if (folder->LastWriteTime != StashListedAt)
+	{
+		const bool bSettled = GetElapsedMs(nowMs, FileTimeToLifecycleMs(folder->LastWriteTime)) > kSettledMs;
+		StashListedAt = bSettled ? folder->LastWriteTime : 0;
+		StashFiles.clear();
+		platform::EnumerateDirectory(GitDir, [&] (const platform::SDirectoryEntry& Entry)
+		{
+			FStringView name = Entry.Name;
+			if (name.RemoveFromStart(kPrefix))
+			{
+				StashFiles.push_back({
+					GitDir / Entry.Name.ToPath(), name.SplitFirst('.').Left.TryParse<uint32>().value_or(0u),
+					FileTimeToLifecycleMs(Entry.Stat.LastWriteTime)
+				});
+			}
+		});
+	}
+	for (const StashFile_D& file : StashFiles)
+	{
+		const uint64 ageMs = GetElapsedMs(nowMs, file.WrittenMs);
+		const bool bLives = ageMs < kLongestMs && platform::IsProcessAlive(file.ProcessId);
+		if (bLives)
+		{
+			Stash = file;
+			StashSeenMs = nowMs;
+		}
+		// A git of another system (WSL) has a number that says nothing here.
+		if (bLives || ageMs < LockWarningMs)
+		{
+			return file.File;
+		}
+	}
+	if (Stash.ProcessId != 0u && GetElapsedMs(nowMs, StashSeenMs) < kLongestMs
+		&& platform::IsProcessAlive(Stash.ProcessId))
+	{
+		return Stash.File;
+	}
+	Stash = StashFile_D();
+	return {};
+}
+
 // `git commit -a` and `git commit <paths>` take index.lock before their pre-commit hook and keep it while the person writes
 // the message, which git asks for in a COMMIT_EDITMSG it writes once the hook passed. From then to its end a commit writes
 // no working file, so a COMMIT_EDITMSG no older than the lock is a commit waiting for its message: busy for repairs, which
@@ -260,16 +326,17 @@ bool CGitVcsProvider::Detect (const FString& InMountRoot)
 // takes a new index.lock, newer than any COMMIT_EDITMSG before it, and HEAD.lock is always a ref update in progress.
 CGitVcsProvider::ELockHeld CGitVcsProvider::CheckLocks () const
 {
+	const std::filesystem::path stash = FindStash();
 	const std::optional<platform::SFileStat> index = platform::Stat(IndexLock);
 	const bool bHead = platform::Stat(HeadLock).has_value();
-	if (!index.has_value() && !bHead)
+	if (!index.has_value() && !bHead && stash.empty())
 	{
 		LockHeldSinceMs = 0u;
 		bLockWarned = false;
 		return ELockHeld::None;
 	}
-	ELockHeld held = ELockHeld::Rewriting;
-	if (!bHead)
+	ELockHeld held = stash.empty() ? ELockHeld::Rewriting : ELockHeld::Stash;
+	if (!bHead && stash.empty())
 	{
 		const std::optional<platform::SFileStat> message = platform::Stat(CommitMessage);
 		if (message.has_value() && message->LastWriteTime >= index->LastWriteTime)
@@ -287,7 +354,8 @@ CGitVcsProvider::ELockHeld CGitVcsProvider::CheckLocks () const
 	}
 	if (nowMs - since >= LockWarningMs && !bLockWarned.exchange(true))
 	{
-		const FString file = unicode::ToDisplayText(FString::FromPath(index.has_value() ? IndexLock : HeadLock));
+		const FString file = unicode::ToDisplayText(FString::FromPath(
+			!stash.empty() ? stash : index.has_value() ? IndexLock : HeadLock));
 		if (held == ELockHeld::CommitMessage)
 		{
 			log::Warning(
@@ -314,7 +382,7 @@ bool CGitVcsProvider::IsRewritingTree () const
 	{
 		return false;
 	}
-	if (CheckLocks() == ELockHeld::Rewriting)
+	if (const ELockHeld held = CheckLocks(); held == ELockHeld::Rewriting || held == ELockHeld::Stash)
 	{
 		return true;
 	}
@@ -357,6 +425,44 @@ bool CGitVcsProvider::IsBusy () const
 		}
 	}
 	return false;
+}
+
+VcsLook_D CGitVcsProvider::Look () const
+{
+	VcsLook_D look;
+	if (Git.empty())
+	{
+		return look;
+	}
+	// The time before the locks: whatever begins in between is seen as one of the two.
+	const std::optional<platform::SFileStat> folder = platform::Stat(GitDir);
+	const uint64 writtenMs = folder.has_value() ? FileTimeToLifecycleMs(folder->LastWriteTime) : 0u;
+	const uint64 nowMs = GetWallClockMs();
+	look.Stamp = folder.has_value() ? static_cast<uint64>(folder->LastWriteTime) : 1u;
+	// A time that lies ahead is a clock that was set back, and says nothing.
+	constexpr uint64 kAheadMs = 1000u;
+	look.QuietMs =
+		writtenMs > nowMs + kAheadMs ? ~0u : static_cast<uint32>(std::min<uint64>(GetElapsedMs(nowMs, writtenMs), ~0u));
+	switch (CheckLocks())
+	{
+		case ELockHeld::None:
+		case ELockHeld::CommitMessage: break;
+		case ELockHeld::Rewriting: look.Activity = VcsActivity_E::Locked; break;
+		case ELockHeld::Stash: look.Activity = VcsActivity_E::Rewriting; break;
+	}
+	// A command in a repository committed inside this mount writes this mount's files too.
+	const std::scoped_lock lock(NestedMutex);
+	for (const SNested& nested : Nested)
+	{
+		if (nested.Provider != nullptr)
+		{
+			const VcsLook_D inside = nested.Provider->Look();
+			look.Activity = std::max(look.Activity, inside.Activity);
+			look.Stamp = look.Stamp * 31u + inside.Stamp;
+			look.QuietMs = std::min(look.QuietMs, inside.QuietMs);
+		}
+	}
+	return look;
 }
 
 CGitVcsProvider* CGitVcsProvider::FindNested (const FString& Gitlink)
@@ -526,6 +632,105 @@ SVcsResult CGitVcsProvider::Move (std::span<const SVcsMove> Moves)
 SVcsResult CGitVcsProvider::Delete (std::span<const FString> Files)
 {
 	return TrashFiles(Files);
+}
+
+SVcsResult CGitVcsProvider::MoveWatched (std::span<const SVcsMove> Moves, VcsWatch_I& Watch)
+{
+	return RunMoves(Moves, [this] (const SVcsMove& One) { return MoveOne(One); }, &Watch);
+}
+
+SVcsResult CGitVcsProvider::DeleteWatched (std::span<const FString> Files, VcsWatch_I& Watch)
+{
+	return TrashFiles(Files, &Watch);
+}
+
+SVcsResult CGitVcsProvider::FindPutAway (
+	std::span<const FString> Files,
+	std::chrono::system_clock::time_point Since,
+	std::vector<bool>& Out)
+{
+	Out.assign(Files.size(), false);
+	if (Files.empty())
+	{
+		return {};
+	}
+	if (Git.empty())
+	{
+		return { EVcsError::Failed, "git provider used before Detect" };
+	}
+	std::vector<size_t> own(Files.size());
+	std::iota(own.begin(), own.end(), size_t(0));
+	const SVcsResult nested = AskNested(
+		Files, ListIndexGitlinks(), own, [&] (CGitVcsProvider& Nested, std::span<const size_t> Below)
+	{
+		std::vector<FString> files;
+		for (const size_t file : Below)
+		{
+			files.push_back(Files[file]);
+		}
+		std::vector<bool> found;
+		const SVcsResult result = Nested.FindPutAway(files, Since, found);
+		for (size_t one = 0u; one < Below.size() && one < found.size(); ++one)
+		{
+			Out[Below[one]] = found[one];
+		}
+		return result;
+	});
+	if (nested.Error != EVcsError::None)
+	{
+		return nested;
+	}
+
+	const platform::SToolProcessResult any = RunGit({ "rev-parse", "--verify", "-q", "refs/stash" });
+	if (any.bStarted && !any.bTimedOut && any.ExitCode == 1)
+	{
+		return {};
+	}
+	// "<commit> <time> <HEAD> <index> [<untracked files>]", the newest first.
+	const platform::SToolProcessResult listed =
+		RunGit({ "log", "-g", "-n", "20", "--format=%H %ct %P", "refs/stash", "--" });
+	if (!listed.bStarted || listed.bTimedOut || listed.ExitCode != 0)
+	{
+		return MakeFailure("log -g refs/stash", listed);
+	}
+	const int64 since = std::chrono::floor<std::chrono::seconds>(Since).time_since_epoch().count();
+	FStringSetIgnoreCase held;
+	for (const FStringView line : AsText(listed.Stdout).Split('\n', EStringSplit::SkipEmpty | EStringSplit::Trim))
+	{
+		std::vector<FStringView> words;
+		for (const FStringView word : line.Split(' ', EStringSplit::SkipEmpty))
+		{
+			words.push_back(word);
+		}
+		if (words.size() < 2u || words[1].ToInt64().value_or(0) < since)
+		{
+			continue;
+		}
+		std::vector<FStringView> trees = { words[0] };
+		if (words.size() > 4u)
+		{
+			trees.push_back(words[4]);
+		}
+		for (const FStringView tree : trees)
+		{
+			const platform::SToolProcessResult files =
+				RunGit({ "ls-tree", "-r", "-z", "--name-only", "--full-tree", FString(tree) });
+			if (!files.bStarted || files.bTimedOut || files.ExitCode != 0)
+			{
+				return MakeFailure("ls-tree", files);
+			}
+			for (const FStringView name : AsText(files.Stdout).Split('\0', EStringSplit::SkipEmpty))
+			{
+				held.emplace(name);
+			}
+		}
+	}
+	for (const size_t file : own)
+	{
+		const FString name = MakeGitName(Files[file]);
+		Out[file] = !name.IsEmpty() && held.contains(name);
+	}
+	return {};
 }
 
 SVcsResult CGitVcsProvider::GetCommittedFacts (std::span<const FString> Files, std::vector<bool>& OutCommitted)

@@ -27,8 +27,9 @@ namespace frt::assets
 [[nodiscard]] FString GetTrashProblem (const std::filesystem::path& File);
 
 // To the Recycle Bin, so a delete stays recoverable. A file already gone is done. Every file is asked about first: one that
-// somebody holds or the Bin would not take refuses the batch and leaves all of them. One that fails after all ends it.
-[[nodiscard]] SVcsResult TrashFiles (std::span<const FString> Files);
+// somebody holds or the Bin would not take refuses the batch and leaves all of them. One that fails after all ends it. Watch,
+// when given, as RunMoves has it.
+[[nodiscard]] SVcsResult TrashFiles (std::span<const FString> Files, VcsWatch_I* Watch = nullptr);
 
 // From and To name one file under the portable fold, in different spellings (§4.6).
 [[nodiscard]] bool IsCaseOnlyRename (const SVcsMove& Move);
@@ -40,8 +41,14 @@ namespace frt::assets
  * Moves the batch as one: an asset and its meta end up both moved or both where they were. Everything MoveOne would refuse
  * for a reason visible up front (a missing source, an occupied target) refuses before anything moves; if MoveOne fails
  * anyway, what moved already moves back, last first, through MoveOne. Bytes-identical From and To do nothing.
+ *
+ * Watch, when given, is asked before each file, on the way back too, and told after each. Where it says stop, what has moved
+ * stays where it is by then and the result is Busy.
  */
-[[nodiscard]] SVcsResult RunMoves (std::span<const SVcsMove> Moves, TFunctionRef<SVcsResult(const SVcsMove&)> MoveOne);
+[[nodiscard]] SVcsResult RunMoves (
+	std::span<const SVcsMove> Moves,
+	TFunctionRef<SVcsResult(const SVcsMove&)> MoveOne,
+	VcsWatch_I* Watch = nullptr);
 
 /**
  * Writes File, an absolute path, that others add to as well, and that lies outside every mount, so that no operation of the

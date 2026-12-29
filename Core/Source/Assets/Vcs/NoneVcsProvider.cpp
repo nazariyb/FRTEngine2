@@ -11,9 +11,9 @@ SVcsResult CNoneVcsProvider::CheckOut (std::span<const FString> Files)
 	return CheckOutFiles(Files);
 }
 
-SVcsResult CNoneVcsProvider::Move (std::span<const SVcsMove> Moves)
+SVcsResult CNoneVcsProvider::MoveAll (std::span<const SVcsMove> Moves, VcsWatch_I* Watch)
 {
-	return RunMoves(Moves, [this] (const SVcsMove& One)
+	const auto moveOne = [this] (const SVcsMove& One)
 	{
 		if (IsCaseOnlyRename(One) && !bCaseWarned.exchange(true))
 		{
@@ -23,12 +23,18 @@ SVcsResult CNoneVcsProvider::Move (std::span<const SVcsMove> Moves)
 				"case-insensitive file system.");
 		}
 		return MoveFilePlain(One);
-	});
+	};
+	return RunMoves(Moves, moveOne, Watch);
 }
 
 SVcsResult CNoneVcsProvider::Delete (std::span<const FString> Files)
 {
 	return TrashFiles(Files);
+}
+
+SVcsResult CNoneVcsProvider::DeleteWatched (std::span<const FString> Files, VcsWatch_I& Watch)
+{
+	return TrashFiles(Files, &Watch);
 }
 
 SVcsResult CNoneVcsProvider::GetCommittedFacts (std::span<const FString> Files, std::vector<bool>& OutCommitted)

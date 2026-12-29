@@ -11,7 +11,9 @@
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/AssetCommandPlanners.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/OpUndo.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Platform/FileSystem.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
@@ -141,11 +143,15 @@ SDiagnostic MakeNotAddedProblem (const CMountTable& Mounts, FStringView Verb, co
 }
 
 
-SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op)
+SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op, bool bKeepsUndo)
 {
 	SAssetCommandResult result;
 	result.Op = std::move(Op);
 	result.Vcs = Writer.Run(result.Op, result.Report);
+	if (!bKeepsUndo && !result.Report.bLeftUnfinished)
+	{
+		platform::RemoveTree(GetUndoFolder(Writer.GetOwnerRoot(), result.Op.Id));
+	}
 	if (result.Vcs.Error == EVcsError::None)
 	{
 		if (!result.Report.NotAdded.empty())

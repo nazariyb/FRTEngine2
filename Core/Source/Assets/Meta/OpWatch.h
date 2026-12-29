@@ -1,0 +1,139 @@
+#pragma once
+
+#include <chrono>
+#include <filesystem>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include "CoreTypes.h"
+#include "Assets/Meta/OpJournal.h"
+#include "Assets/Vcs/VcsProvider.h"
+#include "Containers/StringMap.h"
+#include "Platform/FileSystem.h"
+
+
+/**
+ * An operation of the asset writer beside a command of the version control system in the same tree. Internal to
+ * AssetWriter.cpp, which says there what the operation does with it.
+ *
+ * `git stash -u` lists the files that git does not know, stores them, and then takes away every such file that is in the tree
+ * by then. One that the operation has moved in the meantime is not stored under its old name, was not listed under its new
+ * one, and is taken away all the same. A `git reset --hard` or a switch of branches puts files back at the places that they
+ * were moved from. So the watch knows how the operation left each of its files, and looks at them again whenever the provider
+ * says that something was written: before each file, and once more behind the last one.
+ *
+ * Every file that moves has a second name in the operation's undo folder before the first one does, where the file system has
+ * second names (OpUndo.h). One that is gone, is not back at its old place and is not put away by the VCS either gets its
+ * place back from there.
+ */
+namespace frt::assets
+{
+// A step of the operation, with its files resolved.
+struct WatchedStep_D
+{
+	const SAssetOpStep* Step = nullptr;
+	std::filesystem::path From;   // Path, absolute
+	std::filesystem::path To;     // ToPath, absolute; empty: the step has none
+	IVcsProvider* Provider = nullptr;
+	bool bCaseOnly = false;   // of a Move: its two names are one file on a disk that takes them for one
+};
+
+
+enum class WatchStop_E : uint8
+{
+	No,
+	Changed,    // the VCS has put files away, or others in the place of the operation's
+	Waited,     // it was at work for longer than anybody waits
+	Cancelled   // this process ends
+};
+
+
+class OpWatch_T
+{
+public:
+	// LongestWaitMs: where nobody may wait for as long as a provider would (IVcsProvider::GetPatienceMs).
+	OpWatch_T (std::vector<WatchedStep_D> InSteps, std::filesystem::path InUndoFolder, uint32 InLongestWaitMs = ~0u);
+
+	OpWatch_T (const OpWatch_T&) = delete;
+	OpWatch_T& operator= (const OpWatch_T&) = delete;
+
+	// What an earlier run of the operation had moved, has a second name, and is nowhere any more: puts it back where it had
+	// been moved to, if the VCS does not have it. Waits until the VCS is at rest. Not empty: why one of them is still gone.
+	[[nodiscard]] FString PutBackOfEarlierRun ();
+	// Looks at the files as they are and gives the second names. Before the first step.
+	void Begin (bool bReplay);
+	// Whether the operation may go on with Step. Waits while the VCS is at work; false once the operation has to stop.
+	[[nodiscard]] bool Before (size_t Step);
+	// Step was done: its files are as it leaves them.
+	void After (size_t Step);
+	// The file of the Move Step is at its old place again.
+	void AfterBack (size_t Step);
+	// Step's file could not be moved or deleted.
+	[[nodiscard]] VcsFailure_E OnFailure (size_t Step);
+	// What Step has made is taken away again by the operation itself.
+	void Forget (size_t Step) { States[Step] = State_D(); }
+	// Behind the last step: when the VCS has written anything since shortly before the first one, waits until it has been quiet
+	// for a second, and puts back what is gone. False when files are not as the operation left them all the same.
+	[[nodiscard]] bool Finish ();
+
+
+	[[nodiscard]] WatchStop_E GetStop () const noexcept { return Stopped; }
+	[[nodiscard]] bool IsDone (size_t Step) const { return States[Step].bDone; }
+	// The provider whose tree it is about, once stopped.
+	[[nodiscard]] const IVcsProvider* GetStoppedBy () const noexcept { return StoppedBy; }
+
+	// Steps by what became of their files, as the last look found them.
+	[[nodiscard]] const std::vector<size_t>& GetPutBack () const noexcept { return PutBack; }
+	[[nodiscard]] const std::vector<size_t>& GetPutAway () const noexcept { return PutAway; }
+	[[nodiscard]] const std::vector<size_t>& GetGone () const noexcept { return Gone; }
+
+private:
+	struct State_D
+	{
+		std::optional<platform::SFileStat> Source;   // of a file that is still to go
+		std::optional<platform::SFileStat> Target;   // of one that the step has made or moved
+		bool bDone = false;
+		bool bWrittenOver = false;   // the file that a Move brought is by now what a later step made of it
+	};
+
+
+	struct Seen_D
+	{
+		IVcsProvider* Provider = nullptr;
+		uint64 Stamp = 0u;
+		bool bAtRest = false;     // nothing was written for a second before the operation, nor since
+		uint64 NextLookMs = 0u;   // a look at all the files that took long is not made again at once
+	};
+
+
+	[[nodiscard]] Seen_D* FindSeen (size_t Step);
+	[[nodiscard]] bool Settle (Seen_D& Seen, bool bLong);
+	// A moment, unless this process ends or it has been too long since BeganMs.
+	[[nodiscard]] WatchStop_E WaitABit (const Seen_D& Seen, uint64 BeganMs) const;
+	[[nodiscard]] bool WaitForRest (const Seen_D& Seen, uint64 BeganMs) const;
+	[[nodiscard]] bool HasChanged (const Seen_D& Seen);
+	void PutBackLost (const Seen_D& Seen);
+	void BringBack (const std::vector<size_t>& Lost);
+	[[nodiscard]] bool GiveBack (size_t Step);
+	void GiveSecondName (size_t Step);
+	[[nodiscard]] bool CanGiveSecondNames ();
+	[[nodiscard]] const std::filesystem::path& GetTarget (size_t Step) const;
+	[[nodiscard]] std::filesystem::path GetSecondName (size_t Step) const;
+
+	std::vector<WatchedStep_D> Steps;
+	std::vector<State_D> States;   // beside Steps
+	std::vector<Seen_D> Providers;
+	TStringMapIgnoreCase<size_t> MovedBy;   // by a Move's ToPath: its step
+	std::filesystem::path UndoFolder;
+	std::chrono::system_clock::time_point Since;   // the operation's beginning: an older stash has nothing of it
+	uint32 LongestWaitMs = ~0u;
+	std::optional<bool> bCanLink;           // not asked yet: none
+	platform::SFileIdentity UndoIdentity;   // of a file in UndoFolder: only its volume has a second name there
+	WatchStop_E Stopped = WatchStop_E::No;
+	const IVcsProvider* StoppedBy = nullptr;
+	std::vector<size_t> PutBack;
+	std::vector<size_t> PutAway;
+	std::vector<size_t> Gone;
+};
+}

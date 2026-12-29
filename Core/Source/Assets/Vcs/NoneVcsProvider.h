@@ -30,8 +30,15 @@ public:
 		return {};
 	}
 
-	virtual SVcsResult Move (std::span<const SVcsMove> Moves) override;
+	virtual SVcsResult Move (std::span<const SVcsMove> Moves) override { return MoveAll(Moves, nullptr); }
 	virtual SVcsResult Delete (std::span<const FString> Files) override;
+
+	virtual SVcsResult MoveWatched (std::span<const SVcsMove> Moves, VcsWatch_I& Watch) override
+	{
+		return MoveAll(Moves, &Watch);
+	}
+
+	virtual SVcsResult DeleteWatched (std::span<const FString> Files, VcsWatch_I& Watch) override;
 	virtual SVcsResult GetCommittedFacts (std::span<const FString> Files, std::vector<bool>& OutCommitted) override;
 	virtual SVcsResult StatusOf (std::span<const FString> Files, std::vector<SVcsStatus>& Out) override;
 
@@ -44,6 +51,8 @@ public:
 	[[nodiscard]] virtual FStringView GetName () const override { return "None"; }
 
 private:
+	SVcsResult MoveAll (std::span<const SVcsMove> Moves, VcsWatch_I* Watch);
+
 	std::atomic<bool> bCaseWarned = false;
 };
 }
