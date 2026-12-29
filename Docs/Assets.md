@@ -3870,8 +3870,10 @@ Where a verb is not like the editor:
 
 ## The inspector (M6)
 
-View > Inspector (`Editor/Source/InspectorPanel.h`; closed by default, docked beside the Renderer panel), a Data Browser
-row (a data asset or a `.frt` table row) or the Asset problems panel's Go to opens it. It draws the value through
+View > Inspector (`Editor/Source/InspectorPanel.h`; closed by default, docked beside the Renderer panel) or a Data
+Browser row (a data asset or a `.frt` table row) opens it. So does an asset that it shows, wherever the user opens one:
+in the Content Browser (Enter, a double click), in "Open an asset" (Ctrl+T), in the reference viewer (Enter, "Open"),
+with the arrow of a reference and with "Go to" in the Asset problems panel. It draws the value through
 `ui::DrawReflectedObject` (`UI/ReflectedObjectWidgets.h`) over a document accessor (`Assets/Editing/DataDocument.h`).
 
 - **Edits are asset commands** of the kind `Edit` (`SAssetCommand::Target` and `Edit`, a `reflect::SReflectedEdit`: Set,
