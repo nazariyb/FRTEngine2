@@ -4044,7 +4044,9 @@ private:
 		for (File_D& file : Files)
 		{
 			const std::optional<EFileClass> made = ClassifyNew(file.To);
-			if (made == EFileClass::Unclaimed && !NamedByModels.contains(GetKey(file.From)))
+			// What a model of this import or of the project reads has its use.
+			if (made == EFileClass::Unclaimed && !NamedByModels.contains(GetKey(file.From))
+				&& FindCompanionUsers(file.To).empty())
 			{
 				unclaimed[FString::FromPath(file.From.extension()).FoldCase()].push_back(GetMountPathLeaf(file.To));
 			}
@@ -4105,12 +4107,12 @@ private:
 
 	// Files that are copied like the others, and that no list of the assets has afterwards. What a model names is there for the
 	// model, and nobody looks for it.
-	void NoteUnclaimed (const FString& Extension, const std::vector<FStringView>& Names)
+	void NoteUnclaimed (const FString& Extension, const std::vector<FStringView>& FileNames)
 	{
-		const FString first = unicode::ToDisplayText(Names.front());
-		FString note = Names.size() == 1u
+		const FString first = unicode::ToDisplayText(FileNames.front());
+		FString note = FileNames.size() == 1u
 			? FString::Format("nothing imports '{}', so it is no asset", first)
-			: FString::Format("nothing imports '{}' and {} more, so they are no assets", first, Names.size() - 1u);
+			: FString::Format("nothing imports '{}' and {} more, so they are no assets", first, FileNames.size() - 1u);
 		if (Extension == ".csv")
 		{
 			note += ": a CSV table needs a rule that names its row type (Docs/Assets.md, \"A CSV file as a table\")";

@@ -1644,6 +1644,28 @@ TEST(PlanFilesTest, AnImportNamesTheFilesThatWillBeNoAssets)
 		std::vector<FString> {});
 }
 
+// The buffer of a model that the project has already is read by that model, whether it is there or was missing until now.
+// (Fails when only the models of the same import count: the line calls it a file that nothing imports.)
+TEST(PlanFilesTest, AnImportedFileThatAModelOfTheProjectReadsIsNotCalledUnused)
+{
+	FileWorld_T world("Буфер");
+	world.WriteProject();
+	world.WriteAsset("/Project/Меблі/Стіл.gltf", MakeGltfText("Стіл.bin", "../Дерево.png"), 9u);
+	const FString buffer = world.WriteOutside("буфер.bin", "abcd");
+	world.Open();
+	const auto importTo = [&] (FStringView To)
+	{
+		return world.Run(MakeCommand(AssetCommandKind_E::Import, { OfPath(buffer, To, OnTaken_E::ReplaceContents) }))
+			.Text;
+	};
+	EXPECT_EQ(importTo("/Project/Модель/Ящик.bin"), "Imported буфер.bin.");
+	EXPECT_EQ(world.Tree.Read("/Project/Модель/Ящик.bin"), "abcd");
+	EXPECT_EQ(importTo("/Project/Меблі/Стіл.bin"), "Imported буфер.bin.");
+	EXPECT_EQ(
+		importTo("/Project/Меблі/Інше.bin"),
+		"Imported буфер.bin. Note: nothing imports 'Інше.bin', so it is no asset.");
+}
+
 // A neighbour that two models share comes with the one that is imported, when the other is refused. (Fails when a refused line
 // keeps the places that it had taken before the refusal.)
 TEST(PlanFilesTest, ARefusedModelTakesNoSharedNeighbourAway)
