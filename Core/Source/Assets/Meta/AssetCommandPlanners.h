@@ -67,6 +67,10 @@ struct SResolved
 
 [[nodiscard]] SAssetOpStep MakeStep (EAssetOpStep Kind, FStringView Path, FStringView ToPath = FStringView());
 
+// Whether Text, a meta's or a document's, has a `#` comment. A `#` in a block of text (`$note: |`) is none, and a byte order
+// mark hides none.
+[[nodiscard]] bool HasTextComments (FStringView Text);
+
 
 #if FRT_WITH_DEV_TOOLS
 // What a planner reads: filled on the main thread, unchanged while a worker reads it, and kept alive by the runner until the

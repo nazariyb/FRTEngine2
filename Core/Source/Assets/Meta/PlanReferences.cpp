@@ -31,7 +31,6 @@
 #include "Assets/Meta/ReferenceRewriter.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
-#include "Assets/Pipeline/Importers/LegacyMaterialTree.h"
 #include "Assets/Pipeline/RuleTypes.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/ReferenceCandidates.h"
@@ -623,7 +622,7 @@ protected:
 		}
 		meta.Meta = std::move(parsed.Meta);
 		meta.Hash = hash::HashContent(bytes->View().AsBytes());
-		meta.bCommented = HasLegacyMaterialComments(*bytes);
+		meta.bCommented = HasTextComments(*bytes);
 		return meta;
 	}
 
@@ -859,7 +858,7 @@ private:
 			OutWhy = FString::Format("it cannot be written: {}", error.Message);
 			return false;
 		}
-		if (HasLegacyMaterialComments(document.Bytes))
+		if (HasTextComments(document.Bytes))
 		{
 			OutCommented.push_back(Path);
 		}
@@ -3267,7 +3266,7 @@ std::vector<FString> FindLostComments (const CMountTable& Mounts, const SAssetOp
 		}
 		const std::optional<std::filesystem::path> file = Mounts.FromMountPath(step.Path);
 		const std::optional<FString> text = file.has_value() ? platform::ReadFileText(*file) : std::nullopt;
-		if (text.has_value() && HasLegacyMaterialComments(*text))
+		if (text.has_value() && HasTextComments(*text))
 		{
 			files.push_back(step.Path);
 		}

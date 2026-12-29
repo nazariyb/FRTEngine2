@@ -253,9 +253,69 @@ struct NameChange_D
 };
 
 
+// A block of text in YAML (`key: |`, `- >-`): its lines are more indented than Parent.
+struct TextBlock_D
+{
+	uint32 Parent = 0u;
+	uint32 Indent = 0u;   // of its lines; 0: that of the first one which is not blank
+};
+
+
+// The block that begins behind Line, which ends in its `|` or `>`; nullopt: none does.
+[[nodiscard]] std::optional<TextBlock_D> FindTextBlock (FStringView Line)
+{
+	const FStringView line = Line.TrimEnd();
+	const auto skipBlanks = [line] (uint32 At)
+	{
+		while (At < line.Len() && line[At] == ' ')
+		{
+			++At;
+		}
+		return At;
+	};
+	TextBlock_D block;
+	bool bEntry = false;
+	uint32 node = skipBlanks(0u);   // where the key stands, behind each `- ` and `? `
+	while (node + 1u < line.Len() && (line[node] == '-' || line[node] == '?') && line[node + 1u] == ' ')
+	{
+		block.Parent = node;
+		bEntry = true;
+		node = skipBlanks(node + 1u);
+	}
+	const uint32 header = line.FindLast(' ') + 1u;   // 0 without a blank
+	if (header >= line.Len() || (line[header] != '|' && line[header] != '>'))
+	{
+		return std::nullopt;
+	}
+	if (header > node)
+	{
+		if (!line.Left(header).TrimEnd().EndsWith(':'))
+		{
+			return std::nullopt;
+		}
+		block.Parent = node;
+	}
+	else if (!bEntry)
+	{
+		return std::nullopt;
+	}
+	for (const char ch : line.RightChop(header + 1u))
+	{
+		if (ch >= '1' && ch <= '9')
+		{
+			block.Indent = block.Parent + static_cast<uint32>(ch - '0');
+		}
+		else if (ch != '+' && ch != '-')
+		{
+			return std::nullopt;
+		}
+	}
+	return block;
+}
+
 [[nodiscard]] bool HasComments (std::span<const uint8> Bytes)
 {
-	return HasLegacyMaterialComments(FStringView(reinterpret_cast<const char*>(Bytes.data()), Bytes.size()));
+	return HasTextComments(FStringView(reinterpret_cast<const char*>(Bytes.data()), Bytes.size()));
 }
 
 
@@ -347,6 +407,44 @@ struct MovedMeta_D
 	Op.PlannedGuids.clear();
 	return false;
 }
+}
+
+
+bool HasTextComments (FStringView Text)
+{
+	constexpr FStringLiteral kByteOrderMark = "\xEF\xBB\xBF";
+	const FStringView text = Text.StartsWith(kByteOrderMark) ? Text.RightChop(kByteOrderMark.Len()) : Text;
+	if (!HasLegacyMaterialComments(text))
+	{
+		return false;
+	}
+	// The migrations refuse a file rather than miss a comment, so what they ask counts a `#` in a block of text as one: it is
+	// asked again without those.
+	FString rest(text);
+	std::optional<TextBlock_D> block;
+	for (uint32 start = 0u; start < rest.Len();)
+	{
+		const uint32 end = std::min(rest.View().Find('\n', start), rest.Len());
+		const FStringView line(rest.GetData() + start, end - start);
+		const uint32 indent = line.Len() - line.TrimStart(" ").Len();
+		if (!line.TrimEnd().IsEmpty())
+		{
+			if (block.has_value() && block->Indent == 0u)
+			{
+				block->Indent = std::max(indent, block->Parent + 1u);
+			}
+			if (block.has_value() && indent >= block->Indent)
+			{
+				std::replace(rest.GetData() + start, rest.GetData() + end, '#', '.');
+			}
+			else
+			{
+				block = FindTextBlock(line);
+			}
+		}
+		start = end + 1u;
+	}
+	return HasLegacyMaterialComments(rest);
 }
 
 

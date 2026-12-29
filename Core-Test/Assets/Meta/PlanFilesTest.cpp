@@ -871,6 +871,15 @@ TEST(PlanFilesTest, AMoveNamesTheMetasThatLoseTheirComments)
 	world.WriteAsset("/Project/Зброя/Спис.frt", "$type: FilesTest.Weapon\n", 8u, "Labels:\n  - 'Дошка #2'\n");
 	world.Tree.Write("/Project/Зламане.png", MakePngText(1u));
 	world.Tree.Write("/Project/Зламане.png.meta", "# чия вона\nGuid: [\n");
+	const FStringView weapon = "$type: FilesTest.Weapon\n";
+	world.WriteAsset("/Project/Нотатки/Блок.frt", weapon, 9u, "$note: |\n  # Звідки\n\n  див. #12\n");
+	world.WriteAsset(
+		"/Project/Нотатки/Згорток.frt", weapon, 10u, "$note: >-\n\n    рядок\n      # глибше\nLabels:\n  - Нова\n");
+	world.WriteAsset("/Project/Нотатки/Після.frt", weapon, 11u, "$note: |\n    # рядок\n  # чуже\n");
+	world.WriteAsset("/Project/Нотатки/Мітка.frt", weapon, 12u);
+	world.Tree.Write(
+		"/Project/Нотатки/Мітка.frt.meta",
+		"\xEF\xBB\xBF# Зробив Остап\n" + world.Tree.Read("/Project/Нотатки/Мітка.frt.meta"));
 	world.Open();
 	const Files_D before = world.Capture();
 	const auto getNotes = [&world] (AssetCommandItem_D Item)
@@ -889,6 +898,22 @@ TEST(PlanFilesTest, AMoveNamesTheMetasThatLoseTheirComments)
 	const std::vector<FString> broken = getNotes(OfPath("/Project/Зламане.png", "/Project/Інше.png"));
 	ASSERT_EQ(broken.size(), 1u);
 	EXPECT_TRUE(broken[0].Contains("so it moves unchanged")) << broken[0].CStr();
+	EXPECT_EQ(getNotes(OfAsset(9u, "/Project/Нотатки/Б.frt")), std::vector<FString> {})
+		<< "a block of text under $note";
+	EXPECT_EQ(getNotes(OfAsset(10u, "/Project/Нотатки/З.frt")), std::vector<FString> {}) << "a folded one";
+	EXPECT_EQ(
+		getNotes(OfAsset(11u, "/Project/Нотатки/П.frt")),
+		std::vector<FString> { NameLostComments("'/Project/Нотатки/Після.frt.meta'") })
+		<< "a comment after such a block";
+	EXPECT_EQ(
+		getNotes(OfAsset(12u, "/Project/Нотатки/М.frt")),
+		std::vector<FString> { NameLostComments("'/Project/Нотатки/Мітка.frt.meta'") })
+		<< "on the first line, after a byte order mark";
+	const AssetCommandOutcome_D kept =
+		world.Run(MakeCommand(AssetCommandKind_E::Move, { OfAsset(9u, "/Project/Нотатки/Б.frt") }));
+	EXPECT_EQ(kept.Problems.size(), 0u) << world.Describe(kept).CStr();
+	EXPECT_TRUE(world.Tree.Read("/Project/Нотатки/Б.frt.meta").Contains("# Звідки")) << "nothing of it goes";
+	world.Undo();
 
 	ExpectNoted(world.Run(MakeCommand(AssetCommandKind_E::Move, { OfAsset(4u, "/Project/Зброя/Сагайдак.frt") })), lost);
 	EXPECT_FALSE(world.Tree.Read("/Project/Зброя/Сагайдак.frt.meta").Contains("#"));
