@@ -1589,6 +1589,10 @@ void BrowserSmoke_T::AddDrag ()
 	const auto isDragged = [] { return ImGui::GetDragDropPayload() != nullptr; };
 	const auto drag = [&] (FString Way)
 	{
+		// Also the second time: the browser goes into a folder over which a drag has rested, as it may while a picture is written.
+		GoTo(
+			FString::Format("browser drag: both are drawn{}", Way), FString(kRunFolder), "",
+			[this, box] { return IsDrawn(Made) && IsDrawn(SelectionEntry_D { {}, FString(box) }); });
 		MoveTo(FString::Format("browser drag: the mouse is on the tile{}", Way), tile);
 		Button(FString::Format("browser drag: it is taken hold of{}", Way), true);
 		MoveTo(
@@ -1603,9 +1607,6 @@ void BrowserSmoke_T::AddDrag ()
 		command.Items.emplace_back().To = FString(box);
 		return command;
 	}, [this, box] { return View().FindFolder(box).has_value(); });
-	GoTo(
-		"browser drag: both are drawn", FString(kRunFolder), "",
-		[this, box] { return IsDrawn(Made) && IsDrawn(SelectionEntry_D { {}, FString(box) }); });
 	drag("");
 	Shoot("BrowserDrag.png");
 	Press("browser drag: Esc lets go of it", kEscape, false, [isDragged] { return !isDragged(); });
