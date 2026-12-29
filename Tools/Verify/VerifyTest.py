@@ -1566,11 +1566,13 @@ class SmokeBrowserLines(unittest.TestCase):
         'drag': 'browser drag: /Project/SmokeBrowser/M_Keys.frt stayed where it was after Esc, and is /Project/SmokeBrowser/Box/M_Keys.frt after the '
                 'drop',
         'dialog': 'browser dialog: Delete left /Project/SmokeBrowser/M_Picked.frt alone while a dialog was open',
-        'open': 'browser open: Ctrl+T opened /Project/SmokeBrowser/Box/M_Keys.frt, and a name and Enter in a picker M_Picked.frt',
+        'open': 'browser open: Ctrl+T opened /Project/SmokeBrowser/Box/M_Keys.frt, the answer it was given, and a name and Enter in a picker of '
+                "the run's own M_Picked.frt",
         'closing': 'browser closing: "Save and close" could not save /Project/SmokeBrowser/M_Picked.frt (it changed on disk since it was read), so the '
                    'dialog came again; after "Cancel" the editor is open',
         'clean-up': 'browser clean-up: /Project/SmokeBrowser is gone, every other file is as it was before the first step but '
-                    "/Project/Models/Duck/Duck_mat0.frt.meta, and the 9 files that the run deleted are in the project's Local folder",
+                    "/Project/Models/Duck/Duck_mat0.frt.meta, and the 9 files that its commands were to delete were taken to the project's "
+                    'Local folder beforehand',
     }
     EVERYWHERE = ('rename', 'move', 'replace', 'duplicate', 'clean-up')
     DISCARD = ('[smoke]   ok    browser discard: /Project/Models/Duck/Duck_mat0.frt is open with an edit that is not saved: "Discard all and close" is '

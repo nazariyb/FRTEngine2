@@ -183,14 +183,16 @@ void PointAt (HWND hWindow, ImVec2 Where, bool bButton)
 
 
 /**
- * Where the files go that the commands delete, instead of the Recycle Bin of whoever's PC the run is on: they are out of the
- * way before the writer comes to them, which takes a file that is gone for deleted. So Undo does not bring one back, and no
- * step asks for that. Nor does the writer tell the registry of such a file: the steps do.
+ * Where the files go that the commands delete, instead of the Recycle Bin of whoever's PC the run is on: the run takes them
+ * out of the way before the writer comes to them, which takes a file that is gone for deleted. So a deletion's own work is not
+ * tried here, only what the commands do around it: that the file goes, that the registry hears of it and that Undo brings it
+ * back are for Core-Test to show. The steps tell the registry, and none of them undoes a deletion.
  */
 struct RunTrash_T
 {
 	std::filesystem::path Folder;
 	uint32 Count = 0u;
+	uint32 Elsewhere = 0u;              // of them, those that the run did not make
 	std::atomic<bool> bTaken = false;   // since the registry was told
 };
 
@@ -210,10 +212,11 @@ void KeepFromRecycleBin (assets::CAssetWriter& Writer, std::shared_ptr<RunTrash_
 			}
 			std::filesystem::create_directories(Trash->Folder, ec);
 			const FString name = FString::Format("{}_{}", Trash->Count++, assets::GetMountPathLeaf(step.Path));
-			std::filesystem::rename(*file, Trash->Folder / name.ToPath(), ec);
-			if (ec)
+			const bool bOwn = IsAtOrBelow(step.Path, kRunFolder);
+			Trash->Elsewhere += bOwn ? 0u : 1u;
+			if (!platform::ReplaceFileAtomic(*file, Trash->Folder / name.ToPath()) && bOwn)
 			{
-				std::filesystem::remove(*file, ec);
+				std::filesystem::remove(*file, ec);   // the run made it, so nobody misses it
 			}
 			Trash->bTaken = true;
 		}
@@ -1096,9 +1099,12 @@ void BrowserSmoke_T::AddEditing (bool bAll)
 	{
 		const FString meta = PathOf(ParseId(kDuckMaterialGuid)) + ".meta";
 		WantContentBefore("after all of it", meta);
+		Want(
+			Trash->Elsewhere == 0u,
+			FString::Format("{} file(s) that the run did not make were deleted", Trash->Elsewhere));
 		return FString::Format(
-			"{} is gone, every other file is as it was before the first step but {}, and the {} files that the run deleted "
-			"are in the project's Local folder",
+			"{} is gone, every other file is as it was before the first step but {}, and the {} files that its commands were "
+			"to delete were taken to the project's Local folder beforehand",
 			kRunFolder, meta, Trash->Count);
 	});
 	if (bAll)
@@ -1711,8 +1717,8 @@ void BrowserSmoke_T::AddKeysBesideDialogs ()
 	Report("browser open", [this]
 	{
 		return FString::Format(
-			"Ctrl+T opened {}, and a name and Enter in a picker {}", PathOf(Made),
-			assets::GetMountPathLeaf(PathOf(Other)));
+			"Ctrl+T opened {}, the answer it was given, and a name and Enter in a picker of the run's own {}",
+			PathOf(Made), assets::GetMountPathLeaf(PathOf(Other)));
 	});
 	ClosePicker();
 }

@@ -3136,13 +3136,14 @@ class Gate:
         ('Delete beside a dialog', False, re.compile(
             r'^\[smoke\]\s+ok\s+browser dialog: Delete left /Project/\S+ alone while a dialog was open\s*$', re.MULTILINE)),
         ('Ctrl+T and a picker', False, re.compile(
-            r'^\[smoke\]\s+ok\s+browser open: Ctrl\+T opened /Project/\S+, and a name and Enter in a picker \S+\s*$', re.MULTILINE)),
+            r'^\[smoke\]\s+ok\s+browser open: Ctrl\+T opened /Project/\S+, the answer it was given, and a name and Enter in a picker '
+            r"of the run's own \S+\s*$", re.MULTILINE)),
         ('the closing that a refused save stops', False, re.compile(
             r'^\[smoke\]\s+ok\s+browser closing: "Save and close" could not save /Project/\S+ \(.*changed on disk.*\), so the dialog came again; '
             r'after "Cancel" the editor is open\s*$', re.MULTILINE)),
         ('the clean-up', True, re.compile(
             r"^\[smoke\]\s+ok\s+browser clean-up: /Project/\S+ is gone, every other file is as it was before the first step but /Project/\S+\.meta, "
-            r"and the \d+ files that the run deleted are in the project's Local folder\s*$", re.MULTILINE)),
+            r"and the \d+ files that its commands were to delete were taken to the project's Local folder beforehand\s*$", re.MULTILINE)),
     )
     # The last line and the last step of a run with a repository: the step answers the closing dialog with "Discard all and
     # close", after "[smoke] PASSED", and the editor ends with exit code 0.
