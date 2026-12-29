@@ -195,7 +195,7 @@ TEST(CommandDialogsTest, ADeletionSaysWhoUsesItAndOffersAReplacement)
 		dialog.Notes,
 		(Names_T {
 			"Paths written as plain text in code are not found.",
-			"The files go to the Recycle Bin. Ctrl+Z brings them back."
+			"The files go to the Recycle Bin. Undo brings them back."
 		}));
 	EXPECT_FALSE(dialog.Pick);
 
@@ -219,7 +219,7 @@ TEST(CommandDialogsTest, ADeletionSaysWhoUsesItAndOffersAReplacement)
 		(Names_T {
 			"Paths written as plain text in code are not found.",
 			"4 references will be reported as REF001.",
-			"The files go to the Recycle Bin. Ctrl+Z brings them back."
+			"The files go to the Recycle Bin. Undo brings them back."
 		}));
 	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Delete", "Cancel" }));
 	EXPECT_TRUE(dialog.Buttons[0].bDiscards);
@@ -259,7 +259,7 @@ TEST(CommandDialogsTest, ADeletionCountsOnlyTheReferencesThatFindNothing)
 	CommandWorld_T world;
 	const SAssetCommand command = world.Make(Delete, { kBrick });
 	const FString texts = "Paths written as plain text in code are not found.";
-	const FString bin = "The files go to the Recycle Bin. Ctrl+Z brings them back.";
+	const FString bin = "The files go to the Recycle Bin. Undo brings them back.";
 	const FString along = "1 file that is no asset is deleted too";
 	AssetCommandPlan_D plan;
 	plan.Uses = {

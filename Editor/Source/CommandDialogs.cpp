@@ -927,7 +927,7 @@ void UpdateCommandDialog (const SAssetCommand& Command, const AssetCommandPlan_D
 			std::ranges::copy_if(
 				Plan.Notes, std::back_inserter(Dialog.Notes),
 				[&leads] (const FString& Note) { return std::ranges::find(leads, Note) == leads.end(); });
-			Dialog.Notes.emplace_back("The files go to the Recycle Bin. Ctrl+Z brings them back.");
+			Dialog.Notes.emplace_back("The files go to the Recycle Bin. Undo brings them back.");
 			first.Label = FString(bTicked ? kReplaceAndDelete : kDelete);
 			refusal = pickRefusal;
 			break;
