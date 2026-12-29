@@ -294,18 +294,19 @@ rules ever apply. Per field, the deepest file that sets it wins, and within a fi
 ### Problems
 
 Each problem has a `Subject` (the mount path of the file or folder, as spelled on disk), a `File` (the rule or source
-file relative to the mount's owner root: `Config/Assets.yml`, `Core/Config/Assets.yml`, `Content/Art/Assets.yml`),
-line and column; absolute paths appear only in messages. They are kept per subject and source: `Scan` (PATH001-003,
+file relative to the mount's owner root: `Config/Assets.yml`, `Core/Config/Assets.yml`, `Content/Art/Assets.yml`), line
+and column; absolute paths appear only in messages. They are kept per subject and source: `Scan` (PATH001-003,
 unlistable folders, skipped links), `Rules` (RULE001), `Analyze` (importer diagnostics, REF007, a failed Analyze with
 code 0; since M5 the documents' and CSV tables' TYPE, DATA and ROW problems, at a `FieldPath` such as
 `Rows.Rifle556.Damage`), `Unclaimed` (RULE002, recomputed once companions are known), `Registry` (REF006 and PATH001 of
-edges; since M5 also REF002-004, REF009, DATA005 and NAME001, since M10 NAME003, computed at each commit and again after a
-snapshot load, never stored in a snapshot), `Lifecycle` (what the meta lifecycle reports: META*, VCS00x, and the hosts'
-MIG001) and `Build` (the build service's, for as long as a step fails: listed beside the registry's problems, never in the
-registry and never stored). What the source code names (`REF006`, `REF008`, `REF010`) and which half of a pair is not
-tracked (`VCS003`) come from the source scanner and from the status table of version control; the registry holds neither.
-A rule file's `Validation:` overrides the severity of every source but `Rules` (a file cannot silence its own RULE001)
-and `Registry`, whose severities are fixed.
+edges; since M5 also REF002-004, REF009, DATA005 and NAME001, since M10 NAME003, computed at each commit and again after
+a snapshot load, and REF001 and REF005, from the end of the initial scan on; none of them is stored in a snapshot),
+`Lifecycle` (what the meta lifecycle reports: META*, VCS00x, and the hosts' MIG001) and `Build` (the build service's,
+for as long as a step fails: listed beside the registry's problems, never in the registry and never stored). What the
+source code names (`REF006`, `REF008`, `REF010`) and which half of a pair is not tracked (`VCS003`) come from the source
+scanner and from the status table of version control; the registry holds neither. A rule file's `Validation:` overrides
+the severity of every source but `Rules` (a file cannot silence its own RULE001) and `Registry`, whose severities are
+fixed.
 
 | Code | Rule | Severity | Source |
 |---|---|---|---|
