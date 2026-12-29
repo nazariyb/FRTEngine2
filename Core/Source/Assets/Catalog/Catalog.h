@@ -134,7 +134,7 @@ public:
 	 * The persistent id (§4.5) of a canonical id's record: its GUID and SubId (a sub-entry's GUID is its asset's), whose
 	 * MakeAssetId64 is Id; nullopt when Id is no record here (an alias is not followed: ResolveAlias first). The manager
 	 * gives every slot it makes from the catalog this id (CSlotTable::GetAssetId), so that a cooked import's zero GUID,
-	 * "this asset", takes the finalizing owner's GUID whatever its SubId: a model's {zero GUID, SubId("mesh:#flat")} names
+	 * "this asset", takes the finalizing owner's GUID whatever its SubId: a model's {zero GUID, the id of mesh:#flat} names
 	 * its own mesh (M9a decision 21; S0 amendment, orchestrator decision O20). Appended in M9a within module ABI v9: a
 	 * module built before it never calls it.
 	 */
