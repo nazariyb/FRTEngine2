@@ -971,7 +971,7 @@ public:
 		}
 		else if (IsWellFormedMountPath(Item.From) && !IsMountRoot(Item.From))
 		{
-			found.Path = Item.From;
+			found.Path = SpellFolders(Item.From);
 		}
 		else
 		{

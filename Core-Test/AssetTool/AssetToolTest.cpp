@@ -1754,6 +1754,28 @@ TEST_F(AssetToolRegistryTest, TheReferenceVerbsWriteWhatTheyPlannedAndTellEachTh
 	EXPECT_EQ(CountIn(lost, "The # comments go in '/Project/Materials/Стіна.frt'"), 1u) << lost.CStr();
 }
 
+// A verb that takes a file or a folder takes it in any case that the drive does. (Fails when a folder in another case is one
+// that is not there, or a file in another case one that has nothing to change.)
+TEST_F(AssetToolRegistryTest, APathInAnotherCaseIsThatOfTheFileOnTheDisk)
+{
+	const std::filesystem::path content = ProjectDir / "Content";
+	const std::filesystem::path wall = content / FStringView("Materials/Стіна.frt").ToPath();
+	const FString old = FString::Format(
+		"$type: frt.Material\n$version: 4\nalbedo:\n  texture: {{ $asset: {}, path: /Project/Textures/Мох.png }}\n",
+		Metas[1].Guid);
+	WriteText(
+		content / FStringView("Materials/Стіна.frt.meta").ToPath(),
+		"FormatVersion: 1\nGuid: 8f3b4c5d6e7f4a8b9c0d1e2f3a4b5c6d\n");
+	for (const char* const scope : { "/project/MATERIALS", "content/materials/СТІНА.frt" })
+	{
+		WriteText(wall, old);
+		const test::SProcessResult result = RunOnProject({ "fix-hints", scope });
+		EXPECT_EQ(result.ExitCode, 0) << result.Output.CStr() << result.Errors.CStr();
+		EXPECT_TRUE(platform::ReadFileText(wall).value_or(FString()).Contains("/Project/Textures/Трава.png"))
+			<< scope << ": " << result.Output.CStr();
+	}
+}
+
 // An argument that names nothing that a verb can use is an error of the arguments, for every verb that makes a command, and it
 // is told once: a GUID that another asset took over, one that nothing has, a path where nothing is, and an asset of another
 // mount than the run's. (Fails when a verb leaves one of them to the command, which refuses it with exit code 1.)

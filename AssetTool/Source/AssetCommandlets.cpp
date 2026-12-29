@@ -92,7 +92,7 @@ struct Target_D
 
 /**
  * Argument as the place for Items: a folder when it is written as one ("Textures/"), is one, or is a mount's root, and else the
- * new path of the one item. A folder in another case is a new name for it.
+ * new path of the one item. A folder in another case is a new name for it, and so is a file's name.
  */
 [[nodiscard]] std::optional<Target_D> ReadTarget (
 	const CCommandletContext& Context,
@@ -106,7 +106,7 @@ struct Target_D
 	Target_D target;
 	if (assets::IsWellFormedMountPath(text) && assets::GetMountPathParent(text).IsEmpty())
 	{
-		target = { FString(text), true };   // the root of a mount
+		target = { SpellAsOnDisk(*Run.Mounts, text), true };   // the root of a mount
 	}
 	else
 	{
@@ -120,6 +120,13 @@ struct Target_D
 		const std::optional<std::filesystem::path> onDisk = Run.Mounts->FromMountPath(target.Path);
 		const std::optional<platform::SFileStat> stat = onDisk.has_value() ? platform::Stat(*onDisk) : std::nullopt;
 		target.bFolder = text.Len() != Argument.Len() || (!bSameFolder && stat.has_value() && stat->bDirectory);
+		// The folders are the ones that are there. The name is what somebody wants the file to be called, its case too.
+		const std::optional<std::filesystem::path> typed = text.TryToPath();
+		const FString name = typed.has_value() ? FString::FromPath(typed->filename()) : FString();
+		if (!target.bFolder && name.FoldCase() == FString(assets::GetMountPathLeaf(target.Path)).FoldCase())
+		{
+			target.Path = FString::Format("{}/{}", assets::GetMountPathParent(target.Path), name);
+		}
 	}
 	if (!IsOwn(Context, Verb, Run, target.Path, OutExit))
 	{

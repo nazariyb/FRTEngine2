@@ -328,6 +328,30 @@ FString DescribeMounts (const assets::CMountTable& Mounts)
 	return text;
 }
 
+FString SpellAsOnDisk (const assets::CMountTable& Mounts, FStringView MountPath)
+{
+	FStringView mountName;
+	FStringView relative;
+	const std::optional<std::filesystem::path> absolute = Mounts.FromMountPath(MountPath);
+	const assets::SMount* const mount =
+		assets::SplitMountPath(MountPath, mountName, relative) ? Mounts.Find(mountName) : nullptr;
+	if (!absolute.has_value() || mount == nullptr)
+	{
+		return FString(MountPath);
+	}
+	// The last names of the path are those of MountPath. The mount's own folder may be called anything.
+	std::filesystem::path listed = platform::GetListedSpelling(*absolute);
+	FString spelled;
+	while (!relative.IsEmpty())
+	{
+		spelled = FString::Format("/{}{}", FString::FromPath(listed.filename()), spelled);
+		listed = listed.parent_path();
+		const uint32 slash = relative.FindLast('/');
+		relative = slash != FStringView::NotFound ? relative.Left(slash) : FStringView();
+	}
+	return mount->GetRootMountPath() + spelled;
+}
+
 std::optional<FString> ResolveFileArgument (
 	const CCommandletContext& Context,
 	FStringView Verb,
@@ -370,7 +394,7 @@ std::optional<FString> ResolveFileArgument (
 		OutExit = Context.Fail(ExitUsage, FString::Format("{}: {} is a mount root, not a file", Verb, mountPath));
 		return std::nullopt;
 	}
-	return mountPath;
+	return SpellAsOnDisk(Mounts, mountPath);
 }
 
 

@@ -3805,7 +3805,9 @@ none then. "Find references" in the same menu lists the assets that use one in t
 `prune-aliases` make the commands that the browser's menus make ("AssetTool and `FRT.bat assets`" has their rows). An
 asset or folder is named by its mount path, its path on disk or, an asset, its GUID. Where something goes is a folder
 when it is one, ends in `/` or is a mount, and what comes keeps its name in it; else it is the new path, which only one
-thing can have: for several, a folder that is not there yet has to end in `/`, or the verb ends with exit code 2. An
+thing can have: for several, a folder that is not there yet has to end in `/`, or the verb ends with exit code 2. A path
+may be typed in another case than the disk has: what is there is meant, and keeps the names that it has. Only a new path of
+an asset that differs from the old one in the case of its name renames it so. An
 asset goes nowhere where it would be none, as under a name without its extension, which a folder that is not there yet
 has when the `/` is forgotten.
 

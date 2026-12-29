@@ -255,3 +255,33 @@ TEST_F(AssetCommandletsTest_T, AFileDoesNotGetTheNameThatWasMeantForAFolder)
 	}
 	EXPECT_EQ(ReadContent(), before);
 }
+
+// The drive finds a file by its name in any case, and what the verb means is that file, by the names that it and its folders
+// have there. Only a new name that differs from the old one in its case alone is one: somebody renames it so on purpose.
+// (Fails when the file and its list of former paths take over what was typed.)
+TEST_F(AssetCommandletsTest_T, APathInAnotherCaseKeepsTheNamesThatAreOnTheDisk)
+{
+	WriteAsset("Склад/Глина.bin", "7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061");
+	const auto expect = [this] (std::vector<FString> Arguments, FStringView File, FStringView Former)
+	{
+		const test::SProcessResult result = Run(Arguments);
+		EXPECT_EQ(result.ExitCode, 0) << result.Output.CStr() << result.Errors.CStr();
+		const std::map<FString, FString> files = ReadContent();
+		const FString meta = FString::Format("{}.meta", File);
+		ASSERT_TRUE(files.contains(FString(File)) && files.contains(meta)) << FString(File).CStr() << '\n'
+			<< result.Output.CStr();
+		EXPECT_TRUE(Former.IsEmpty() || files.at(meta).Contains(FString::Format("  - {}\n", Former)))
+			<< files.at(meta).CStr();
+	};
+	expect({ "move", "content/ДАНІ/камінь.BIN", "/project/СКЛАД" }, "Склад/Камінь.bin", "/Project/Дані/Камінь.bin");
+	expect(
+		{ "move", "/project/склад/КАМІНЬ.bin", "/project/ДАНІ/Скеля.bin" }, "Дані/Скеля.bin",
+		"/Project/Склад/Камінь.bin");
+	expect(
+		{ "move", "/project/ДАНІ/скеля.bin", "/project/дані/СКЕЛЯ.bin" }, "Дані/СКЕЛЯ.bin",
+		"/Project/Склад/Камінь.bin");
+	expect({ "duplicate", "content/дані/пісок.BIN", "--to=/PROJECT/СКЛАД/" }, "Склад/Пісок.bin", "");
+	const test::SProcessResult gone = Run({ "delete", "/project/ДАНІ/пісок.BIN", "--dry-run" });
+	EXPECT_EQ(gone.ExitCode, 0) << gone.Output.CStr() << gone.Errors.CStr();
+	EXPECT_TRUE(gone.Output.Contains(" /Project/Дані/Пісок.bin")) << gone.Output.CStr();
+}

@@ -789,6 +789,26 @@ TEST(PlanFilesTest, ARenameInTheCaseOnlyIsOneMoveAndRemembersNothing)
 	EXPECT_EQ(moves, 1u);
 }
 
+// Somebody types a path in another case, and the disk finds the file all the same: the plan names it as the disk does, and so
+// does the list of former paths. (Fails when only the file's own name is looked up on the disk, and not its folders.)
+TEST(PlanFilesTest, APathInAnotherCaseNamesTheFileAsTheDiskSpellsIt)
+{
+	FileWorld_T world("Як надруковано");
+	world.WriteProject();
+	world.Open();
+	const SAssetCommand command =
+		MakeCommand(AssetCommandKind_E::Move, { OfPath("/Project/МОДЕЛЬ/текстури/КОРА.png", "/Project/Кора.png") });
+	EXPECT_EQ(
+		GetSteps(world.Plan(command)),
+		(std::vector<FString> {
+			"Move /Project/Модель/Текстури/Кора.png -> /Project/Кора.png",
+			"Move /Project/Модель/Текстури/Кора.png.meta -> /Project/Кора.png.meta", "WriteFile /Project/Кора.png.meta"
+		}));
+	(void)world.Do(command);
+	EXPECT_EQ(
+		world.MetaOf("/Project/Кора.png").FormerPaths, std::vector<FString> { "/Project/Модель/Текстури/Кора.png" });
+}
+
 // The old name finds a renamed primary asset, by a reference as text too, and a scan says so (REF006); the name that it gets
 // again is taken out of the list, and an undo leaves neither. (Fails when FormerNames is not written.)
 TEST(PlanFilesTest, ARenamedPrimaryAssetIsStillFoundByItsOldName)
