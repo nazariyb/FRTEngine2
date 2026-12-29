@@ -134,7 +134,10 @@ MyGame/
   FRT.bat               runs its engine's FRT.bat for it
   GenerateProjectFiles.bat
   MyGame.sln            generated; with Binaries/, Intermediate/ and Local/, not committed
+  .gitignore            the engine's Templates/Common/.gitignore, as it was when the project was made
 ```
+
+`FRT.bat new` makes the repository and adds all files; the first commit is yours. What is generated (`MyGame.ProjectModel.json`, `.clangd`) and what the editor writes beside a file for a moment (`.*.tmp`) belongs in no commit. An older project may lack the lines for them: take them over from the engine's `Templates/Common/.gitignore`, and `git rm --cached` takes out what is committed already.
 
 Its engine is one of two, chosen when it is created:
 

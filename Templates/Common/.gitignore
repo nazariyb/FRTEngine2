@@ -10,3 +10,11 @@
 *.vcxproj.filters
 *.vcxproj.user
 *.DotSettings.user
+/*.ProjectModel.json
+/*.Selection.json
+/.clangd
+
+# What the editor and its tools write beside a file for a moment, then rename or delete. They take nothing for an asset that has a
+# dot in front of its name.
+.*.tmp
+.frt-fence-*
