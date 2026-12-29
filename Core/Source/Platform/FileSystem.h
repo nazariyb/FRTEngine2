@@ -69,9 +69,10 @@ struct SFileIdentity
 
 
 /**
- * What a scan compares against its record: size and last write time (a file is unchanged when both
- * are equal - never "newer than": NTFS tunnelling and CopyFile restore older times, §5.4), plus the
- * identity for pairing.
+ * What a scan compares against its record: size, last write time and identity. A file is unchanged
+ * when all three are equal - never "newer than": NTFS tunnelling and CopyFile restore older times
+ * (§5.4). Another identity alone makes it another file, whose content has to be read: two files that
+ * swap their names may agree in the rest. The identity also pairs a moved file with its record.
  *
  * Times are file times: 100 ns ticks since 1601-01-01 UTC, the unit of Windows' FILETIME and of
  * MSVC's std::filesystem::file_time_type (file_time_type(file_time_type::duration(Ticks)) converts).

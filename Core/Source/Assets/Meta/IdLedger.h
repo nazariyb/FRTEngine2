@@ -41,7 +41,8 @@
  *   FormerName     "Alias:Name" -> {A, 0}: a primary name in the meta's FormerNames (§10.2)
  *
  * Who writes (decision 16): the owner's repairs (CAssetRepairs, on a quiet idle tick, one provider operation: CheckOut,
- * then AddToSharedFile's write over what is there by then, as RecordMigration does) and `assets fix`, through
+ * then AddToSharedFile's write over what is there by then, as RecordMigration does), `assets fix`, and a command that takes
+ * an id or a name away (KeepRetiredIds, before its operation; it is refused when the write fails), all through
  * UpdateIdLedger; never a guest, `--ci`, a read-only or a scripted run. A ledger behind the live redirects is META010
  * (FindIdLedgerGap), which every lifecycle run over the whole tree reports under the root's mount path (CAssetRepairs:
  * guests, `--ci` and read-only runs included, and the owner when its append failed); `validate` reports it too.
@@ -168,9 +169,9 @@ struct SIdLedgerUpdate
  * Appends to Root's ledger the live redirects of Mounts it lacks (CollectLiveRedirects, FindMissingLedgerEntries) and
  * writes it (creating Schemas/ when missing), after Provider's CheckOut of an existing file (null: None) and over what the
  * file holds then: what others added meanwhile stays (Vcs/VcsFileOps.h, AddToSharedFile). Nothing is written when nothing is
- * missing, and an unreadable or malformed file is never written over (Error says why). The owner's repairs and
- * `assets fix` call it, only with Safety.IdLedger on; the file lies outside every mount, so it is no step of an op
- * (OpJournal.h), as with RecordMigration.
+ * missing, and an unreadable or malformed file is never written over (Error says why). The owner's repairs, `assets fix`
+ * and KeepRetiredIds (AssetCommandPlanners.h) call it, only with Safety.IdLedger on; the file lies outside every mount, so
+ * it is no step of an op (OpJournal.h), as with RecordMigration.
  */
 [[nodiscard]] FRT_CORE_API SIdLedgerUpdate UpdateIdLedger (
 	const std::filesystem::path& Root,

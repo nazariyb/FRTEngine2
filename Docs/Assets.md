@@ -825,7 +825,9 @@ Rows:
 - **The id ledger** (`Assets/Meta/IdLedger.h`, opt-in with `Safety.IdLedger: true`): `Schemas/Ids.lock.yml` beside the
   project (the engine checkout for `/Engine`) records every alias, row pin, former name and consolidated GUID, `{ Retired, Canonical,
   Kind: Alias|Pin|FormerName|Consolidation }`, sorted, one line each, append-only. The owner editor appends missing
-  entries when idle and `assets fix` appends them; guests, `--ci`, read-only and scripted runs never do. A ledger behind
+  entries when idle and `assets fix` appends them; a command that takes an id or a name away ("Replace with", dropping a
+  former name, `consolidate`, `prune-aliases`) appends what is missing first and is refused when it cannot. Guests, `--ci`,
+  read-only and scripted runs never do. A ledger behind
   the live redirects is `META010`. The registry reads it at start and when it changes, so a retired id keeps resolving
   after its alias or pin is pruned, and a row id the ledger holds that no row has any more is `REF002` even with no
   referrer, on the table that answers for the id's GUID (a model's sub-asset that is gone is none). A live redirect (a meta's or a table's own) wins over the ledger's entries for the same retired id; without
@@ -4288,11 +4290,12 @@ in a tool host or on a worker in a live one, and the queue of `CAssetRepairs` (b
 lifecycle's repairs and the operations of the asset commands go through it one after another. Others ask them and write
 no file: the status table ("Version control status"), a document at its first edit and the command runner, for a
 check-out, and `validate`. The editor that owns its project detects one per mount, `/Engine` included, on a worker at
-start-up (`CEngine`); AssetTool's `status` and meta verbs create them for their own run (below). A read-only editor, a
-guest, a scripted run (but the smoke test's scratch copy, its writer), the dev Launcher and every other verb create none
-and spawn no git: a mount without a provider is `None` to them. A host rolling an unfinished operation forward at
-start-up detects its providers on its own thread, and only once it holds that root's lock
-(`SAssetOwnershipRequest::DetectProviders`): a refused second writer or a guest spawns no git for it.
+start-up (`CEngine`); AssetTool's `status`, its meta verbs and the verbs of the asset commands (`move`, `duplicate`,
+`delete`, `replace`, `consolidate`, `fix-hints`, `fix-references`, `prune-aliases`; with `--dry-run` too) create them for
+their own run (below). A read-only editor, a guest, a scripted run (but the smoke test's scratch copy, its writer), the dev
+Launcher and every other verb create none and spawn no git: a mount without a provider is `None` to them. A host rolling
+an unfinished operation forward at start-up detects its providers on its own thread, and only once it holds that root's
+lock (`SAssetOwnershipRequest::DetectProviders`): a refused second writer or a guest spawns no git for it.
 
 | Call | `CNoneVcsProvider` | `CGitVcsProvider` |
 |---|---|---|

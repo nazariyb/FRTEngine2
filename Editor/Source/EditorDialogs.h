@@ -18,8 +18,8 @@ struct EditorContext_H;
  * has to know or to decide before the command runs, and a button submits it. At most one is shown; what comes while it is
  * waits for its end. It is modal to the editor, which draws on behind it: a game that plays goes on, and gets no input.
  *
- * A scripted run has nobody to answer: a dialog takes the answer that a step gave beforehand (Answer), is drawn once and
- * ends. One without an answer is cancelled, and the log says so.
+ * A scripted run has nobody to answer: a dialog is drawn for two frames, of which the first only measures it, takes the
+ * answer that a step gave beforehand (Answer) and ends. One without an answer is cancelled, and the log says so.
  *
  * Main thread only.
  */
