@@ -2100,11 +2100,13 @@ template byte stayed as it was: the kernel reproduces the pre-M9a import bit for
   (`SVertex` records), `Indices` (section-local) and, for a target with an RHI, `RtVertices` (28-byte records, a
   `GpuBuffer` destination); the RT stream and each section's area (accumulated in double), centroid and bounds come
   from `ComputeMeshDerived` (`Assets/Types/MeshDerived.h`), the one function the pre-M9a upload used. `Model`
-  (`Builders/ModelBuilder.h`, facet `None`) writes a Header only: the import table (the mesh as `{zero GUID,
-  SubId("mesh:#flat")}`, zero GUID being this asset, then each material in Assimp's order as `{zero GUID, SubId(label)}`
-  or its `SubAssets.Remap` target's id) and the indices into it. The `Material` builder builds the `material:`
-  sub-assets ("Builders and BuildState (M6)"). Each row's sources are in `BuilderVersions.inl`; an edit of the runtime's
-  reader, `MeshTypes.*`, moves the `Mesh` and `Model` rows only. `Core-Test/Assets/Golden/MeshKernel-Demo.txt` is the
+  (`Builders/ModelBuilder.h`, facet `None`) writes a Header only: the import table (the mesh as `{zero GUID, the id of
+  mesh:#flat}`, zero GUID being this asset, then each material in Assimp's order as `{zero GUID, the id of its label}` or
+  its `SubAssets.Remap` target's id) and the indices into it. The registry says these ids
+  (`IBuildContext::GetSubAssetId`): a renamed part keeps the id of an older label. The `Material` builder builds the
+  `material:` sub-assets ("Builders and BuildState (M6)"). Each row's sources are in `BuilderVersions.inl`; an edit of
+  the runtime's reader, `MeshTypes.*`, moves the `Mesh` and `Model` rows only.
+  `Core-Test/Assets/Golden/MeshKernel-Demo.txt` is the
   frozen record of the pre-M9a import (per Demo model its mesh, `vb ib rt sec stats`, and its materials; per template
   generator call its transient mesh), which `ModelKernelGoldenTest` (Debug, Development and Release) and
   `MeshBuilderGoldenTest` (every Demo glTF through the real build service) reproduce; nothing regenerates it.
@@ -3076,10 +3078,11 @@ configuration, as every importer does (M12's link check is to keep them out of R
   before a cook does, and "Use the file" in the Asset problems panel makes it one to the file.
 - **FRMI v2** (decision 47). The model intermediate names each slot's texture by a mount path and a label: per slot,
   after the path, a `u32` LabelBytes and the UTF-8 label, zero-padded to a multiple of 4. An empty label means the
-  file's main asset; an embedded image's slot holds the model's path and `image:<label>`. The reader refuses v1. The
-  Material builder resolves a labelled slot with `ResolvePath(path, label)`, with no variant probe, and writes `{
-  $asset, sub: image:<label>, path }`; an unlabelled slot keeps the variant-first rule. Demo's intermediates differ from
-  M9b's only by the version word and an empty label per slot.
+  file's main asset; an embedded image's slot holds the model's path and `image:<label>`. The reader refuses v1. For a
+  labelled slot the Material builder asks the registry for the id that the model's sub-asset with this label has now
+  (`IBuildContext::GetSubAssetId`, a key input), with no variant probe, and writes `{ $asset, sub: image:<label>, path }`,
+  for a renamed image its native id as `sub`; an unlabelled slot keeps the variant-first rule. Demo's intermediates
+  differ from M9b's only by the version word and an empty label per slot.
 - **The excludes** (decision 44). M9c adds no built-in exclude; the ones since M2 (`IsBuiltinExcludedName`: `*~`, `~$*`,
   `*.tmp`, `*.blend@`, `*.blend<n>` and `*.blend<nn>`, `*-autosave.kra`, dot-names) cover what the DCC applications
   leave beside a file while saving. Blender's save (write `<f>@`, rename `f` to `f.blend1`, rename `f@` over `f`) keeps
