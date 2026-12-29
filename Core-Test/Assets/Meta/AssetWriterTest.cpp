@@ -841,6 +841,104 @@ TEST(AssetWriterTest, ARollForwardTrashesNothingWhoseIdentityNobodyTookOver)
 	}
 }
 
+
+namespace
+{
+// Op, run as the queue runs one that can be undone, and its inverse.
+[[nodiscard]] SAssetOp RunAndTurnRound (CWriterTree& Tree, const SAssetOp& Op)
+{
+	const std::filesystem::path folder = GetUndoFolder(Tree.Tree.ProjectDir(), Op.Id);
+	FString why;
+	EXPECT_TRUE(KeepForUndo(Op, Tree.Mounts, folder, why)) << why.CStr();
+	SAssetWriteReport report;
+	const SVcsResult result = Tree.Writer->Run(Op, report);
+	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
+	std::optional<SAssetOp> inverse = MakeInverseOp(Op, report, folder, why);
+	EXPECT_TRUE(inverse.has_value()) << why.CStr();
+	return std::move(inverse).value_or(SAssetOp {});
+}
+}
+
+
+// Done again, the write that takes the identity over is a copy of what was kept, which is left out for more reasons: the
+// taker's meta was changed since, or the kept file is gone, and then nobody can say whose identity it had.
+TEST(AssetWriterTest, ARedoTrashesNothingWhoseIdentityNobodyTookOver)
+{
+	enum class Since_E : uint8
+	{
+		Changed,
+		ChangedAndHasIt,
+		KeptIsGone
+	};
+	using enum Since_E;
+	for (const Since_E since : { Changed, ChangedAndHasIt, KeptIsGone })
+	{
+		SCOPED_TRACE(static_cast<int>(since));
+		Takeover_T world("Повтор після збою");
+		const SAssetOp undo = RunAndTurnRound(world.Tree, MakeOp(world.MakeSteps()));
+		const SAssetOp redo = RunAndTurnRound(world.Tree, undo);
+		ASSERT_EQ(redo.Steps.size(), 3u);
+		ASSERT_EQ(redo.Steps[0].Kind, EAssetOpStep::CopyFile);
+		ASSERT_TRUE(world.IsOldThere());
+		world.Tree.Writer->SetStopAfterStepForTest(0u);
+		SAssetWriteReport report;
+		(void)world.Tree.Writer->Run(redo, report);
+		ASSERT_TRUE(world.Tree.JournalExists());
+		const FString before = world.Tree.Read("/Project/Нова.png.meta");
+		const FString now = since == KeptIsGone
+			? before
+			: world.MakeTaker(
+				since == ChangedAndHasIt ? std::vector<SGuid> { world.Old } : std::vector<SGuid>(), { "отримано" });
+		world.Tree.Write("/Project/Нова.png.meta", now);
+		if (since == KeptIsGone)
+		{
+			ASSERT_TRUE(platform::RemoveTree(GetUndoFolder(world.Tree.Tree.ProjectDir(), undo.Id)));
+		}
+		SAssetWriteReport rolled;
+		FString error;
+		EXPECT_TRUE(world.Tree.MakeWriter()->RollForward(rolled, &error)) << error.CStr();
+		EXPECT_EQ(world.Tree.Read("/Project/Нова.png.meta"), now);
+		EXPECT_EQ(world.IsOldThere(), since != ChangedAndHasIt);
+		EXPECT_EQ(world.Tree.Exists("/Project/Стара.png.meta"), since != ChangedAndHasIt);
+		EXPECT_FALSE(world.Tree.JournalExists());
+	}
+}
+
+// Without a crash too, once a part of the redo is done.
+TEST(AssetWriterTest, AnAssetWhoseIdentityNobodyTookOverIsNotTrashedByARedo)
+{
+	Takeover_T world("Повтор посередині");
+	SAssetMeta other;
+	other.Guid = SGuid::NewRandom();
+	const FString otherMeta = MakeMetaText(other.Guid);
+	const SGuid third = SGuid::NewRandom();
+	const FString thirdMeta = MakeMetaText(third);
+	other.Aliases = { third };
+	FString otherTaken;
+	ASSERT_TRUE(EmitMeta(other, otherTaken));
+	world.Tree.Write("/Project/Інша.png", "інша");
+	world.Tree.Write("/Project/Інша.png.meta", otherMeta);
+	world.Tree.Write("/Project/Третя.png", "третя");
+	world.Tree.Write("/Project/Третя.png.meta", thirdMeta);
+	std::vector<SAssetOpStep> steps = world.MakeSteps();
+	steps.insert(steps.begin(), RewriteStep("/Project/Інша.png.meta", otherTaken, otherMeta));
+	steps.push_back(FileStep(EAssetOpStep::Trash, "/Project/Третя.png", "третя"));
+	steps.push_back(FileStep(EAssetOpStep::Trash, "/Project/Третя.png.meta", thirdMeta));
+	const SAssetOp redo = RunAndTurnRound(world.Tree, RunAndTurnRound(world.Tree, MakeOp(steps)));
+
+	const FString saved = world.MakeTaker({}, { "збережено" });
+	world.Tree.Vcs.SetDuringNextCheckOut([&] { world.Tree.Write("/Project/Нова.png.meta", saved); });
+	SAssetWriteReport report;
+	EXPECT_NE(world.Tree.Writer->Run(redo, report).Error, EVcsError::None);
+	EXPECT_TRUE(report.bStale);
+	EXPECT_TRUE(world.IsOldThere());
+	EXPECT_EQ(world.Tree.Read("/Project/Нова.png.meta"), saved);
+	EXPECT_EQ(world.Tree.Read("/Project/Інша.png.meta"), otherTaken);
+	EXPECT_FALSE(world.Tree.Exists("/Project/Третя.png"));
+	EXPECT_FALSE(world.Tree.Exists("/Project/Третя.png.meta"));
+	EXPECT_FALSE(world.Tree.JournalExists());
+}
+
 // A rewrite matched its prior bytes, which prove the meta is there: its source is never looked for. An orphan meta's
 // rewrite (resave --metas, a broken orphan's KeepAlias) is written, where only a create of one would pair with nothing.
 TEST(AssetWriterTest, ARewriteOfAnOrphanMetaIsWrittenThoughItHasNoSource)

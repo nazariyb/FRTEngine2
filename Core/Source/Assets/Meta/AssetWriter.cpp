@@ -1171,17 +1171,18 @@ FString CAssetWriter::GetUntakenReason (const SPlan& Plan, size_t Index, const S
 		return {};
 	}
 	SGuid guid;
-	const auto takes = [&guid] (FStringView Text)
+	const auto takes = [&guid] (std::span<const uint8> Text)
 	{
 		SMetaParseResult parsed;
-		ParseMeta(Text, parsed);
+		ParseMeta(FStringView(reinterpret_cast<const char*>(Text.data()), static_cast<uint32>(Text.size())), parsed);
 		return parsed.Meta.Guid == guid || std::ranges::find(parsed.Meta.Aliases, guid) != parsed.Meta.Aliases.end();
 	};
 	for (size_t at = 0u; at < steps.size(); ++at)
 	{
 		const SAssetOpStep& write = steps[at];
-		if (write.Kind != EAssetOpStep::WriteFile || !GetMetaSource(write.Path).has_value()
-			|| Report.Results[Plan.Steps[at].Origin] != AssetStepResult_E::Skipped)
+		const SPlan::SStep& planned = Plan.Steps[at];
+		if (!IsWrite(write.Kind) || !GetMetaSource(GetWriteTarget(write)).has_value()
+			|| Report.Results[planned.Origin] != AssetStepResult_E::Skipped)
 		{
 			continue;
 		}
@@ -1195,11 +1196,15 @@ FString CAssetWriter::GetUntakenReason (const SPlan& Plan, size_t Index, const S
 				return {};
 			}
 		}
-		if (takes(
-				FStringView(reinterpret_cast<const char*>(write.Bytes.data()), static_cast<uint32>(write.Bytes.size())))
-			&& !takes(platform::ReadFileText(Plan.Steps[at].From).value_or(FString())))
+		const bool bCopy = write.Kind == EAssetOpStep::CopyFile;
+		const std::vector<uint8> bytes =
+			bCopy ? platform::ReadFileBytes(planned.From).value_or(std::vector<uint8>()) : write.Bytes;
+		// Whose identity it had is not known of a source that is gone or was written into: it may be this one.
+		const bool bLost = bCopy && hash::HashContent(bytes) != write.Hash;
+		if ((bLost || takes(bytes))
+			&& !takes(platform::ReadFileBytes(bCopy ? planned.To : planned.From).value_or(std::vector<uint8>())))
 		{
-			return FString::Format("'{}' did not take its identity over", ToDisplayText(write.Path));
+			return FString::Format("'{}' did not take its identity over", ToDisplayText(GetWriteTarget(write)));
 		}
 	}
 	return {};
