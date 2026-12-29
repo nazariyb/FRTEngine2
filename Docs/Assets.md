@@ -3774,12 +3774,13 @@ read a grey line says so: no use shown is no proof of none then.
 
 ### The commands as verbs
 
-`FRT.bat assets move`, `duplicate`, `delete`, `replace`, `consolidate`, `fix-hints`, `fix-references` and `prune-aliases`
-make the commands that the browser's menus make ("AssetTool and `FRT.bat assets`" has their rows). An asset or folder is
-named by its mount path, its path on disk or, an asset, its GUID. Where something goes is a folder when it is one, ends in
-`/`, is a mount or is there for several things, and what comes keeps its name in it; else it is the new path. An asset
-goes nowhere where it would be none, as under a name without its extension, which a folder that is not there yet has when
-the `/` is forgotten.
+`FRT.bat assets move`, `duplicate`, `delete`, `replace`, `consolidate`, `fix-hints`, `fix-references` and
+`prune-aliases` make the commands that the browser's menus make ("AssetTool and `FRT.bat assets`" has their rows). An
+asset or folder is named by its mount path, its path on disk or, an asset, its GUID. Where something goes is a folder
+when it is one, ends in `/` or is a mount, and what comes keeps its name in it; else it is the new path, which only one
+thing can have: for several, a folder that is not there yet has to end in `/`, or the verb ends with exit code 2. An
+asset goes nowhere where it would be none, as under a name without its extension, which a folder that is not there yet
+has when the `/` is forgotten.
 
 Each verb plans the command and names what a dialog would show: who uses a file that goes, what stays behind although
 one that moves names it by its path, the copies that get another name. That holds nothing up: `--dry-run`, which lists
