@@ -1522,6 +1522,58 @@ TEST(AssetWriterTest, AWriteKeepsWhatIsSavedWhileItWaitsForTheFile)
 	}
 }
 
+// A file that nobody can read just now has not changed: the write is refused, and not given back as if somebody had saved the
+// file, for which a person would be told to take that version. After a crash it waits in the journal until it can be read.
+TEST(AssetWriterTest, AFileThatCannotBeReadIsNotTakenForAChangedOne)
+{
+	const auto hold = [] (const CWriterTree& Tree)
+	{
+		const HANDLE holder = CreateFileW(
+			Tree.Abs("/Project/a.txt").c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+			nullptr);
+		EXPECT_NE(holder, INVALID_HANDLE_VALUE);
+		return holder;
+	};
+	for (const bool bDuringTheRun : { false, true })
+	{
+		SCOPED_TRACE(bDuringTheRun ? "held during the check-out" : "held before");
+		CWriterTree tree("Не читається");
+		tree.Write("/Project/a.txt", "old");
+		HANDLE holder = INVALID_HANDLE_VALUE;
+		if (bDuringTheRun)
+		{
+			tree.Vcs.SetDuringNextCheckOut([&] { holder = hold(tree); });
+		}
+		else
+		{
+			holder = hold(tree);
+		}
+		SAssetWriteReport report;
+		const SVcsResult result = tree.Writer->Run(MakeOp({ RewriteStep("/Project/a.txt", "new", "old") }), report);
+		CloseHandle(holder);
+		EXPECT_NE(result.Error, EVcsError::None);
+		EXPECT_EQ(result.Message, "cannot write '/Project/a.txt': it cannot be read, or another program is writing it");
+		EXPECT_FALSE(report.bStale);
+		EXPECT_FALSE(report.bChangedDisk);
+		EXPECT_FALSE(report.bLeftUnfinished);
+		EXPECT_FALSE(tree.JournalExists());
+		EXPECT_EQ(tree.Read("/Project/a.txt"), "old");
+	}
+
+	CWriterTree tree("Не читається після збою");
+	tree.Write("/Project/a.txt", "old");
+	tree.Writer->SetStopAfterStepForTest(0u);
+	(void)tree.Writer->Run(MakeOp({ RewriteStep("/Project/a.txt", "new", "old") }));
+	const HANDLE holder = hold(tree);
+	SAssetWriteReport report;
+	EXPECT_FALSE(tree.MakeWriter()->RollForward(report));
+	CloseHandle(holder);
+	EXPECT_TRUE(report.bLeftUnfinished);
+	EXPECT_TRUE(tree.JournalExists());
+	EXPECT_TRUE(tree.MakeWriter()->RollForward(report));
+	EXPECT_EQ(tree.Read("/Project/a.txt"), "new");
+}
+
 // An op that ended with nothing done never runs later. Whoever reads its journal just then, without sharing its deletion, is
 // waited for; if that takes too long, the op is unfinished, and says so, for somebody to end it.
 TEST(AssetWriterTest, ARefusedOpNeverRunsLaterThoughSomebodyHoldsItsJournal)

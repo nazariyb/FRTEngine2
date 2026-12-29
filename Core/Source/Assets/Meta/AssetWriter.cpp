@@ -194,27 +194,6 @@ using FPathRoles = std::unordered_map<FString, PathRole_E>;   // by folded path
 // Why a file that is to be written over stays as it is.
 constexpr FStringLiteral kSavedSince = "it changed, or is gone, since it was planned";
 
-// Whether the file at Path is what Step's planner saw there (OpJournal.h's Prior). Unchecked (a format-1 journal's step)
-// passes: a replay writes it as the build that logged it would have.
-[[nodiscard]] bool HoldsPrior (const std::filesystem::path& Path, const SAssetOpStep& Step, bool bCaseSensitive)
-{
-	switch (Step.Prior)
-	{
-		case EAssetOpPrior::Absent: return !ExistsInAnySpelling(Path, bCaseSensitive);
-		case EAssetOpPrior::Holds:
-		{
-			if (!Exists(Path))
-			{
-				return false;
-			}
-			const std::optional<std::vector<uint8>> held = platform::ReadFileBytes(Path);
-			return held.has_value() && hash::HashContent(*held) == Step.PriorHash;
-		}
-		case EAssetOpPrior::Unchecked: return true;
-	}
-	return false;
-}
-
 
 // Paths in the order they came, each once.
 class PathList_T
@@ -394,6 +373,14 @@ void AddToBatch (std::vector<SProviderBatch<T>>& Batches, IVcsProvider* Provider
 		? FString::Format("what was kept of '{}'", ToDisplayText(Copy.ToPath))
 		: FString::Format("'{}'", ToDisplayText(Copy.Path));
 }
+
+// Of a file that is to be written over and that nobody can read just now. It has not changed: whoever is told so would take
+// what the file holds in place of his own.
+[[nodiscard]] SVcsResult MakeUnreadableTarget (const SAssetOpStep& Step)
+{
+	return Failure(FString::Format(
+		"cannot write '{}': it cannot be read, or another program is writing it", ToDisplayText(Step.Path)));
+}
 }
 
 
@@ -561,21 +548,21 @@ void CAssetWriter::SetBeforeRunForTest (TUniqueFunction<void(const SAssetOp&)> O
 }
 
 /**
- * Why the WriteFile Step cannot be written now, empty when it can: its target (at Target) is not what its planner read, or
- * it creates a meta whose source (at Source, when given) is gone, so that the meta would pair with nothing and, since
- * no write makes a folder, perhaps have nowhere to go. A rewrite's source is never looked for: the prior bytes it
- * matched prove the meta and its folder are there, and an orphan meta's rewrite (resave --metas, a broken orphan's
+ * Why the WriteFile Step, which replaces nothing that its planner read, cannot be written now, empty when it can: a file is at
+ * its target (Target), or it creates a meta whose source (at Source, when given) is gone, so that the meta would pair with
+ * nothing and, since no write makes a folder, perhaps have nowhere to go. A rewrite's source is never looked for: the prior
+ * bytes it matched prove the meta and its folder are there, and an orphan meta's rewrite (resave --metas, a broken orphan's
  * KeepAlias) or one paired by the fold on a case-sensitive mount ("rock.PNG.meta" beside "Rock.png") is what was asked
- * for.
+ * for. A step whose prior is Unchecked (a format-1 journal's) passes: a replay writes it as the build that logged it would have.
  */
 FString CAssetWriter::GetStaleReason (
 	const SAssetOpStep& Step,
 	const std::filesystem::path& Target,
 	const std::optional<std::filesystem::path>& Source) const
 {
-	if (!HoldsPrior(Target, Step, IsCaseSensitive(Step.Path)))
+	if (Step.Prior == EAssetOpPrior::Absent && ExistsInAnySpelling(Target, IsCaseSensitive(Step.Path)))
 	{
-		return Step.Prior == EAssetOpPrior::Absent ? FString("another file is there now") : FString(kSavedSince);
+		return "another file is there now";
 	}
 	if (Step.Prior == EAssetOpPrior::Absent && Source.has_value() && !Exists(*Source))
 	{
@@ -790,6 +777,17 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 						? FString()
 						: FString("it changed, or is gone, since it was planned");
 				}
+			}
+			else if (reason.IsEmpty() && step.Prior == EAssetOpPrior::Holds)
+			{
+				// Not kept in Out.Hashes: nothing keeps what a rewrite replaces, so Execute reads the file again and takes no
+				// unchanged stat for an unchanged file.
+				const FileContent_E prior = FileHashes_T().Compare(target, step.PriorHash);
+				if (prior == FileContent_E::Unreadable)
+				{
+					return MakeUnreadableTarget(step);
+				}
+				reason = prior == FileContent_E::Same ? FString() : FString(kSavedSince);
 			}
 			else if (reason.IsEmpty())
 			{
@@ -1421,6 +1419,10 @@ SVcsResult CAssetWriter::ExecuteWrite (SPlan& Plan, size_t Index, bool bReplay, 
 	else if (step.Prior == EAssetOpPrior::Holds)
 	{
 		const FileContent_E prior = Plan.Hashes.Compare(planned.From, step.PriorHash, &replaced);
+		if (prior == FileContent_E::Unreadable)
+		{
+			return MakeUnreadableTarget(step);
+		}
 		reason = prior == FileContent_E::Same ? FString() : FString(kSavedSince);
 	}
 	else
