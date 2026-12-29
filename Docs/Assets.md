@@ -3347,11 +3347,12 @@ name.
 
 ### The queue of commands and their undo
 
-- **From the plan to the file.** A plan lists files and asks for their size and time; it never hashes or copies one. A
-  command that has nothing to ask runs at once, else a dialog shows who uses what goes, what stays behind, which
-  documents are unsaved and which lines wait for an answer. `Submit` never trusts a plan that somebody was shown: it
-  plans again, and at most twice more when files change meanwhile, then it is refused. What a plan had to say is told
-  with the outcome too, for whoever saw no dialog.
+- **From the plan to the file.** A plan lists files and asks for their size and time. It reads the metas and documents
+  that it would write, but it neither hashes nor copies what would be moved, copied or deleted: that is done when the
+  command runs. A command that has nothing to ask runs at once, else a dialog shows who uses what goes, what stays
+  behind, which documents are unsaved and which lines wait for an answer. `Submit` never trusts a plan that somebody was
+  shown: it plans again, and at most twice more when files change meanwhile, then it is refused. What a plan had to say
+  is told with the outcome too, for whoever saw no dialog.
 - **One line says what the commands do**, on the toolbar and at the foot of the Content Browser: what is at work, for
   eight seconds what went well, with "Undo", and in red what was refused, with "Details", until it is dismissed or the
   next command ends. A refusal begins with what was not done: "Not moved: ...", "Not deleted: ...", "Not undone: ...".
