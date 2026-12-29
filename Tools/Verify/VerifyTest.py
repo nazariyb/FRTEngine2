@@ -1544,7 +1544,7 @@ class SmokeBrowserLines(unittest.TestCase):
     """The lines of the Content Browser's steps (Editor/Source/SmokeBrowser.cpp) that the smoke steps ask for: in place
     (check_browser_look), and on a scratch copy with and without a repository (check_browser_edits), as an editor wrote them."""
     LOOK = ('[smoke]   ok    browser look: 6 folder(s) and 12 material(s) of /Project are drawn, two pickers are drawn, '
-            '/Project/Models/Duck/Duck_mat0.frt was picked and is open; none of its 75 files changed\n')
+            "/Project/Models/Duck/Duck_mat0.frt was picked and is open; none of the 129 files of the project and the engine's content changed\n")
     # By part, the lines of a run with a repository, in its order; those of EVERYWHERE are a run's without one.
     PARTS = {
         'create': 'browser create: /Project/SmokeBrowser/M_Made.frt was made, renamed to M_Renamed.frt with its GUID kept, and is gone after two undos',
@@ -1587,11 +1587,30 @@ class SmokeBrowserLines(unittest.TestCase):
             return self.gate.check_browser_edits(text, repository, self.project, 'the copy is kept')
 
     def test_the_look_in_place(self):
-        self.assertEqual(self.gate.check_browser_look('Demo', self.LOOK, 'log'), 'the browser and two pickers drawn, 75 files unchanged')
+        self.assertEqual(self.gate.check_browser_look('Demo', self.LOOK, 'log'), 'the browser and two pickers drawn, 129 files unchanged')
         for broken in ('', self.LOOK.replace('ok   ', 'FAIL '), self.LOOK.replace(' 6 folder', ' 0 folder'), self.LOOK.replace(' 12 mat', ' 0 mat'),
-                       self.LOOK.replace(' 75 files', ' 0 files'), self.LOOK.replace(' changed', ' changed; a file of the project is new')):
+                       self.LOOK.replace(' 129 files', ' 0 files'), self.LOOK.replace(' changed', ' changed; a file of the project is new'),
+                       self.LOOK.replace(" and the engine's content", '')):
             with self.subTest(broken=broken), self.assertRaises(verify.StepFailed):
                 self.gate.check_browser_look('Demo', broken, 'log')
+
+    def test_a_run_leaves_what_the_editor_remembers_alone(self):
+        before = verify.editor_state_files(self.project)
+        self.assertEqual(before, {})
+        self.gate.check_editor_state('the run', self.project, before, 'log')
+        state = self.project / 'Local' / 'Editor' / 'AssetEditor.yml'
+        state.parent.mkdir(parents=True)
+        state.write_text('panels: {}\n', encoding='utf-8')
+        for what, change in (('new', lambda: None), ('written', lambda: state.write_text('panels: { Assets: true }\n', encoding='utf-8')),
+                             ('gone', state.unlink)):
+            with self.subTest(what=what):
+                before = verify.editor_state_files(self.project) if what != 'new' else {}
+                change()
+                with self.assertRaisesRegex(verify.StepFailed, r'^the run wrote what the editor remembers of the project, .*: AssetEditor\.yml '):
+                    self.gate.check_editor_state('the run', self.project, before, 'log')
+        (self.project / 'Local' / 'Launcher').mkdir()
+        (self.project / 'Local' / 'Launcher' / 'log.txt').write_text('x', encoding='utf-8')
+        self.assertEqual(verify.editor_state_files(self.project), {}, 'the rest of Local is the runs\' own')
 
     def test_a_run_with_every_line_passes(self):
         self.assertEqual(self.edits(self.PARTS, True), "13 parts of the browser's steps, closed over an unsaved Duck_mat0.frt, which is as it was")
@@ -1647,10 +1666,17 @@ class SmokeBrowserLines(unittest.TestCase):
         for diff in (b'Content/Models/Duck/Duck_mat0.frt\n', None):
             with self.subTest(diff=diff), self.assertRaisesRegex(verify.StepFailed, 'Content/Models/Duck/Duck_mat0.frt is not as it was'):
                 self.edits(self.PARTS, True, diff=diff)
-        (self.project / 'Content' / 'SmokeBrowser').mkdir(parents=True)
+        folder = self.project / 'Content' / 'SmokeBrowser'
+        folder.mkdir(parents=True)
         for repository in (True, False):
             with self.subTest(repository=repository), self.assertRaisesRegex(verify.StepFailed, 'left Content/SmokeBrowser'):
                 self.edits(self.PARTS, repository)
+        folder.rmdir()
+        state = self.project / 'Local' / 'Editor' / 'AssetEditor.yml'
+        state.parent.mkdir(parents=True)
+        state.touch()
+        with self.assertRaisesRegex(verify.StepFailed, 'remembers for its user: AssetEditor.yml'):
+            self.edits(self.PARTS, True)
 
 
 class GeometryLines(unittest.TestCase):

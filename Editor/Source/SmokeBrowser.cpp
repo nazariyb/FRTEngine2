@@ -223,21 +223,36 @@ void KeepFromRecycleBin (assets::CAssetWriter& Writer, std::shared_ptr<RunTrash_
 // Files by name, each with its size and the time it was written.
 using FileList_D = std::map<FString, std::pair<uint64, std::filesystem::file_time_type>>;
 
-// Every file below Folder, whose own name in the list is Name.
-[[nodiscard]] FileList_D ListFiles (const std::filesystem::path& Folder, FStringView Name)
+// Into Out every file below Folder, whose own name there is Name, but for those in the folders of it that Without names.
+void AddFiles (
+	const std::filesystem::path& Folder,
+	FStringView Name,
+	std::initializer_list<FStringView> Without,
+	FileList_D& Out)
 {
-	FileList_D files;
 	std::error_code ec;
 	for (std::filesystem::recursive_directory_iterator it(Folder, ec), end; !ec && it != end; it.increment(ec))
 	{
-		if (it->is_regular_file(ec))
+		const FString path = FString::FromPath(it->path().lexically_relative(Folder), EPathStyle::Generic);
+		if (it.depth() == 0 && std::ranges::find(Without, path.View()) != Without.end())
 		{
-			files[FString::Format(
-				"{}/{}", Name, FString::FromPath(it->path().lexically_relative(Folder), EPathStyle::Generic))] = {
-					it->file_size(ec), it->last_write_time(ec)
-				};
+			it.disable_recursion_pending();
+		}
+		else if (it->is_regular_file(ec))
+		{
+			Out[FString::Format("{}/{}", Name, path)] = { it->file_size(ec), it->last_write_time(ec) };
 		}
 	}
+}
+
+// What a run that writes nothing has to leave alone: the project but for what is built or kept for this PC only, what the
+// editor remembers of it, and the engine's assets.
+[[nodiscard]] FileList_D ListKeptFiles ()
+{
+	FileList_D files;
+	AddFiles(paths::GetProjectDir(), "<project>", { "Binaries", "Intermediate", "Local", ".git", ".vs" }, files);
+	AddFiles(paths::GetLocalDir() / "Editor", "<project>/Local/Editor", {}, files);
+	AddFiles(paths::GetEngineContentDir(), "/Engine", { "Shaders" }, files);
 	return files;
 }
 
@@ -903,7 +918,7 @@ void BrowserSmoke_T::AddLooking ()
 {
 	const auto pane = [this] () -> const ui::AssetPane_T& { return GetBrowser()->GetPane(); };
 	const auto isFirstDrawn = [this, pane] { return pane().GetCount() != 0u && IsDrawn(pane().GetEntry(0u)); };
-	Do("browser look: the project's files are listed", [this] { Files = ListFiles(FileOf("/Project"), "/Project"); });
+	Do("browser look: the files are listed", [this] { Files = ListKeptFiles(); });
 	GoTo("browser look: the project's folder is drawn", "/Project", "", isFirstDrawn);
 	Do("browser look: its picture", [this, pane]
 	{
@@ -936,12 +951,13 @@ void BrowserSmoke_T::AddLooking ()
 	}, [this] { return !Context.Dialogs.IsOpen() && Editor.GetInspector().GetTarget().Id == Made && IsQuiet(); });
 	Report("browser look", [this]
 	{
-		const FileList_D filesNow = ListFiles(FileOf("/Project"), "/Project");
+		const FileList_D filesNow = ListKeptFiles();
 		const FString changes = DescribeChanges(Files, filesNow);
 		Want(!Registry.IsWriter(), "the run may write the project's files");
-		Want(changes.IsEmpty(), FString::Format("the files of the project are not as they were: {}", changes));
+		Want(changes.IsEmpty(), FString::Format("the files are not as they were: {}", changes));
 		return FString::Format(
-			"{} and {} of /Project are drawn, two pickers are drawn, {} was picked and is open; none of its {} files changed",
+			"{} and {} of /Project are drawn, two pickers are drawn, {} was picked and is open; none of the {} files of the "
+			"project and the engine's content changed",
 			Facts[0], Facts[1], PathOf(Made), filesNow.size());
 	});
 }

@@ -1265,6 +1265,14 @@ def remove_tree(path):
 _DCC_FIXTURES = []
 
 
+def editor_state_files(project_dir):
+    """What the editor remembers of the project at Project_Dir for its user (<project>/Local/Editor: its panels, its browser's folder,
+    the saved searches): the files by their path there, each with its size and the time it was written."""
+    folder = Path(project_dir) / 'Local' / 'Editor'
+    files = ((file.relative_to(folder).as_posix(), file.stat()) for file in sorted(folder.rglob('*')) if file.is_file())
+    return {name: (info.st_size, info.st_mtime_ns) for name, info in files}
+
+
 def dcc_fixtures():
     """Tools/Verify/DccFixtures.py as a module, imported once, after sys.dont_write_bytecode is set (no __pycache__ in the tree,
     as nightly_relative imports RelativePerf.py): the DCC stage's writer (M9c piece V)."""
@@ -2763,6 +2771,7 @@ class Gate:
         project_dir = ROOT / 'Templates' / name
         output = self.run_dir / 'Smoke' / f'{name}-{config}'
         first_step = []
+        remembered = editor_state_files(project_dir)
 
         def on_line(line, seconds):
             if not first_step and line.startswith(b'[smoke] step:'):
@@ -2800,6 +2809,7 @@ class Gate:
         builds = self.check_read_only_builds(text, log)
         ddc = self.check_shared_ddc_builds(name, text, log, warmth)
         look = self.check_browser_look(name, text, log)
+        self.check_editor_state(f'the in-place smoke of {name}', project_dir, remembered, log)
         return (f'{checks} checks passed' + (f', {skips} skipped' if skips else '') + f'; {shaders}; {registry}; {assets}; {textures}; {meshes}; '
                 f'{geometry}; {shares}' + (f'; {base}' if base else '') + f'; builds {builds[0]} run, 0 state appends, {ddc}; {tools}; {look}; '
                 + (f'{stage}; ' if stage else '') + f'output in {output}')
@@ -3089,9 +3099,10 @@ class Gate:
     )
     # The steps of the Content Browser, the dialogs and the closing of the editor (Editor/Source/SmokeBrowser.cpp), the last of a run,
     # each part's line with what it found. In place, read-only: a folder, a search and two pickers are drawn, an asset is picked
-    # and opened, and no file of the project is new, gone or written.
+    # and opened, and no file of the project, of what the editor remembers of it, or of the engine's content is new, gone or written.
     SMOKE_BROWSER_LOOK_LINE = re.compile(r'^\[smoke\]\s+ok\s+browser look: (\d+) folder\(s\) and (\d+) material\(s\) of /Project are drawn, two '
-                                         r'pickers are drawn, (/Project/\S+) was picked and is open; none of its (\d+) files changed\s*$', re.MULTILINE)
+                                         r'pickers are drawn, (/Project/\S+) was picked and is open; none of the (\d+) files of the project and the '
+                                         r"engine's content changed\s*$", re.MULTILINE)
     # On a scratch copy: (what, whether a copy without a repository does it too, its line). Without a repository the parts whose
     # files go another way there: a rename, a folder's move, a deletion that replaces, a copy.
     SCRATCH_BROWSER_CHECKS = (
@@ -3408,6 +3419,15 @@ class Gate:
                              f'(the copy is kept: {root})')
         return project_dir, project, shaders, retries
 
+    def check_editor_state(self, run, project_dir, before, log):
+        """What the editor remembers of the project at Project_Dir (its panels, its browser's folder) after Run is what it was
+        Before (editor_state_files): it writes that when it closes, after its last line, and a scripted run never does. Raises
+        StepFailed."""
+        now = editor_state_files(project_dir)
+        changed = sorted(file for file in {*before, *now} if before.get(file) != now.get(file))
+        if changed:
+            raise StepFailed(f'{run} wrote what the editor remembers of the project, which is the user\'s: {", ".join(changed[:5])} (log: {log})')
+
     def check_browser_look(self, name, text, log):
         """The Content Browser and the pickers in place, read-only (SMOKE_BROWSER_LOOK_LINE in the smoke run's output Text): they
         drew folders and materials of Name, and the run left the project's files as they were, none new, gone or written.
@@ -3448,6 +3468,8 @@ class Gate:
             raise StepFailed(f'no check of {" or ".join(missing)} passed (Editor/Source/SmokeBrowser.cpp; {where})')
         if (project_dir / 'Content' / 'SmokeBrowser').exists():
             raise StepFailed(f'the Content Browser\'s steps left Content/SmokeBrowser in the copy ({where})')
+        if remembered := editor_state_files(project_dir):
+            raise StepFailed(f'the scripted run wrote what the editor remembers for its user: {", ".join(remembered)} ({where})')
         if not repository:
             return f'{len(checks)} parts of the browser\'s steps'
         discard = self.SCRATCH_BROWSER_DISCARD_LINE.search(text)
