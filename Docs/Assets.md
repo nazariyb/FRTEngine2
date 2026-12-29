@@ -4756,6 +4756,7 @@ null in Release and in tool hosts), its disk checks on `CEngine::GetWorkerPool()
 |---|---|---|
 | `CPipelineLibrary` | the shader root, and the directory of any file a build read outside it | marks every program that read the file; `RebuildChangedPrograms` (the renderer) builds them again |
 | `CEditorInput` | `Editor/Config/EditorInput.ini` and `Local/Editor/EditorInput.ini` | both read again on the next frame |
+| `CAssetRegistry` | the content folder and the rule file (`Config/Assets.yml`) of every mount, and each root's `Schemas/Ids.lock.yml`; in a host with asset commands also the source folders (`GetSourceDirs`: the project's `Source/`, and `Core/Source/` where the process may write the engine's metas) | scans what changed, reads a changed rule file or id ledger again, and has the status table of version control ask again; a changed source file is read again for its `FRT_ASSET` (`CodeUses_T`) |
 
 A removed file keeps what was loaded. The game module's DLL keeps its own exclusive-open "linker done" probe.
 `CMaterialLibrary` and `CInputActionLibrary` were passed to game modules then (until ABI 11) and changed layout, so the
