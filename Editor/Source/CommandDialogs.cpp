@@ -370,7 +370,7 @@ void AddRefusals (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
 		case AssetCommandKind_E::Duplicate:
 			return FString::Format("Duplicate {}", items.size() == 1u ? first : CountItems(View, items));
 		case AssetCommandKind_E::ReplaceReferences: return FString::Format("Replace references to {}", first);
-		case AssetCommandKind_E::Consolidate: return FString::Format("Replace {}", JoinNames(View, items));
+		case AssetCommandKind_E::Consolidate: return FString::Format("Replace and delete {}", JoinNames(View, items));
 		case AssetCommandKind_E::ExtractMaterials:
 		{
 			const std::optional<assets::SAssetData> data =

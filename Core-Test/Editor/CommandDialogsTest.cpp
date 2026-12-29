@@ -247,6 +247,9 @@ TEST(CommandDialogsTest, ADeletionSaysWhoUsesItAndOffersAReplacement)
 	ASSERT_EQ(replaced->Items.size(), 2u);
 	EXPECT_EQ(replaced->Items[0].Asset, command.Items[0].Asset);
 	EXPECT_EQ(replaced->Items[1].With, world.IdOf("/Project/Images/Rock2.png"));
+	AssetCommandPlan_D unsaved;
+	unsaved.DirtyDocuments = { "/Project/Models/Old/M_Rust.frt" };
+	EXPECT_EQ(world.Show(*replaced, unsaved).Title, "Replace and delete Цегла.png, Дерево.png");
 
 	EXPECT_FALSE(world.Show(world.Make(Delete, { kBrick, "/Project/Models/Crate.gltf" }), plan).Pick)
 		<< "nothing can take the place of an image and a model";
