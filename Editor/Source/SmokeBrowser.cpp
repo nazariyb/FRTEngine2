@@ -220,20 +220,60 @@ void KeepFromRecycleBin (assets::CAssetWriter& Writer, std::shared_ptr<RunTrash_
 	});
 }
 
-// Every file below Folder with its size and the time it was written.
-[[nodiscard]] std::map<std::filesystem::path, std::pair<uint64, std::filesystem::file_time_type>> ListFiles (
-	const std::filesystem::path& Folder)
+// Files by name, each with its size and the time it was written.
+using FileList_D = std::map<FString, std::pair<uint64, std::filesystem::file_time_type>>;
+
+// Every file below Folder, whose own name in the list is Name.
+[[nodiscard]] FileList_D ListFiles (const std::filesystem::path& Folder, FStringView Name)
 {
-	std::map<std::filesystem::path, std::pair<uint64, std::filesystem::file_time_type>> files;
+	FileList_D files;
 	std::error_code ec;
 	for (std::filesystem::recursive_directory_iterator it(Folder, ec), end; !ec && it != end; it.increment(ec))
 	{
 		if (it->is_regular_file(ec))
 		{
-			files[it->path()] = { it->file_size(ec), it->last_write_time(ec) };
+			files[FString::Format(
+				"{}/{}", Name, FString::FromPath(it->path().lexically_relative(Folder), EPathStyle::Generic))] = {
+					it->file_size(ec), it->last_write_time(ec)
+				};
 		}
 	}
 	return files;
+}
+
+// The first few of them, and how many more there are.
+[[nodiscard]] FString NameSome (std::span<const FString> Names)
+{
+	constexpr size_t named = 5u;
+	FString text;
+	for (const FString& name : Names.first(std::min(Names.size(), named)))
+	{
+		text.Append(text.IsEmpty() ? "" : ", ").Append(name);
+	}
+	return Names.size() > named ? text + FString::Format(" and {} more", Names.size() - named) : text;
+}
+
+// Which files are not in Now as they were in Before, and how. Empty: all are.
+template <typename T>
+[[nodiscard]] FString DescribeChanges (const std::map<FString, T>& Before, const std::map<FString, T>& Now)
+{
+	std::vector<FString> changes;
+	for (const auto& [name, state] : Now)
+	{
+		const auto before = Before.find(name);
+		if (before == Before.end() || before->second != state)
+		{
+			changes.push_back(name + (before == Before.end() ? " is new" : " was written"));
+		}
+	}
+	for (const auto& [name, state] : Before)
+	{
+		if (!Now.contains(name))
+		{
+			changes.push_back(name + " is gone");
+		}
+	}
+	return NameSome(changes);
 }
 
 
@@ -385,7 +425,7 @@ private:
 	std::map<SAssetId, FString> Listed;
 	std::map<FString, std::vector<uint8>> Bytes;   // of files, by their mount path
 	std::vector<FString> Facts;
-	std::map<std::filesystem::path, std::pair<uint64, std::filesystem::file_time_type>> Files;
+	FileList_D Files;
 	std::unique_ptr<ui::AssetPicker_T> Picker;
 	std::optional<ui::PickedAsset_D> Picked;
 	std::shared_ptr<RunTrash_T> Trash;
@@ -863,7 +903,7 @@ void BrowserSmoke_T::AddLooking ()
 {
 	const auto pane = [this] () -> const ui::AssetPane_T& { return GetBrowser()->GetPane(); };
 	const auto isFirstDrawn = [this, pane] { return pane().GetCount() != 0u && IsDrawn(pane().GetEntry(0u)); };
-	Do("browser look: the project's files are listed", [this] { Files = ListFiles(FileOf("/Project")); });
+	Do("browser look: the project's files are listed", [this] { Files = ListFiles(FileOf("/Project"), "/Project"); });
 	GoTo("browser look: the project's folder is drawn", "/Project", "", isFirstDrawn);
 	Do("browser look: its picture", [this, pane]
 	{
@@ -896,9 +936,10 @@ void BrowserSmoke_T::AddLooking ()
 	}, [this] { return !Context.Dialogs.IsOpen() && Editor.GetInspector().GetTarget().Id == Made && IsQuiet(); });
 	Report("browser look", [this]
 	{
-		const std::map filesNow = ListFiles(FileOf("/Project"));
+		const FileList_D filesNow = ListFiles(FileOf("/Project"), "/Project");
+		const FString changes = DescribeChanges(Files, filesNow);
 		Want(!Registry.IsWriter(), "the run may write the project's files");
-		Want(filesNow == Files, "a file of the project is new, gone or written");
+		Want(changes.IsEmpty(), FString::Format("the files of the project are not as they were: {}", changes));
 		return FString::Format(
 			"{} and {} of /Project are drawn, two pickers are drawn, {} was picked and is open; none of its {} files changed",
 			Facts[0], Facts[1], PathOf(Made), filesNow.size());
@@ -1319,10 +1360,35 @@ void BrowserSmoke_T::AddProblems ()
 		assets::RunValidation(
 			view, assets::MakeProblemListOptions(Registry, Context.CodeUses, Context.VcsStatus), found);
 		const std::vector<assets::SProblemEntry>& entries = panel.GetEntries();
+		const auto name = [] (FStringView Who, const SDiagnostic& Problem)
+		{
+			return FString::Format(
+				"{} has {} of {} ({})", Who, FormatDiagnosticCode(Problem.Code), Problem.Subject, Problem.Message);
+		};
+		std::vector<FString> differ;
+		for (const SDiagnostic& problem : found)
+		{
+			if (std::ranges::find(entries, problem, &assets::SProblemEntry::Problem) == entries.end())
+			{
+				differ.push_back(name("only validate", problem));
+			}
+		}
+		for (const assets::SProblemEntry& entry : entries)
+		{
+			if (std::ranges::find(found, entry.Problem) == found.end())
+			{
+				differ.push_back(name("only the panel", entry.Problem));
+			}
+		}
 		Want(
-			panel.GetShownRevision() == view.GetRevision()
-				&& std::ranges::equal(entries, found, {}, &assets::SProblemEntry::Problem),
-			FString::Format("the panel lists {} problems, and validate {}", entries.size(), found.size()));
+			panel.GetShownRevision() == view.GetRevision(),
+			FString::Format(
+				"the panel lists the registry's revision {}, not {}", panel.GetShownRevision(), view.GetRevision()));
+		Want(
+			std::ranges::equal(entries, found, {}, &assets::SProblemEntry::Problem),
+			FString::Format(
+				"the panel lists {} problems, and validate {}: {}", entries.size(), found.size(),
+				differ.empty() ? FString("the same ones in another order, or one of them twice") : NameSome(differ)));
 		// The browser asks the registry, which does not know what only a whole validation finds (what version control says,
 		// and the code).
 		std::set<SAssetId> wanted;
@@ -1349,10 +1415,26 @@ void BrowserSmoke_T::AddProblems ()
 		{
 			listed.insert({ pane.GetEntry(i).Asset.Guid, 0u });
 		}
+		differ.clear();
+		for (const SAssetId& asset : wanted)
+		{
+			if (!listed.contains(asset))
+			{
+				differ.push_back("without " + PathOf(asset));
+			}
+		}
+		for (const SAssetId& asset : listed)
+		{
+			if (!wanted.contains(asset))
+			{
+				differ.push_back("with " + PathOf(asset));
+			}
+		}
 		Want(
 			listed == wanted,
 			FString::Format(
-				"the browser lists {} assets with a problem, and validate has {}", listed.size(), wanted.size()));
+				"the browser lists {} assets with a problem, and validate has {}: {}", listed.size(), wanted.size(),
+				NameSome(differ)));
 		const auto isBroken = [this, broken] (const assets::SProblemEntry& Entry)
 		{
 			return Entry.Asset == broken && Entry.Problem.Code == assets::kRef001;
