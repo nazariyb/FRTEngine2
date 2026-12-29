@@ -71,8 +71,8 @@ public:
 	// was behind another tab for a while.
 	void BeginFrame ();
 	void EndFrame ();
-	// Whether it was drawn in the last frame.
-	[[nodiscard]] bool IsDrawn () const noexcept { return UndrawnFrames == 0u && DrawnFrame >= 0; }
+	// Whether it is open and was drawn in the last frame; within a frame: in the one before it, or in this one already.
+	[[nodiscard]] bool IsDrawn () const noexcept;
 	// Why the name that is typed cannot be; empty: it can.
 	[[nodiscard]] const FString& GetRefusal () const noexcept { return Refusal; }
 

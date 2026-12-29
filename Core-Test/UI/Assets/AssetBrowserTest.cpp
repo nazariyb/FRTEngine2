@@ -1523,11 +1523,16 @@ TEST(AssetBrowserTest, ANameFieldThatWasHiddenIsClosed)
 	world.ClickOn(world.TileAt(kRock2));
 	world.Do(BrowserAction_E::Rename);
 	world.Type("Mine");
+	EXPECT_TRUE(world.Browser.GetNameField().IsDrawn());
 	// Another tab stands in front, with Ctrl+Tab.
 	const std::function<void()> content = std::exchange(world.DrawContent, [] {});
-	world.Run(5u);
+	world.Run();
+	EXPECT_TRUE(world.Browser.GetNameField().IsOpen());
+	EXPECT_FALSE(world.Browser.GetNameField().IsDrawn()) << "not in the frame that did not show it";
+	world.Run(4u);
 	world.DrawContent = content;
 	world.Run(3u);
+	EXPECT_FALSE(world.Browser.GetNameField().IsDrawn()) << "nor once it is closed";
 	EXPECT_FALSE(world.Browser.GetNameField().IsOpen());
 	EXPECT_TRUE(world.Commands.empty());
 }
