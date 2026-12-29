@@ -255,7 +255,7 @@ int32 RunCommand (
 			: files == 0u ? FString::Format("{}: nothing to change", Verb)
 			: bDryRun ? FString::Format("{}: {} file(s) would change (a dry run: nothing written)", Verb, files)
 			: FString::Format("{}: {} file(s) changed", Verb, files));
-	PrintSummary(Context, Verb, files, bDone, outcome.Text);
+	PrintSummary(Context, Verb, files, bDone, GetTextWithoutNote(outcome));
 	return bDone ? ExitSuccess : ExitProblems;
 }
 

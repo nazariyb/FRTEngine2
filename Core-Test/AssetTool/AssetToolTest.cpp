@@ -192,6 +192,18 @@ hash::SContentHash ScratchKey (uint32 Number)
 	return hash::HashContent(bytes);
 }
 
+// How many times Part stands in Text.
+uint32 CountIn (FStringView Text, FStringView Part)
+{
+	uint32 found = 0u;
+	for (uint32 at = Text.Find(Part); at != FStringView::NotFound; at = Text.Find(Part))
+	{
+		Text = Text.RightChop(at + Part.Len());
+		++found;
+	}
+	return found;
+}
+
 // Count records at Root, each with a 100 KiB value of its own (stored as a file of its own), written in
 // order with time between them, so the oldest is the least recently used. Their keys, in that order.
 std::vector<hash::SContentHash> FillDdc (const std::filesystem::path& Root, uint32 Count)
@@ -1717,6 +1729,11 @@ TEST_F(AssetToolRegistryTest, TheReferenceVerbsWriteWhatTheyPlannedAndTellEachTh
 	const uint32 first = replaced.Find(kNote);
 	ASSERT_NE(first, FStringView::NotFound) << replaced.CStr();
 	EXPECT_FALSE(replaced.View().RightChop(first + 1u).Contains(kNote)) << "said twice: " << replaced.CStr();
+
+	writeWall(grass, "/Project/Textures/Камінь.png");
+	WriteText(wall, "# Моя стіна\n" + read(wall));
+	const FString lost = run({ "fix-hints", "--json" });
+	EXPECT_EQ(CountIn(lost, "The # comments go in '/Project/Materials/Стіна.frt'"), 1u) << lost.CStr();
 }
 
 // An argument that names nothing that a verb can use is an error of the arguments, for every verb that makes a command, and it
@@ -1731,16 +1748,6 @@ TEST_F(AssetToolRegistryTest, EveryCommandVerbRefusesAnArgumentThatNamesNothingT
 	WriteText(
 		ProjectDir / "Content" / FStringView("Textures/Трава.png.meta").ToPath(),
 		FString::Format("FormatVersion: 1\nGuid: {}\nAliases:\n  - {}\n", Metas[1].Guid, kFormer));
-	const auto count = [] (FStringView Text, FStringView Part)
-	{
-		uint32 found = 0u;
-		for (uint32 at = Text.Find(Part); at != FStringView::NotFound; at = Text.Find(Part))
-		{
-			Text = Text.RightChop(at + Part.Len());
-			++found;
-		}
-		return found;
-	};
 	const auto refuse = [&] (std::vector<FString> Arguments, FStringView Why)
 	{
 		const FString verb = Arguments[0];
@@ -1749,7 +1756,7 @@ TEST_F(AssetToolRegistryTest, EveryCommandVerbRefusesAnArgumentThatNamesNothingT
 		const test::SProcessResult text = RunOnProject(Arguments);
 		EXPECT_EQ(text.ExitCode, 2) << text.Output.CStr() << text.Errors.CStr();
 		EXPECT_TRUE(text.Output.IsEmpty()) << text.Output.CStr();
-		EXPECT_EQ(count(text.Errors, Why), 1u) << text.Errors.CStr();
+		EXPECT_EQ(CountIn(text.Errors, Why), 1u) << text.Errors.CStr();
 		EXPECT_TRUE(text.Errors.Contains(verb + ": ")) << text.Errors.CStr();
 		Arguments.emplace_back("--json");
 		const test::SProcessResult json = RunOnProject(Arguments);
@@ -1799,28 +1806,41 @@ TEST_F(AssetToolRegistryTest, EveryCommandVerbRefusesAnArgumentThatNamesNothingT
 	const FString material = "/Project/Materials/Камінь.frtmat.yml";
 	const test::SProcessResult refused = RunOnProject({ "consolidate", rock, material, "--dry-run" });
 	EXPECT_EQ(refused.ExitCode, 1);
-	EXPECT_EQ(count(refused.Output, "only an asset of the same type can take its place"), 1u) << refused.Output.CStr();
+	EXPECT_EQ(CountIn(refused.Output, "only an asset of the same type can take its place"), 1u)
+		<< refused.Output.CStr();
 	EXPECT_TRUE(refused.Output.Contains("consolidate: refused, nothing was written")) << refused.Output.CStr();
 }
 
-// A move writes the meta anew, and what somebody wrote beside its fields goes: the verb says so, and so does a dry run of it.
+// A move writes the meta anew, and what somebody wrote beside its fields goes: the verb says so, and so does a dry run of it,
+// each once.
 TEST_F(AssetToolRegistryTest, AMoveNamesTheMetaThatLosesItsComments)
 {
 	const std::filesystem::path meta = ProjectDir / "Content" / FStringView("Textures/Трава.png.meta").ToPath();
-	WriteText(meta, FString::Format("# З галявини\nFormatVersion: 1\nGuid: {}\n", Metas[1].Guid));
+	const FString commented = FString::Format("# З галявини\nFormatVersion: 1\nGuid: {}\n", Metas[1].Guid);
+	WriteText(meta, commented);
 	constexpr FStringLiteral kNote =
 		"The # comments go in '/Project/Textures/Трава.png.meta': a file that the engine writes keeps none, only what "
 		"stands under $note.";
-	const std::vector<std::vector<FString>> ways = { { "--dry-run" }, { "--dry-run", "--json" }, {} };
+	const std::vector<std::vector<FString>> ways = { { "--dry-run" }, { "--dry-run", "--json" }, {}, { "--json" } };
 	for (const std::vector<FString>& options : ways)
 	{
 		std::vector<FString> arguments = { "move", "/Project/Textures/Трава.png", "/Project/Textures/Мох.png" };
 		arguments.insert(arguments.end(), options.begin(), options.end());
 		const test::SProcessResult result = RunOnProject(arguments);
 		EXPECT_EQ(result.ExitCode, 0) << result.Output.CStr() << result.Errors.CStr();
-		EXPECT_TRUE(result.Output.Contains(kNote)) << result.Output.CStr();
+		EXPECT_EQ(CountIn(result.Output, kNote), 1u) << result.Output.CStr();
+		const bool bWrites = options.empty() || options.front() != "--dry-run";
+		EXPECT_EQ(std::filesystem::exists(meta), !bWrites);
+		if (bWrites)
+		{
+			EXPECT_EQ(CountIn(result.Output, " to Мох.png."), 1u) << result.Output.CStr();
+			const std::filesystem::path textures = meta.parent_path();
+			std::filesystem::rename(
+				textures / FStringView("Мох.png").ToPath(), textures / FStringView("Трава.png").ToPath());
+			std::filesystem::remove(textures / FStringView("Мох.png.meta").ToPath());
+			WriteText(meta, commented);
+		}
 	}
-	EXPECT_FALSE(std::filesystem::exists(meta));
 }
 
 // explain: every effective value with the rule file and line that set it, for a mount path or a disk path.

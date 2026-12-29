@@ -275,7 +275,7 @@ int32 RunFileCommand (
 	}
 	const FString text = !bPlanned ? FString::Format("{}: refused, and nothing written", Verb)
 		: bDryRun ? FString::Format("{}: {} step(s), and nothing written (a dry run)", Verb, steps)
-		: outcome.Text;
+		: GetTextWithoutNote(outcome);
 	Context.Print(text);
 	PrintSummary(Context, Verb, steps, bDone, text);
 	return bDone ? ExitSuccess : ExitProblems;

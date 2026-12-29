@@ -123,6 +123,14 @@ void PrintProblems (
 	}
 }
 
+FString GetTextWithoutNote (const assets::AssetCommandOutcome_D& Outcome)
+{
+	// The runner says it last, and only of a command that was done. No name of a file has a colon.
+	const uint32 note =
+		Outcome.State == assets::AssetCommandState_E::Applied ? Outcome.Text.Find(" Note: ") : FStringView::NotFound;
+	return FString(Outcome.Text.View().Left(std::min(note, Outcome.Text.Len())));
+}
+
 void PrintSummary (const CCommandletContext& Context, FStringView Verb, size_t Files, bool bDone, FStringView Text)
 {
 	Context.PrintJson(CJsonObject()
