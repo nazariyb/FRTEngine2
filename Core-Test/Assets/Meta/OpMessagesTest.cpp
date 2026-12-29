@@ -5,6 +5,7 @@
 #include "BuildConfig.h"
 
 #if FRT_WITH_DEV_TOOLS
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <utility>
@@ -13,6 +14,7 @@
 #include "Assets/Vcs/RecordingVcsProvider.h"
 #include "FileCommandsTestUtils.h"
 #include "TestCommon.h"
+#include "TestProcess.h"
 
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/MetaPaths.h"
@@ -189,6 +191,55 @@ TEST(OpMessagesTest, AReadOnlyFileIsNamedAsOne)
 		EXPECT_EQ(moved.Problems[0].Subject, path);
 		EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
 	}
+}
+
+// The line is red for as long as what it says is true, and long enough to be read.
+TEST(OpMessagesTest, ARefusalGoesByItselfWhenGitHasDoneWhatItNames)
+{
+	FileWorld_T world("Минуще");
+	world.WriteProject();
+	world.Open();
+	const auto isSaid = [&world]
+	{
+		world.Commands->Pump();
+		return world.Commands->GetStatus().bRefused;
+	};
+	const SAssetCommand rename = MakeCommand(AssetCommandKind_E::Move, { OfAsset(1u, "/Project/Кора.png") });
+	world.Tree.Vcs.SetBusy(true, true);
+	const AssetCommandOutcome_D outcome = world.Run(rename);
+	EXPECT_EQ(outcome.State, AssetCommandState_E::Refused);
+	EXPECT_EQ(outcome.Text, "Not renamed: Recording is changing the files right now: try again when it is done");
+	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(3))) << "it is true still";
+	world.Tree.Vcs.SetBusy(false, false);
+	EXPECT_TRUE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(10)));
+	EXPECT_EQ(world.Commands->GetStatus(), AssetCommandStatus_D {});
+
+	// Over before anybody can have read it.
+	world.Tree.Vcs.SetBusy(true, true);
+	(void)world.Run(rename);
+	world.Tree.Vcs.SetBusy(false, false);
+	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(1)));
+	EXPECT_TRUE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(10)));
+
+	// One that begins when the command is planned already.
+	const uint64 late = world.Commands->Submit(rename);
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		world.Pool.PumpCompletions();
+		world.Commands->Pump();
+		return world.Registry->GetRepairs()->CountOps() != 0u;
+	}, std::chrono::seconds(10)));
+	world.Tree.Vcs.SetBusy(true, true);
+	EXPECT_EQ(world.Commands->WaitFor(late).State, AssetCommandState_E::Refused);
+	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(3))) << "it is true still";
+	world.Tree.Vcs.SetBusy(false, false);
+	EXPECT_TRUE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(10)));
+
+	// One that no waiting mends.
+	const AssetCommandOutcome_D taken =
+		world.Run(MakeCommand(AssetCommandKind_E::Move, { OfAsset(3u, "/Project/Зброя/Rifle.frt") }));
+	EXPECT_NE(taken.State, AssetCommandState_E::Applied);
+	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(3))) << taken.Text.CStr();
 }
 
 TEST(OpMessagesTest, WhatAStartFinishedIsSaidUntilTheNextCommandEnds)

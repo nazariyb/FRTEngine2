@@ -194,7 +194,9 @@ struct AssetOpOutcome_D
 	std::vector<SAssetOp> Inverses;
 	FString WhyNoInverse;   // something was written that nothing takes back
 	bool bIsOver = false;   // Refused, and so it will be each time: another file has the identity that it would bring back
-	uint32 Replans = 0u;    // how often it was planned again, a finished op of somebody else's before it not counted
+	// Refused, and for nothing else than that the VCS of this mount is changing the files now (GetRewriteRefusal).
+	MountId HeldMount = InvalidMountId;
+	uint32 Replans = 0u;   // how often it was planned again, a finished op of somebody else's before it not counted
 };
 
 

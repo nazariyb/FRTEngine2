@@ -3370,7 +3370,9 @@ refused by its name.
 - **One line says what the commands do**, on the toolbar and at the foot of the Content Browser: what is at work, for
   eight seconds what went well, with "Undo", and in red what was refused, with "Details", until it is dismissed or the
   next command ends. What the start finished for an editor that had been interrupted stays as long: "Finished what was
-  interrupted: Rename Bulk to BulkA (400 files)." It has no undo. A refusal begins with what was not done: "Not moved: ...", "Not deleted: ...", "Not undone: ...".
+  interrupted: Rename Bulk to BulkA (400 files)." It has no undo. A refusal that names something which passes by itself, as
+  "Git is changing the files right now", goes when that is over. A refusal begins with what was not done: "Not moved: ...",
+  "Not deleted: ...", "Not undone: ...".
   A deletion with "Replace with" is called what its button says: "Replaced and deleted M_Slot.frt.", in the undo history
   "Replace and delete M_Slot.frt", and "Not replaced: ..." when it is refused.
 - **What writes files runs in the order it was given**, a save included. An edit of an open document waits for no

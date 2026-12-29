@@ -61,6 +61,9 @@ constexpr FStringView kWaysOn =
 constexpr size_t kMaxRebuildsAtOnce = 32u;
 // How long a plan waits for the files that the registry still reads: whoever asked sees nothing before it is made.
 constexpr double kMaxPlanWaitSeconds = 1.0;
+// How long a refusal stands at least that goes by itself: somebody has to read why nothing happened.
+constexpr double kMinPassingSeconds = 2.0;
+constexpr double kPassingPollSeconds = 0.25;
 
 
 // What a worker does for a ticket. bFinished is set when its work is gone, run or dropped (a module barrier's drain), by the
@@ -203,6 +206,17 @@ enum class Stage_E : uint8
 };
 
 
+// A refusal for nothing but a state that ends without anybody's doing. Then it is about nothing any more, and goes.
+struct Passing_D
+{
+	uint64 Ticket = 0u;
+	size_t Problems = 0u;             // of the ticket that are of this kind
+	FString Why;                      // as the status line and a document have it
+	MountId Mount = InvalidMountId;   // its version control system was changing the files
+	uint64 StaysUntil = 0u;           // a deadline
+};
+
+
 struct Ticket_T
 {
 	uint64 Number = 0u;
@@ -241,6 +255,7 @@ struct Ticket_T
 	bool bGivenUp = false;         // an operation of it was planned over changing files, or stopped halfway
 	bool bAsksPerson = false;      // it stopped because of the version control system: its first problem says it all
 	std::vector<SAssetOp> Inverses;
+	Passing_D Passing;
 	FString Remark;           // said after its success
 	bool bHasEntry = false;   // in the history
 };
@@ -828,6 +843,20 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		Ticket.Outcome.Problems.push_back(MakeRefusal(MountPath, FString(Message)));
 	}
 
+	// Mount's version control system is changing the files, which Message says.
+	static void AddHeld (Ticket_T& Ticket, MountId Mount, FStringView MountPath, FStringView Message)
+	{
+		AddProblem(Ticket, MountPath, Message);
+		NoteHeld(Ticket, Mount, Message);
+	}
+
+	static void NoteHeld (Ticket_T& Ticket, MountId Mount, FStringView Message)
+	{
+		Ticket.Passing.Mount = Mount;
+		Ticket.Passing.Why = FString(Message);
+		++Ticket.Passing.Problems;
+	}
+
 	// Ticket names every file that it is about, for its words, for IsTouched and for the mount that it writes.
 	void Describe (Ticket_T& Ticket) const
 	{
@@ -983,7 +1012,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			}
 			if (FString refusal = Desc.Repairs->GetRewriteRefusal(mount->Id); !refusal.IsEmpty())
 			{
-				AddProblem(Ticket, {}, refusal);
+				AddHeld(Ticket, mount->Id, {}, refusal);
 				return;
 			}
 			if (!bInOneRoot || mount->OwnerRoot == first->OwnerRoot)
@@ -1020,7 +1049,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			FString refusal = bConcerned ? Desc.Repairs->GetRewriteRefusal(mount.Id) : FString();
 			if (!refusal.IsEmpty())
 			{
-				AddProblem(Ticket, {}, refusal);
+				AddHeld(Ticket, mount.Id, {}, refusal);
 				return;
 			}
 		}
@@ -1804,7 +1833,11 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			OnLateEnd(Number, Outcome);   // a save before a command, which stopped halfway and ended the command
 			return;
 		}
-		if (!bWritten)
+		if (Outcome.HeldMount != InvalidMountId)
+		{
+			AddHeld(*ticket, Outcome.HeldMount, Save.MountPath, why);
+		}
+		else if (!bWritten)
 		{
 			AddProblem(*ticket, Save.MountPath, why);
 			ticket->bGivenUp = ticket->bGivenUp || Outcome.State == AssetOpState_E::Unfinished;
@@ -2309,6 +2342,10 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			// A file that somebody saved meanwhile is no error to the writer, but the command has not done its work.
 			problems.push_back(problem);
 			problems.back().Severity = bHasError ? problem.Severity : ESeverity::Error;
+		}
+		if (Outcome.HeldMount != InvalidMountId)
+		{
+			NoteHeld(Ticket, Outcome.HeldMount, Outcome.Problems.front().Message);
 		}
 		if (Outcome.Problems.empty())
 		{
@@ -3195,6 +3232,50 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			TellDocuments(Ticket);
 		}
 		SayRefused(Ticket);
+		if (Ticket.Passing.Problems == errors)
+		{
+			Ticket.Passing.Ticket = Ticket.Number;
+			Ticket.Passing.StaysUntil = platform::MakeDeadline(kMinPassingSeconds);
+			Passing.push_back(Ticket.Passing);
+		}
+	}
+
+	[[nodiscard]] bool IsOver (const Passing_D& Refusal) const
+	{
+		return Refusal.Mount == InvalidMountId || Desc.Repairs->GetRewriteRefusal(Refusal.Mount).IsEmpty();
+	}
+
+	// Takes the refusals away whose reason has gone, from the line and from the documents that say the same.
+	void ForgetPassed ()
+	{
+		const uint64 now = platform::ReadTimestamp();
+		if (Passing.empty() || now < NextPassingPoll)
+		{
+			return;
+		}
+		NextPassingPoll = platform::MakeDeadline(kPassingPollSeconds);
+		std::erase_if(Passing, [&] (const Passing_D& Refusal)
+		{
+			if (now < Refusal.StaysUntil || !IsOver(Refusal))
+			{
+				return false;
+			}
+			if (Status.bRefused && Status.Ticket == Refusal.Ticket)
+			{
+				Status = {};
+			}
+			if (Desc.Documents != nullptr)
+			{
+				for (CDataDocument* document : Desc.Documents->GetDocuments())
+				{
+					if (document->GetStatus().Contains(Refusal.Why))
+					{
+						document->SetStatus({}, false);
+					}
+				}
+			}
+			return true;
+		});
 	}
 
 	// A save that did not even begin: each of its documents says so, as it does of one that failed.
@@ -3339,6 +3420,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			Desc.Repairs->PumpOps();
 		}
+		ForgetPassed();
 		bool bMoved = false;
 		for (Ticket_T& ticket : Tickets)
 		{
@@ -3429,8 +3511,10 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 	std::vector<std::shared_ptr<SaveJob_T>> SavesUnderWay;   // in the order of the queue
 	std::shared_ptr<const std::vector<SelectionEntry_D>> Selected;
 	uint64 SelectedRevision = 0u;
-	AssetCommandStatus_D Status;                             // of the last ticket that said something, for when none is at work
-	uint64 LastTicketAtRefusal = 0u;                         // LastTicket when Status became one
+	AssetCommandStatus_D Status;       // of the last ticket that said something, for when none is at work
+	uint64 LastTicketAtRefusal = 0u;   // LastTicket when Status became one
+	std::vector<Passing_D> Passing;
+	uint64 NextPassingPoll = 0u;                             // a timestamp
 	std::shared_ptr<int> Alive = std::make_shared<int>(0);   // what the queue still holds of ours asks it
 	bool bQuiesced = false;                                  // from then on nothing of Desc is touched
 };

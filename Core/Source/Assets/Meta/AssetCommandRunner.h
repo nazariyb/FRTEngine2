@@ -171,7 +171,9 @@ struct AssetCommandStatus_D
 {
 	uint64 Ticket = 0u;   // the command that Text is about; 0: there is nothing to say, but for bOfStart
 	FString Text;
-	bool bRefused = false;   // drawn red, until DismissStatus or the next command's end
+	// Drawn red, until DismissStatus or the next command's end. One that names a state that passes, as a version control system
+	// that is changing the files, goes when that has ended.
+	bool bRefused = false;
 	bool bCanUndo = false;   // it is the history's last entry
 	// Of no command (Ticket is 0): the start finished what an earlier process had begun. It stays until DismissStatus, or until
 	// there is something to say of a command.

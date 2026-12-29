@@ -3275,6 +3275,7 @@ TEST(AssetRepairs, AnOpIsRefusedWhileTheVcsRewritesTheTreeByItsOwnerAndWhereNoth
 	EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Refused);
 	EXPECT_EQ(told.Outcomes[0].Problems.size(), 1u);
 	EXPECT_EQ(GetLastProblem(told.Outcomes[0]), sentence);
+	EXPECT_EQ(told.Outcomes[0].HeldMount, ProjectMountId);
 
 	AssetOpRequest_D edited = MakeRequest(told, move);
 	edited.OnStart = [] (const SAssetOp& Op, std::vector<SDiagnostic>& OutProblems)
@@ -3295,6 +3296,7 @@ TEST(AssetRepairs, AnOpIsRefusedWhileTheVcsRewritesTheTreeByItsOwnerAndWhereNoth
 	ASSERT_EQ(told.Outcomes.size(), 3u);
 	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Refused);
 	EXPECT_EQ(GetLastProblem(told.Outcomes[1]), "the document was edited since");
+	EXPECT_EQ(told.Outcomes[1].HeldMount, InvalidMountId);
 	EXPECT_EQ(told.Outcomes[2].State, AssetOpState_E::Refused);
 	EXPECT_EQ(GetLastProblem(told.Outcomes[2]), "this process does not write /Engine");
 	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());

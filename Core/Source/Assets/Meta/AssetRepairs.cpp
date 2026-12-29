@@ -2701,12 +2701,15 @@ struct CAssetRepairs::SImpl
 			if (ActiveOp->Kind != QueuedKind_E::Op)
 			{
 				FString refusal;
+				MountId held = InvalidMountId;
 				for (const MountId mount : Roots[ActiveOp->Root].Mounts)
 				{
+					held = refusal.IsEmpty() ? mount : held;
 					refusal = refusal.IsEmpty() ? GetRewriteRefusal(mount) : std::move(refusal);
 				}
 				if (ActiveOp->Kind == QueuedKind_E::Retry && !refusal.IsEmpty())
 				{
+					ActiveOp->Outcome.HeldMount = held;
 					ActiveOp->Outcome.Problems = { MakeOpProblem(ESeverity::Error, std::move(refusal)) };
 					EndActiveOp(AssetOpState_E::Refused);
 					continue;
@@ -2789,7 +2792,7 @@ struct CAssetRepairs::SImpl
 			EndActiveOp(AssetOpState_E::Applied);
 			return;
 		}
-		if (FString refusal = GetRewriteRefusal(outcome.Op); !refusal.IsEmpty())
+		if (FString refusal = GetRewriteRefusal(outcome.Op, outcome.HeldMount); !refusal.IsEmpty())
 		{
 			outcome.Problems = { MakeOpProblem(ESeverity::Error, std::move(refusal)) };
 			EndActiveOp(AssetOpState_E::Refused);
@@ -3055,8 +3058,8 @@ struct CAssetRepairs::SImpl
 			: FString();
 	}
 
-	// Of any mount that the op writes: another one's VCS does not hold it.
-	[[nodiscard]] FString GetRewriteRefusal (const SAssetOp& Op) const
+	// Of any mount that the op writes, which is OutMount then: another one's VCS does not hold it.
+	[[nodiscard]] FString GetRewriteRefusal (const SAssetOp& Op, MountId& OutMount) const
 	{
 		std::set<MountId> mounts;
 		for (const SAssetOpStep& step : Op.Steps)
@@ -3073,12 +3076,15 @@ struct CAssetRepairs::SImpl
 				}
 			}
 		}
-		FString refusal;
 		for (const MountId mount : mounts)
 		{
-			refusal = refusal.IsEmpty() ? GetRewriteRefusal(mount) : std::move(refusal);
+			if (FString refusal = GetRewriteRefusal(mount); !refusal.IsEmpty())
+			{
+				OutMount = mount;
+				return refusal;
+			}
 		}
-		return refusal;
+		return {};
 	}
 
 	// The files kept for undos, of each root this process writes. Not where the journal cannot be read: whose files the
