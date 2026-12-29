@@ -2137,18 +2137,23 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			request.MaxReplans = kMaxReplans;
 			request.bKeepForUndo = false;
 			const auto planned = std::make_shared<std::vector<SLifecycleAction>>();
-			request.Make = [actions = std::move(group), planned] (
+			const auto lost = std::make_shared<std::vector<FString>>();   // files that lose their `#` comments
+			request.Make = [actions = std::move(group), planned, lost] (
 				const CAssetWriter& Writer,
 				const CRegistryView& View,
 				SAssetOp& OutOp,
 				std::vector<SDiagnostic>& OutProblems)
 			{
-				return PlanRepairs(Writer, View, actions, OutOp, OutProblems, planned.get())
-					&& HashStepFiles(OutOp, *Writer.GetMounts(), &View, OutProblems);
+				if (!PlanRepairs(Writer, View, actions, OutOp, OutProblems, planned.get()))
+				{
+					return false;
+				}
+				*lost = FindLostComments(*Writer.GetMounts(), OutOp);
+				return HashStepFiles(OutOp, *Writer.GetMounts(), &View, OutProblems);
 			};
 			request.OnPart = MakeOnPart(Ticket);
-			request.OnDone =
-				[this, alive = std::weak_ptr(Alive), number = Ticket.Number, planned] (const AssetOpOutcome_D& Outcome)
+			request.OnDone = [this, alive = std::weak_ptr(Alive), number = Ticket.Number, planned,
+				lost] (const AssetOpOutcome_D& Outcome)
 			{
 				if (alive.expired())
 				{
@@ -2165,6 +2170,10 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 					else
 					{
 						AddWarnings(*ticket, Outcome);
+						if (!lost->empty())
+						{
+							TellNotes(*ticket, { .Notes = { DescribeLostComments(*lost) } });
+						}
 					}
 					EndOp(*ticket, Outcome);
 				}

@@ -31,7 +31,6 @@
 #include "Assets/Meta/ReferenceRewriter.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
-#include "Assets/Pipeline/Importers/LegacyMaterialTree.h"
 #include "Assets/Pipeline/RuleTypes.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/ReferenceCandidates.h"
@@ -264,15 +263,7 @@ protected:
 		}
 		if (Out.Refusals.empty() && !Commented.empty())
 		{
-			// §3.7: what the engine writes holds no `#` comment.
-			std::vector<FString> files;
-			for (const FString& path : Commented)
-			{
-				AddOnce(files, path);
-			}
-			Note(FString::Format(
-				"The # comments go in {}: a file that the engine writes keeps none, only what stands under $note.",
-				ListNames(files)));
+			Note(DescribeLostComments(Commented));
 		}
 		std::ranges::sort(Out.LeftBehind);
 		const auto left = std::ranges::unique(Out.LeftBehind);
@@ -631,7 +622,7 @@ protected:
 		}
 		meta.Meta = std::move(parsed.Meta);
 		meta.Hash = hash::HashContent(bytes->View().AsBytes());
-		meta.bCommented = HasLegacyMaterialComments(*bytes);
+		meta.bCommented = HasTextComments(*bytes);
 		return meta;
 	}
 
@@ -867,7 +858,7 @@ private:
 			OutWhy = FString::Format("it cannot be written: {}", error.Message);
 			return false;
 		}
-		if (HasLegacyMaterialComments(document.Bytes))
+		if (HasTextComments(document.Bytes))
 		{
 			OutCommented.push_back(Path);
 		}
@@ -3262,6 +3253,37 @@ bool PlanExtractMaterials (const PlanContext_H& Context, const SAssetCommand& Co
 bool PlanConfirmRename (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out)
 {
 	return ConfirmPlanner_T(Context, Command, Out).Plan();
+}
+
+std::vector<FString> FindLostComments (const CMountTable& Mounts, const SAssetOp& Op)
+{
+	std::vector<FString> files;
+	for (const SAssetOpStep& step : Op.Steps)
+	{
+		if (step.Kind != EAssetOpStep::WriteFile || step.Prior != EAssetOpPrior::Holds)
+		{
+			continue;
+		}
+		const std::optional<std::filesystem::path> file = Mounts.FromMountPath(step.Path);
+		const std::optional<FString> text = file.has_value() ? platform::ReadFileText(*file) : std::nullopt;
+		if (text.has_value() && HasTextComments(*text))
+		{
+			files.push_back(step.Path);
+		}
+	}
+	return files;
+}
+
+FString DescribeLostComments (std::span<const FString> Files)
+{
+	std::vector<FString> files;
+	for (const FString& path : Files)
+	{
+		AddOnce(files, path);
+	}
+	return FString::Format(
+		"The # comments go in {}: a file that the engine writes keeps none, only what stands under $note.",
+		ListNames(files));
 }
 
 bool KeepRetiredIds (const PlanContext_H& Context, const SAssetCommand& Command, std::vector<SDiagnostic>& OutProblems)

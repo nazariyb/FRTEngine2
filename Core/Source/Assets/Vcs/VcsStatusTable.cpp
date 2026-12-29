@@ -300,9 +300,9 @@ void Answer (VcsQuestion_T& Question)
 			weight > GetWeight(sourceStatus->second.State, false))
 		{
 			// A meta that was added or deleted changes the asset, which is there and was before.
-			VcsStatus_D status = metaStatus->second;
-			status.State = weight == GetWeight(EVcsState::Modified, true) ? EVcsState::Modified : status.State;
-			answer.ByMeta.insert_or_assign(source, std::move(status));
+			VcsStatus_D byMeta = metaStatus->second;
+			byMeta.State = weight == GetWeight(EVcsState::Modified, true) ? EVcsState::Modified : byMeta.State;
+			answer.ByMeta.insert_or_assign(source, std::move(byMeta));
 		}
 		const auto addCommand = [&] (bool bMeta)
 		{

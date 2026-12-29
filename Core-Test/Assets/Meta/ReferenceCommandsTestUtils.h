@@ -555,12 +555,12 @@ public:
 		return Join(codes);
 	}
 
-	[[nodiscard]] uint32 CountProblems (uint32 Code) const
+	[[nodiscard]] uint32 CountProblems (uint32 ProblemCode) const
 	{
 		uint32 count = 0u;
 		View().ForEachProblem([&] (FStringView, EProblemSource, const SDiagnostic& Problem)
 		{
-			count += Problem.Code == Code ? 1u : 0u;
+			count += Problem.Code == ProblemCode ? 1u : 0u;
 		});
 		return count;
 	}

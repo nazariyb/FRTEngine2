@@ -1,10 +1,12 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/CodeUses.h"
+#include "Assets/Registry/RegistryTypes.h"
 
 #include "Commandlet.h"
 #include "RegistryRun.h"
@@ -26,6 +28,21 @@ struct CommandRun_T
 
 // The registry of a verb that writes; a read-only run is refused. ExitSuccess, or the exit code to end with (reported).
 int32 OpenRegistryToWrite (CCommandletContext& Context, FStringView Verb, SRegistryRun& Out);
+// The asset that has Guid today, for a verb that does something to it. nullopt, with the usage error reported: nothing has it, or
+// another asset took it over, and that one was not meant.
+[[nodiscard]] std::optional<assets::SAssetData> FindByGuid (
+	const CCommandletContext& Context,
+	FStringView Verb,
+	const SRegistryRun& Run,
+	const assets::SGuid& Guid,
+	int32& OutExit);
+// MountPath lies in what this run writes. False, with the usage error reported.
+[[nodiscard]] bool IsOwn (
+	const CCommandletContext& Context,
+	FStringView Verb,
+	const SRegistryRun& Run,
+	FStringView MountPath,
+	int32& OutExit);
 // The runner, once the source code was read as far as it can be. ExitSuccess, or the exit code to end with (reported).
 int32 OpenCommands (CCommandletContext& Context, FStringView Verb, SRegistryRun& Run, CommandRun_T& Out);
 // Makes the plan of Command, whose notes and files left behind the caller prints: Told. Null: Outcome says why.
@@ -38,6 +55,8 @@ void PrintProblems (
 	const CCommandletContext& Context,
 	const CommandRun_T& Run,
 	const assets::AssetCommandOutcome_D& Outcome);
+// What Outcome says in one line, without the note behind it, which was printed with the plan or by PrintProblems.
+[[nodiscard]] FString GetTextWithoutNote (const assets::AssetCommandOutcome_D& Outcome);
 // The last line of --json.
 void PrintSummary (const CCommandletContext& Context, FStringView Verb, size_t Files, bool bDone, FStringView Text);
 }
