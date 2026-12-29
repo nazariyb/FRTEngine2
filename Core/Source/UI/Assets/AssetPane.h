@@ -94,7 +94,8 @@ public:
 	// ---- what the next Draw does ----
 	// Scrolls to Entry, once it is among what is shown; bFocus: it gets the keyboard too.
 	void ScrollTo (const assets::SelectionEntry_D& Entry, bool bFocus);
-	// The same without the keyboard, and what Entry is a part of is opened, or there would be no place to scroll to.
+	// For another panel: what Entry is a part of is opened, or there would be no place to scroll to, and Entry gets the
+	// keyboard, or that would be on whatever button had it last. Not when the keyboard has gone to another window meanwhile.
 	void Show (const assets::SelectionEntry_D& Entry);
 
 	// A command has ended, and somebody goes on with what it made: for a moment every change is listed at once.
@@ -224,7 +225,7 @@ private:
 	std::optional<assets::SelectionEntry_D> ToScroll;
 	uint32 ScrollFrames = 0u;   // how long it has been waited for
 	bool bScrollFocus = false;
-	bool bOpenToScroll = false;
+	bool bOpenToScroll = false;   // Show
 	bool bFocusFirst = false;
 	bool bSelectFirst = false;
 	bool bNewList = false;   // something else is listed: from its top, or from what is selected in it

@@ -196,6 +196,7 @@ void AssetBrowser_T::Show (const assets::SelectionEntry_D& Entry, const AssetBro
 	if (!Entry.Asset.IsValid() && Host.View->FindFolder(path))
 	{
 		GoTo(path, {}, Host);
+		Pane.FocusFirst(false);
 		return;
 	}
 	const FStringView folder = assets::GetMountPathParent(path);
@@ -215,7 +216,7 @@ void AssetBrowser_T::Show (const assets::SelectionEntry_D& Entry, const AssetBro
 		if (Host.View->GetRecord(*record, asset))
 		{
 			Host.Selection.Select({ { asset.Id, {} } });
-			Pane.ScrollTo({ asset.Id, {} }, false);
+			Pane.Show({ asset.Id, {} });
 		}
 	}
 	else if (Entry.Asset.IsValid())

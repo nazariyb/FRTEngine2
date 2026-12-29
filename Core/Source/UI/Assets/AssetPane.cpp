@@ -433,7 +433,7 @@ void AssetPane_T::ScrollTo (const assets::SelectionEntry_D& Entry, bool bFocus)
 
 void AssetPane_T::Show (const assets::SelectionEntry_D& Entry)
 {
-	ScrollTo(Entry, false);
+	ScrollTo(Entry, true);
 	bOpenToScroll = true;
 }
 
@@ -476,7 +476,8 @@ void AssetPane_T::TakeRequests (const AssetPaneHost_H& Host)
 		if (const std::optional<uint32> place = FindPlace(*ToScroll))
 		{
 			PlaceToScroll = place;
-			PlaceToFocus = bScrollFocus ? place : std::nullopt;
+			const bool bGone = bOpenToScroll && !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+			PlaceToFocus = bScrollFocus && !bGone ? place : std::nullopt;
 			ToScroll.reset();
 		}
 		else if (++ScrollFrames > kScrollFrames)

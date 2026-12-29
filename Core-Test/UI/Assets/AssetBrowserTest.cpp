@@ -1760,6 +1760,113 @@ TEST(AssetBrowserTest, AKeyThatPressesAButtonDoesNothingElse)
 	EXPECT_EQ(context.OpenPopupStack.Size, 0);
 }
 
+// Another panel shows something in the browser, which comes to the front with it, or is opened for it.
+TEST(AssetBrowserTest, WhatIsShownFromElsewhereGetsTheKeyboard)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	ImGuiContext& context = *ImGui::GetCurrentContext();
+	const std::function<void()> content = world.DrawContent;
+	bool bOpen = false;
+	std::optional<SelectionEntry_D> going;
+	world.DrawContent = [&]
+	{
+		(void)ImGui::Button("elsewhere");
+		if (going)
+		{
+			bOpen = true;
+			ImGui::SetNextWindowFocus();
+		}
+		if (bOpen)
+		{
+			ImGui::SetNextWindowSize(ImVec2(900.0f, 700.0f));
+			if (ImGui::Begin("the browser", nullptr, ImGuiWindowFlags_NoSavedSettings))
+			{
+				if (going)
+				{
+					world.WithHost([&] (const ui::AssetBrowserHost_H& Host) { world.Browser.Show(*going, Host); });
+					going.reset();
+				}
+				content();
+			}
+			ImGui::End();
+		}
+	};
+	const auto show = [&] (FStringView Path)
+	{
+		ImGui::SetWindowFocus("Панель");
+		world.Run(2u);
+		ImGui::SetNavCursorVisible(true);
+		going = world.At(Path);
+		world.Run(5u);
+	};
+	const auto enter = [&]
+	{
+		world.Opened.clear();
+		ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
+		world.Run();
+		world.Do(BrowserAction_E::Open);
+		ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, false);
+		world.Run(2u);
+		return world.Opened;
+	};
+
+	// Opened for it, and with the keyboard on an arrow above when it had it last.
+	for (const float size : { 5.0f, 0.0f })
+	{
+		world.State.TileSize = size;
+		bOpen = false;
+		world.Run(3u);
+		for (const char* const path : { kRock2, "/Project/Models/Crate.gltf#material:Skin", kRock10 })
+		{
+			show(path);
+			const Names_T name { world.NameOf(world.IdOf(path)) };
+			EXPECT_EQ(world.SelectedNames(), name);
+			EXPECT_TRUE(world.Browser.GetPane().IsItemFocused()) << path << " " << size;
+			EXPECT_EQ(enter(), name) << path << " " << size;
+			EXPECT_EQ(world.SelectedNames(), name) << "it is still there";
+			ImGuiWindow* const window = ImGui::FindWindowByName("the browser");
+			ASSERT_NE(window, nullptr);
+			ImGui::FocusWindow(window);
+			ImGui::SetNavID(window->GetID("##back"), ImGuiNavLayer_Main, 0u, ImRect());
+			world.Run();
+		}
+	}
+	// A folder is gone into, and the first thing in it has the keyboard, as when it is opened.
+	show(kModels);
+	EXPECT_EQ(world.Browser.GetSearch().Folder, kModels);
+	EXPECT_TRUE(world.Browser.GetPane().IsItemFocused());
+}
+
+// What is shown may be listed some frames later only.
+TEST(AssetBrowserTest, WhoeverWentOnElsewhereKeepsTheKeyboard)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	const std::function<void()> content = world.DrawContent;
+	world.DrawContent = [&]
+	{
+		content();
+		ImGui::SetNextWindowPos(ImVec2(1000.0f, 0.0f));
+		ImGui::Begin("elsewhere", nullptr, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
+		(void)ImGui::Button("a button");
+		ImGui::End();
+	};
+	world.Run(2u);
+	const auto show = [&] (FStringView Path, const char* Window)
+	{
+		world.WithHost([&] (const ui::AssetBrowserHost_H& Host) { world.Browser.Show(world.EntryOf(Path), Host); });
+		ImGui::SetWindowFocus(Window);
+		world.Run(5u);
+		EXPECT_EQ(world.SelectedNames(), (Names_T { world.NameOf(world.IdOf(Path)) }));
+	};
+	show(kRock2, "Панель");
+	EXPECT_TRUE(world.Browser.GetPane().IsItemFocused());
+	show("/Project/Models/Crate.gltf", "elsewhere");
+	EXPECT_FALSE(world.Browser.GetPane().IsItemFocused());
+	EXPECT_EQ(ImGui::GetCurrentContext()->NavWindow, ImGui::FindWindowByName("elsewhere"));
+}
+
 TEST(AssetBrowserTest, AnArrowNamesTheKeyThatIsBoundToIt)
 {
 	FRT_TEST_MEMORY_POOL();
