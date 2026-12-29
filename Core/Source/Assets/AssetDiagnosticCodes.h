@@ -32,7 +32,7 @@
  *	META008  a meta missing and not restorable from a verified copy
  *	META009  an orphan meta that matches a new file by content, outside the move window (a relink suggestion)
  *	VCS001   CRLF in a hashed FRT text file
- *	VCS002   the VCS refused a write; the command wrote nothing
+ *	VCS002   the VCS refused a write; its operation wrote nothing, unless the message says otherwise
  *	VCS003   an asset and its meta tracked differently ("generated locally: commit it")
  *	VCS004   a Git LFS pointer file where a source is expected
  *	MIG001   project content format behind the engine: Schemas/Migrations.yml misses a step (or ahead: a newer engine's)
