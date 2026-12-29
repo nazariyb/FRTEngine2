@@ -3654,10 +3654,11 @@ the slider's left end, as a list. The README's table of the editor's keys has it
   minute is nobody's new name. The folder that is shown, the open ones, the selected ones, a name that is being typed and
   the folder for which files are being picked go along (`FollowStep` in `Assets/Browsing/FolderSteps.h`).
 - **Drags** say what the release would do ("Move 3 assets to /Project/Props", with Ctrl "Duplicate ..."), or why it does
-  nothing. A drag between two owners (the project and the engine) is always a copy. A copy comes to where it was let go,
-  under its own name or the next free one. More than 20 assets, or a folder, go through the Move dialog; where files that
-  the asset uses by path would stay behind, it names them and says how many "Move together" takes along. Files from the
-  Explorer are imported; those that already lie in the project are moved.
+  nothing. Nothing is moved between the project and the engine: such a drag is refused without Ctrl, and with Ctrl it
+  copies. Into a folder that is read-only neither works. A copy comes to where it was let go, under its own name or the
+  next free one. More than 20 assets, or a folder, go through the Move dialog; where files that the asset uses by path
+  would stay behind, it names them and says how many "Move together" takes along. Files from the Explorer are imported;
+  those that already lie in the project are moved.
 - **The letter on a tile** is the state of the source and its `.meta` together, as `$Vcs` says it. It comes with the next
   answer of version control, at most one in `VcsSettleMs`, so after a command, and longer after a row of them, it can be
   the one from before.
