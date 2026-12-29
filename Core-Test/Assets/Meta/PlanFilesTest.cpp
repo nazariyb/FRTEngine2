@@ -127,6 +127,15 @@ void ExpectNoted (const AssetCommandOutcome_D& Outcome, FStringView Note)
 }
 
 
+// The meta of the asset Number as a merge leaves it whose two sides changed the labels.
+FString MakeConflictedMeta (uint8 Number)
+{
+	return FString::Format(
+		"FormatVersion: 1\nGuid: {}\nLabels:\n<<<<<<< HEAD\n  - Наша\n=======\n  - Їхня\n>>>>>>> гілка\n",
+		MakeId(Number).ToString());
+}
+
+
 // The planner of Command's kind, for a test that has to stand between it and the operation.
 bool PlanFiles (
 	const FileWorld_T& World,
@@ -853,6 +862,76 @@ TEST(PlanFilesTest, ARenamedPrimaryAssetIsStillFoundByItsOldName)
 	EXPECT_EQ(DescribeDifference(before, world.Capture()), "") << "both lists are empty";
 }
 
+// In the middle of a merge a meta still has the markers of both sides: no command writes or moves it, or its file, or a folder
+// that it lies in, and whatever else the command names goes all the same. A deletion takes the file away, which ends the
+// conflict too. (Fails when the meta moves with its markers: the old path is recorded nowhere.)
+TEST(PlanFilesTest, WhatHasAConflictInItsMetaStaysAndTheOthersGo)
+{
+	FileWorld_T world("Злиття");
+	world.WriteProject();
+	const FString bow = "/Project/Зброя/Лук.frt";
+	world.Tree.Write(bow + ".meta", MakeConflictedMeta(4u));
+	world.Open();
+	const Files_D before = world.Capture();
+	constexpr FStringLiteral kWhy = "Лук.frt.meta has merge conflicts: resolve them first";
+	SAssetCommand label = MakeCommand(AssetCommandKind_E::SetMeta, { OfPath(bow) });
+	label.Edit.Op = reflect::EReflectedEditOp::AddKey;
+	label.Edit.FieldPath = "Labels.Нова";
+	const std::pair<const char*, SAssetCommand> alone[] = {
+		{ "move", MakeCommand(AssetCommandKind_E::Move, { OfPath(bow, "/Project/Нове/Лук.frt") }) },
+		{ "rename", MakeCommand(AssetCommandKind_E::Move, { OfPath(bow, "/Project/Зброя/Сагайдак.frt") }) },
+		{ "folder", MakeCommand(AssetCommandKind_E::Move, { OfPath("/Project/Зброя", "/Project/Нове/Зброя") }) },
+		{ "copy", MakeCommand(AssetCommandKind_E::Duplicate, { OfPath(bow) }) },
+		{ "copy of the folder", MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Project/Зброя") }) },
+		{ "label", label }
+	};
+	for (const auto& [name, command] : alone)
+	{
+		SCOPED_TRACE(name);
+		const AssetCommandPlan_D plan = world.Plan(command);
+		ASSERT_EQ(plan.Refusals.size(), 1u) << world.Describe(plan).CStr();
+		EXPECT_EQ(plan.Refusals[0].Message, kWhy);
+		EXPECT_EQ(world.Run(command).State, AssetCommandState_E::Refused);
+		EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+	}
+
+	const auto expectNote = [&] (const AssetCommandOutcome_D& Outcome, FStringView Left)
+	{
+		const FString note = FString::Format("{}. {} is left out", kWhy, Left);
+		EXPECT_EQ(Outcome.State, AssetCommandState_E::Applied) << world.Describe(Outcome).CStr();
+		EXPECT_TRUE(Outcome.Text.Contains(FString::Format(" Note: {}.", note))) << Outcome.Text.CStr();
+	};
+	expectNote(
+		world.Run(MakeCommand(
+			AssetCommandKind_E::Move,
+			{ OfPath(bow, "/Project/Нове/Лук.frt"), OfAsset(1u, "/Project/Нове/Дерево.png") })),
+		"Лук.frt");
+	EXPECT_EQ(world.MetaOf("/Project/Нове/Дерево.png").Guid, MakeId(1u));
+	EXPECT_EQ(world.Tree.Read(bow + ".meta"), MakeConflictedMeta(4u));
+	world.Undo();
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+	expectNote(
+		world.Run(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Project/Зброя"), OfAsset(1u) })), "Зброя");
+	EXPECT_TRUE(world.Tree.Exists("/Project/Дерево_1.png"));
+	EXPECT_FALSE(world.Tree.Exists("/Project/Зброя_1"));
+	world.Undo();
+	label.Items = { OfPath(bow), OfAsset(1u) };
+	expectNote(world.Run(label), "Лук.frt");
+	EXPECT_EQ(world.MetaOf("/Project/Дерево.png").Labels, std::vector<FString> { "Нова" });
+	EXPECT_EQ(world.Tree.Read(bow + ".meta"), MakeConflictedMeta(4u));
+	world.Undo();
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+
+	EXPECT_TRUE(world.Plan(MakeCommand(AssetCommandKind_E::Delete, { OfPath(bow) })).Refusals.empty());
+	// One that comes from outside with a meta in that state stays outside.
+	const FString picture = world.WriteOutside("Клен.png", MakePngText(70u));
+	(void)world.WriteOutside("Клен.png.meta", MakeConflictedMeta(9u));
+	const AssetCommandPlan_D import =
+		world.Plan(MakeCommand(AssetCommandKind_E::Import, { OfPath(picture, "/Project/Клен.png") }));
+	ASSERT_EQ(import.Refusals.size(), 1u);
+	EXPECT_EQ(import.Refusals[0].Message, "Клен.png.meta has merge conflicts: resolve them first");
+}
+
 // Another asset that had the name too: the plan says what NAME003 will.
 TEST(PlanFilesTest, AMoveSaysWhenAnotherAssetHadTheNameToo)
 {
@@ -1223,7 +1302,7 @@ TEST(PlanFilesTest, ACopyThatCannotSayWhatItIsIsRefusedAndOneThatCannotBeChanged
 	FileWorld_T world("Зламані копії");
 	world.WriteProject();
 	world.Tree.Write("/Project/Зламане/а.png", MakePngText(1u));
-	world.Tree.Write("/Project/Зламане/а.png.meta", "<<<<<<< HEAD\nFormatVersion: 1\n");
+	world.Tree.Write("/Project/Зламане/а.png.meta", "FormatVersion: 1\nLabels: [ 1\n");
 	world.Tree.Write("/Project/Новіше/б.png", MakePngText(2u));
 	world.Tree.Write(
 		"/Project/Новіше/б.png.meta", FString::Format("FormatVersion: 99\nGuid: {}\n", MakeId(20u).ToString()));

@@ -603,8 +603,10 @@ protected:
 		if (parsed.State != EMetaParseState::Ok || parsed.bNewerFormat)
 		{
 			const auto why = std::ranges::find(parsed.Diagnostics, Meta004, &SDiagnostic::Code);
-			OutWhy = parsed.bNewerFormat
-				? FString::Format("'{}': {}", ToDisplayText(meta.Path), kNewerEngine)
+			OutWhy = parsed.bNewerFormat ? FString::Format("'{}': {}", ToDisplayText(meta.Path), kNewerEngine)
+				: FindConflictLine(*bytes) != 0u
+					? FString::Format(
+						"{} has merge conflicts: resolve them first", ToDisplayText(GetMountPathLeaf(meta.Path)))
 				: FString::Format(
 					"'{}' is broken: {}", ToDisplayText(meta.Path),
 					why != parsed.Diagnostics.end() ? why->Message : FString("it cannot be read"));

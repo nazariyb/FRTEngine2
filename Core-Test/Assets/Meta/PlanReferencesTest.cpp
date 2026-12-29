@@ -285,11 +285,14 @@ TEST(ConsolidateTest, ACodeUseOfARowThatTheOtherLacksRefusesIt)
 
 TEST(ConsolidateTest, ABrokenOrNewerMetaOfEitherRefusesItBeforeTheFirstWrite)
 {
+	constexpr FStringLiteral kNewer = "a newer engine wrote it";
+	constexpr FStringLiteral kBroken = "is broken";
+	constexpr FStringLiteral kMerged = " has merge conflicts: resolve them first";
 	for (const FStringView which : { "Арт/Стара.png", "Арт/Нова.png" })
 	{
-		for (const bool bNewer : { false, true })
+		for (const FStringView why : { kNewer.View(), kBroken.View(), kMerged.View() })
 		{
-			SCOPED_TRACE(FString::Format("{} {}", which, bNewer ? "newer" : "broken").CStr());
+			SCOPED_TRACE(FString::Format("{} {}", which, why).CStr());
 			ReferenceWorld_T world("Зламана");
 			WritePictures(world);
 			world.Open();
@@ -297,10 +300,13 @@ TEST(ConsolidateTest, ABrokenOrNewerMetaOfEitherRefusesItBeforeTheFirstWrite)
 			const FString meta = GetMetaPath(which);
 			const FString text = world.Read(meta);
 			world.Tree.WriteProjectContent(
-				meta, bNewer ? text.Replace("FormatVersion: 1", "FormatVersion: 99") : text + "<<<<<<< HEAD\n");
+				meta,
+				why == kNewer
+					? text.Replace("FormatVersion: 1", "FormatVersion: 99")
+					: text + (why == kBroken ? "Labels: [ 1\n" : "<<<<<<< HEAD\n"));
 			const FString refusal = RefusalOf(world, MakeConsolidate(kGuidB, kGuidA));
-			EXPECT_TRUE(refusal.Contains(meta)) << refusal.CStr();
-			EXPECT_TRUE(refusal.Contains(bNewer ? "a newer engine wrote it" : "is broken")) << refusal.CStr();
+			EXPECT_TRUE(refusal.Contains(why == kMerged ? GetMountPathLeaf(meta) : meta.View())) << refusal.CStr();
+			EXPECT_TRUE(refusal.Contains(why)) << refusal.CStr();
 		}
 	}
 }
