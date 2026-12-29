@@ -103,7 +103,7 @@ void EditorDialogs_T::DrawAssetToOpen (
 
 void EditorDialogs_T::Draw (const EditorContext_H& Context)
 {
-	const bool bUnattended = platform::IsUnattended();
+	const bool bUnattended = !bAttended && platform::IsUnattended();
 	CommandDialogsHost_H host;
 	host.Seconds = ImGui::GetTime();
 	if (assets::AssetCommands_T* const commands = Context.Commands)

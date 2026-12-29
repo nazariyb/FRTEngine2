@@ -1728,36 +1728,30 @@ void BrowserSmoke_T::AddKeysBesideDialogs ()
 		"browser dialog",
 		[this] { return FString::Format("Delete left {} alone while a dialog was open", PathOf(Other)); });
 
-	// Nobody can type into the editor's own picker here: a scripted run draws a dialog and takes the answer it was given. So
-	// its key opens it, and a picker of the run's own is typed in.
 	const auto isOpen = [this] (const SAssetId& Asset)
 	{
 		return Editor.GetInspector().GetTarget().Id == Asset && Editor.GetInspector().GetAccess() != nullptr;
 	};
-	Do("browser open: what Ctrl+T is to pick", [this]
+	Do("browser open: the dialogs wait for keys", [this]
 	{
 		Want(Editor.GetInspector().GetTarget().Id != Made, "the asset was open already");
-		Context.Dialogs.Answer({ .Button = "Open", .Picked = Made });
+		Context.Dialogs.SetAttended(true);
 	});
 	Press(
-		"browser open: Ctrl+T opens it", kT, true,
-		[this, isOpen] { return !Context.Dialogs.HasAnswer() && isOpen(Made) && IsQuiet(); });
-	OpenPicker("browser open: a picker is drawn", reflect::InvalidTypeId, [] { return ImGui::GetIO().WantTextInput; });
-	Type("browser open: a name is typed in it", "M_Picked", [this] { return Picker->GetMarked() == Other; });
+		"browser open: Ctrl+T opens the picker, whose field has the keyboard", kT, true,
+		[this] { return Context.Dialogs.GetAssetToOpen().IsOpen() && ImGui::GetIO().WantTextInput; });
+	Type(
+		"browser open: a name is typed in it", "M_Keys",
+		[this] { return Context.Dialogs.GetAssetToOpen().GetMarked() == Made; });
 	Shoot("BrowserOpen.png");
-	Press("browser open: Enter picks it", kEnter, false, [this] { return Picked.has_value(); }, [this]
-	{
-		Want(Picked->Asset == Other && !Picked->bShow, "it picked something else");
-		Context.Panels.OpenAsset({ Picked->Asset, {} });
-	});
-	Do("browser open: it is open", {}, [this, isOpen] { return isOpen(Other) && IsQuiet(); });
+	Press(
+		"browser open: Enter opens what is marked", kEnter, false,
+		[this, isOpen] { return !Context.Dialogs.GetAssetToOpen().IsOpen() && isOpen(Made) && IsQuiet(); },
+		[this] { Context.Dialogs.SetAttended(false); });
 	Report("browser open", [this]
 	{
-		return FString::Format(
-			"Ctrl+T opened {}, the answer it was given, and a name and Enter in a picker of the run's own {}",
-			PathOf(Made), assets::GetMountPathLeaf(PathOf(Other)));
+		return FString::Format("Ctrl+T, a name and Enter in the editor's own picker opened {}", PathOf(Made));
 	});
-	ClosePicker();
 }
 
 void BrowserSmoke_T::OpenAndEdit (FStringLiteral Part, std::function<SAssetId()> Asset)

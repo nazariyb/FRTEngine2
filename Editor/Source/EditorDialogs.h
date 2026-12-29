@@ -47,6 +47,10 @@ public:
 	void Answer (DialogAnswer_D NextAnswer);
 	// Whether an answer waits for a dialog. What a scripted run asks only when it is answered looks here first.
 	[[nodiscard]] bool HasAnswer () const noexcept { return Questions.HasAnswer(); }
+	// In a scripted run: whether the dialogs wait for keys and the mouse, as anybody's do, and take no answers.
+	void SetAttended (bool bInAttended) noexcept { bAttended = bInAttended; }
+	// For the steps of a scripted run: the window that Ctrl+T opens.
+	[[nodiscard]] const ui::AssetPicker_T& GetAssetToOpen () const noexcept { return AssetToOpen; }
 	// One is shown or waits: it has all keys.
 	[[nodiscard]] bool IsOpen () const noexcept { return Questions.IsOpen() || AssetToOpen.IsOpen(); }
 	// Whether a command that came through Open is not submitted or given up yet, asked about or still being planned.
@@ -63,5 +67,6 @@ private:
 	DialogQueue_T Questions;
 	CommandDialogs_T Commands;
 	ui::AssetPicker_T AssetToOpen;
+	bool bAttended = false;
 };
 }
