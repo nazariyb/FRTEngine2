@@ -686,8 +686,7 @@ TEST(DocumentWriters, ADedupeRewritesItsDocumentLosersWithTheBatchsMapAndLeavesT
 	const FString rewritten = tree.Read("Weapons2/A.frt");
 	EXPECT_EQ(rewritten, a.Replace(GuidB, copyB.ToString()))
 		<< "only the GUID of the reference changes: " << rewritten.CStr();
-	EXPECT_TRUE(rewritten.Contains("hint: /Project/Weapons/B.frt"))
-		<< "the hint stays as read (`fix-hints` refreshes it)";
+	EXPECT_TRUE(rewritten.Contains("hint: /Project/Weapons/B.frt")) << "what stands beside the GUID stays as read";
 	EXPECT_EQ(tree.Read("Weapons2/B.frt"), b) << "nothing in B names a GUID of the batch";
 	EXPECT_EQ(rig.CountWrites(tree.Vcs("Weapons2/A.frt")), 1u) << "checked out through the provider";
 	EXPECT_EQ(rig.CountWrites(tree.Vcs("Weapons/A.frt")), 0u);

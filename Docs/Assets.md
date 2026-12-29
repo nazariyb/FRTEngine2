@@ -3690,8 +3690,8 @@ the slider's left end, as a list. The README's table of the editor's keys has it
   Nothing of it is written in a scripted run.
 - **"Explain settings"** shows where each import setting of a file comes from: the engine's default, a rule with its file
   and line, or the `.meta` (`Assets/Browsing/SettingsReport.h`; `FRT.bat assets explain` prints the same).
-- **"Copy C++ reference"** gives the `FRT_ASSET` for the source code, with the GUID, or with the path alone, which
-  `REF010` then warns about.
+- **"Copy C++ reference (with GUID)"** gives the `FRT_ASSET` for the source code. "Copy C++ reference (path only)" gives
+  the one with the path alone, which `REF010` then warns about.
 
 The folder tree and its counts are made on a worker, once for a revision (`FolderTreeFeed_T`); the panel draws the last
 one until the next is there. It polls `GetRevision()` once a frame, and its lines are copies, never record ids that
