@@ -3646,7 +3646,7 @@ on a source file it cannot read, whatever `Validation:` says; everywhere else th
 
 The fix-it of `REF010` and `REF006` (`AssetCommandKind_E::PinCodeUse`, `scan-code --fix`) writes the right GUID and path
 into the macro and no other byte of the file, while the file still has the content that the scan read; a read-only file is
-refused. It is no operation of the journal and has no undo here: undo it in your code editor. A use that no GUID can name
+refused. Where the GUID is right already, only the path is written, and the button and the line of the commands say so. It is no operation of the journal and has no undo here: undo it in your code editor. A use that no GUID can name
 (yet) stays as it is, and so does one of `REF008`: what that shall name only a person can say.
 
 ### How a reference is rewritten
@@ -3813,7 +3813,7 @@ end. A cook in a terminal is noticed within some seconds.
 | `REF001` | `Use <name>` or "Use the asset at that path", up to three assets that the reference may have meant and that the field takes; "Clear" |
 | `REF005` | "Confirm rename...", or for a model's image that lives in a file of its own "Use the file". The rename of a part that the settings of the file make (`variant:`) cannot be confirmed |
 | `REF002` | "Pin row", or "Clear" where the row is gone for good; for a CSV table "Confirm rename..." |
-| `REF006`, `REF010` | "Refresh its references"; for a reference by a path without an id "Write its id and path"; in the source code "Write its GUID" |
+| `REF006`, `REF010` | "Refresh its references"; for a reference by a path without an id "Write its id and path"; in the source code "Write its GUID", or "Write its path" where the GUID is right |
 | `TYPE003` | "Drop the field", or "Copy the line for the code" (`meta::FormerNames`) |
 | `NAME003` | `Drop <name>`, the former name |
 | `PATH001`, `PATH002` | `Rename to <name>`, a free one that every platform takes |

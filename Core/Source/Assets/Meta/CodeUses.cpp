@@ -478,6 +478,7 @@ CodePinResult_D PinCodeUses (const CRegistryView& View, std::span<const CodePin_
 		files[pin.Use.File].push_back(PlannedPin_D { &pin, {}, {} });
 	}
 	std::vector<FString> written;
+	bool bOnlyPaths = true;
 	for (auto& [name, pins] : files)
 	{
 		std::vector<SDiagnostic> refused;
@@ -499,6 +500,8 @@ CodePinResult_D PinCodeUses (const CRegistryView& View, std::span<const CodePin_
 		if (result.Pinned.size() > pinned)
 		{
 			written.emplace_back(GetMountPathLeaf(name));
+			bOnlyPaths = bOnlyPaths
+				&& std::ranges::all_of(pins, [] (const PlannedPin_D& Pin) { return Pin.Pin->Use.Guid == Pin.Guid; });
 		}
 		for (SDiagnostic& problem : refused)
 		{
@@ -511,7 +514,10 @@ CodePinResult_D PinCodeUses (const CRegistryView& View, std::span<const CodePin_
 	}
 	if (!written.empty() && !bDryRun)
 	{
-		result.Notice = FString::Format("{} written: undo it in your code editor", FString::Join(written, ", "));
+		const FString names = FString::Join(written, ", ");
+		result.Notice = bOnlyPaths
+			? FString::Format("Wrote the new path into {}: undo it in your code editor", names)
+			: FString::Format("{} written: undo it in your code editor", names);
 	}
 	return result;
 }
