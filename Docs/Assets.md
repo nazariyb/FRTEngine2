@@ -3468,6 +3468,10 @@ a crash the next start finishes the operation; each step can run twice without h
   now; whether the volume of each deleted file has a Recycle Bin and the file fits into it; whether a new path is short
   enough for the Recycle Bin (259 characters on Windows); whether the operation fits into the journal. One "no" refuses
   the operation and names the file. A file whose path is past the limit already may be moved, and gets its meta.
+- **While it writes** no scan of the registry begins, since one would find assets gone that are only on their way. The
+  operation asks for a scan of all its folders when it is over, and those that waited are put in order with them. So the
+  browser shows nothing of a long operation, nor of another change on disk, before its end; the status bar counts its
+  files.
 - **A version control system that does not add the new files** does not stop the operation: it is done, and `VCS003` names
   the first file and the number of the others, with the system's own message.
 - **An operation that cannot be finished** is listed in the Asset problems panel with its reason. "Retry" runs the rest
@@ -4791,6 +4795,18 @@ through Git and then through None, each on a fresh copy: there the smoke test al
 provider), plays, stops and plays again, and exits with its payloads released (verification V19, V20, V22). Since M7
 every scratch run also edits a material in the inspector ("The inspector (M6)"): the unsaved edit, Undo, then Redo and
 Save, which the Git run's `git diff` confirms.
+
+After its other steps the smoke test works in the Content Browser (`Editor/Source/SmokeBrowser.cpp`). In a project that
+is only read it draws a folder, a search and two pickers, opens an asset, and checks that no file of the project, of
+what the editor remembers of it (`Local/Editor`) or of the engine's content is new, gone or written. On a scratch copy
+with `-Editor:SmokeTestEdits=1` it creates, imports, renames, moves, replaces, duplicates, deletes and undoes by
+commands whose dialogs get their answers beforehand, and compares the bytes of every file of the project's content after
+each undo. It then renames, drags and opens by keys and mouse messages posted to the editor's own window, and closes the
+editor twice: a save that is refused keeps it open, and "Discard all and close" ends the run with exit code 0.
+`-Editor:SmokeTestBrowser=1` runs these steps alone, and fails when the run may not write the copy or
+`Content/SmokeBrowser` is there already. What the commands delete goes to the copy's `Local/SmokeTest/Trash`, not to the
+Recycle Bin. A step that is not done in time says how things stand: the commands, the dialog, the mouse and the
+keyboard, what the browser shows, what is selected, and what is in the run's folder.
 
 ## Tool host, worker pool, derived-data cache, shader cache (M1)
 
