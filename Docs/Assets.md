@@ -3653,8 +3653,11 @@ the slider's left end, as a list. The README's table of the editor's keys has it
   after any word, so not while it is typed); one inside `or` or in brackets stays, the breadcrumb says "several folders",
   and nothing can be made there. "All" is above the mounts. While a search cannot be read, what the last one found stays
   listed.
-- **The order** is the list's own, until a search names one: `order:` comes first, and a click on a column takes it out of
-  the text again. A saved search brings its order as such a term, so the list's own order is there again after it.
+- **What opens.** Enter or a double click goes into a folder, opens a data asset or a material in the inspector, and
+  lists the rows of a table in the Data Browser. A file without a panel of its own, such as a texture or a model, does
+  not open: "its settings are in its .meta file for now".
+- **The order** is the list's own, until a search names one: `order:` comes first, and a click on a column takes it out
+  of the text again. A saved search brings its order as such a term, so the list's own order is there again after it.
 - **Selection is shared** with the inspector and the Data Browser (`Assets/Browsing/AssetSelection.h`). The release of the
   mouse selects, not the press, so an asset can be dragged into a field of the inspector while that shows something else.
   Keys and menus act on the pane with the focus, and only on what is shown: "3 selected (1 not shown)". A command for
@@ -3691,15 +3694,15 @@ the slider's left end, as a list. The README's table of the editor's keys has it
 
 The folder tree and its counts are made on a worker, once for a revision (`FolderTreeFeed_T`); the panel draws the last
 one until the next is there. It polls `GetRevision()` once a frame, and its lines are copies, never record ids that
-outlive a view. Content Browser, Data Browser, References and the table editor are tabs beside Asset problems, also in a
-layout that was saved before one of them existed. The smoke test checks what the browser finds with `type:Texture`
-against the registry's own answer (`[smoke] ok the Content Browser finds ...`).
+outlive a view. Content Browser, Data Browser and References are tabs beside Asset problems, also in a layout that was
+saved before one of them existed. The smoke test checks what the browser finds with `type:Texture` against the
+registry's own answer (`[smoke] ok the Content Browser finds ...`).
 
 ### Picking an asset, and references in the inspector
 
-- **Ctrl+T opens any asset**: type a part of its name, Enter opens it, Ctrl+Enter shows it in the Content Browser. The
-  picker (`UI/Assets/AssetPicker.h`) takes the same text as every other search field and lists the assets that were
-  picked last above all others.
+- **Ctrl+T opens any asset**: type a part of its name, Enter opens it, Ctrl+Enter shows it in the Content Browser, and
+  so does Enter for one without a panel of its own. The picker (`UI/Assets/AssetPicker.h`) takes the same text as every
+  other search field and lists the assets that were picked last above all others.
 - **A reference is one line** in the inspector (`UI/Assets/ReferenceCell.h`): the picture, the name and the type of what
   it leads to. A click opens the picker, with only what the field takes; the arrow goes to the asset, the cross clears
   the field. An asset can be dropped on it, Ctrl+C and Ctrl+V copy and paste a reference, and Ctrl+click turns the line
@@ -3724,9 +3727,11 @@ end. A cook in a terminal is noticed within some seconds.
   137 files). An operation that did not end stands first, then the groups with an error, with a warning, and the rest;
   within each by path, those of a cause last. A group stays open or closed as the user left it, whatever the filter
   leaves of it.
-- **"Go to"** (Enter, a double click) opens the asset, the row or the table at the field of the problem. The Content
-  Browser comes to the front only for what has no panel of its own: a texture, a folder (that one is opened), a file
-  that is gone (its folder). "Show in the browser" and all buttons of the line are in its menu too.
+- **"Go to"** (Enter, a double click) opens the asset or the row of the problem in the inspector, a table as a list of
+  its rows in the Data Browser, and a source or rule file in the program that the system has for it. The inspector does
+  not scroll to the field: the line of the problem names it. The Content Browser comes to the front only for what has no
+  panel of its own: a texture, a folder (that one is opened), a file that is gone (its folder). "Show in the browser"
+  and all buttons of the line are in its menu too.
 - **Each fix-it is a command** of the table in "What each command writes", so it can be undone where that says so:
   "Clear" is an edit, "Rename to <name>" a move, "Pin row" a repair (`GetProblemFixIts`; nothing is stored on a
   diagnostic). One that asks nothing is submitted at once; the line says "fixing..." until a newer list no longer has
