@@ -299,6 +299,7 @@ struct SBuildStepProblem
 struct RebuildResult_D
 {
 	bool bDone = false;                  // false: it runs still, or the ticket is not known
+	bool bUnknown = false;               // no Rebuild has the ticket, or its result is forgotten: it will never be done
 	bool bIdentical = false;             // the new bytes are the stored ones, of every step it built
 	uint32 Milliseconds = 0u;            // in the builders (the importer's Translate included), without the waits
 	std::vector<SDiagnostic> Problems;   // BUILD002 for bytes that differ, or what made the build fail; the errors first
@@ -445,7 +446,8 @@ public:
 	 * or the service has quiesced.
 	 */
 	uint64 Rebuild (SAssetId64 Id);
-	// The newest 64 results are kept.
+	// A result stays until it was read here once it was done, then as one of the newest 64. Of those that nobody reads the
+	// newest 1024 stay.
 	[[nodiscard]] RebuildResult_D GetRebuildResult (uint64 Ticket) const;
 	// Of the newest revision given to RunTransient, never of the stored output behind it. The problems have the severities
 	// their builder gave them (GetBuildProblems: the folder's).

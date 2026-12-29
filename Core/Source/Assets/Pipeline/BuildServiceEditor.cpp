@@ -191,9 +191,16 @@ uint64 CBuildService::Rebuild (SAssetId64 Id)
 RebuildResult_D CBuildService::GetRebuildResult (uint64 Ticket) const
 {
 	const auto rebuild = Impl->Rebuilds.find(Ticket);
-	return rebuild != Impl->Rebuilds.end() && rebuild->second.Result.bDone
-		? rebuild->second.Result
-		: RebuildResult_D {};
+	if (rebuild == Impl->Rebuilds.end())
+	{
+		return RebuildResult_D { .bUnknown = true };
+	}
+	if (!rebuild->second.Result.bDone)
+	{
+		return {};
+	}
+	rebuild->second.bRead = true;
+	return rebuild->second.Result;
 }
 
 bool CBuildService::SImpl::StartRebuildStep (uint64 Ticket, FString& OutWhy)
@@ -345,11 +352,24 @@ void CBuildService::SImpl::FinishRebuild (uint64 Ticket, std::span<const Failure
 	log::Info(
 		log::Assets, "rebuild of {}: {}, {} ms", assetMountPath,
 		result.bIdentical ? "identical" : bFailed ? "failed" : "stored anew", result.Milliseconds);
-	// The askers read a result soon; what an old ticket found is forgotten.
-	constexpr size_t kKeptResults = 64u;
-	for (auto it = Rebuilds.begin(); it != Rebuilds.end() && Rebuilds.size() > kKeptResults;)
+	// What was read is forgotten soon. Any number of rebuilds may end before somebody looks for the first of them, so that one
+	// which nobody has read goes only when so many are left that nobody can be waiting for them.
+	constexpr size_t kKeptRead = 64u;
+	constexpr size_t kKeptUnread = 1024u;
+	for (const bool bRead : { true, false })
 	{
-		it = it->second.Result.bDone && it->first != Ticket ? Rebuilds.erase(it) : std::next(it);
+		const auto isDone = [bRead] (const auto& Entry)
+		{
+			return Entry.second.Result.bDone && Entry.second.bRead == bRead;
+		};
+		const size_t kept = bRead ? kKeptRead : kKeptUnread;
+		size_t count = static_cast<size_t>(std::count_if(Rebuilds.begin(), Rebuilds.end(), isDone));
+		for (auto it = Rebuilds.begin(); it != Rebuilds.end() && count > kept;)
+		{
+			const bool bForgotten = isDone(*it) && it->first != Ticket;
+			it = bForgotten ? Rebuilds.erase(it) : std::next(it);
+			count -= bForgotten ? 1u : 0u;
+		}
 	}
 }
 

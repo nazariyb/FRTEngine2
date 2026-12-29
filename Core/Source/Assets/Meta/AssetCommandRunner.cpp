@@ -55,7 +55,7 @@ constexpr FStringView kClosing = "the project is closing";
 constexpr FStringView kUnsaved = "it has unsaved changes: save them first, or revert them";
 // How somebody goes on with an operation that cannot.
 constexpr FStringView kWayOut = "\"Retry\" or \"Abandon\" in the Asset problems panel";
-// Of the newest 64 results that the build service keeps.
+// How many rebuilds a command has the build service know of at a time.
 constexpr size_t kMaxRebuildsAtOnce = 32u;
 // How long a plan waits for the files that the registry still reads: whoever asked sees nothing before it is made.
 constexpr double kMaxPlanWaitSeconds = 1.0;
@@ -2859,6 +2859,18 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			const RebuildResult_D result =
 				Rebuild.Ticket != 0u ? Desc.BuildService->GetRebuildResult(Rebuild.Ticket) : RebuildResult_D {};
+			if (result.bUnknown)
+			{
+				SAssetData data;
+				const CRegistryView& view = Desc.Registry->Live();
+				if (const std::optional<SRecordId> record = view.Find(Rebuild.Asset); record.has_value())
+				{
+					(void)view.GetRecord(*record, data);
+				}
+				++Ticket.Outcome.FilesDone;
+				AddProblem(Ticket, data.MountPath, "nobody knows any more what came of its build: try again");
+				return true;
+			}
 			if (!result.bDone)
 			{
 				return false;

@@ -974,10 +974,11 @@ struct CBuildService::SImpl
 		uint32 RepairRetries = 0u;
 		double Milliseconds = 0.0;
 		RebuildResult_D Result;
+		bool bRead = false;   // Result was handed out when it was done
 	};
 
 
-	std::map<uint64, RebuildRequest_D> Rebuilds;   // by ticket: the open ones and the latest that are done
+	std::map<uint64, RebuildRequest_D> Rebuilds;   // by ticket: the open ones, and of those that are done GetRebuildResult's
 	uint64 RebuildTickets = 0u;
 
 	// Requests the next step of the Rebuild Ticket, beside whatever answers the step's own key. False when none can be, with
