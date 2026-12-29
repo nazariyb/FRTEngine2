@@ -96,8 +96,9 @@
  *   later Run finishes it by itself, only RollForward and Abandon, when a person asks for them.
  * No file is lost to it: what the op had moved, and the VCS took away without having it, is put back at its new place from
  * the second name that it has in the op's undo folder (OpUndo.h). That is looked at when the op stops, and behind its last
- * step when the VCS has written anything since a second before the first one. A move that fails because of such a command is
- * tried again; one that fails for any other reason goes back, as ever.
+ * step when the VCS has written anything since a second before the first one; later only for an op that stopped or ended
+ * while the VCS was at work. What goes from an op that waits for a person, that person took away, and it stays away. A move
+ * that fails because of such a command is tried again; one that fails for any other reason goes back, as ever.
  *
  * Edit [31]'s TakeOwnership(Root) (the Owner.lock, then RollForward, shared by CEngine and AssetTool) is F4's, which wires
  * the hosts; since Run settles the journal itself, it is what lets a host finish an op at start-up rather than at its

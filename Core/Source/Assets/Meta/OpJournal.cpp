@@ -193,26 +193,38 @@ std::optional<SGuid> DecodeEnd (std::span<const uint8> Payload)
 	return id;
 }
 
-// Hold: format, op id, the reason.
-std::vector<uint8> EncodeHoldPayload (const SGuid& OpId, FStringView Why)
+
+// Hold: format, op id, the reason, whether what is missing had been looked for.
+struct HoldNote_D
+{
+	FString Why;
+	bool bLooked = false;
+};
+
+
+std::vector<uint8> EncodeHoldPayload (const SGuid& OpId, FStringView Why, bool bLooked)
 {
 	std::vector<uint8> payload;
 	payload.push_back(PayloadFormat);
 	AppendGuid(payload, OpId);
 	binary::AppendText(payload, Why);
+	payload.push_back(bLooked ? 1u : 0u);
 	return payload;
 }
 
-std::optional<FString> DecodeHold (std::span<const uint8> Payload, const SGuid& OpId)
+std::optional<HoldNote_D> DecodeHold (std::span<const uint8> Payload, const SGuid& OpId)
 {
 	binary::CByteReader reader(Payload);
 	SGuid id;
-	FString why;
-	if (!ReadFormat(reader) || !ReadGuid(reader, id) || id != OpId || !reader.ReadText(why) || !reader.IsAtEnd())
+	HoldNote_D note;
+	uint8 looked = 0u;
+	if (!ReadFormat(reader) || !ReadGuid(reader, id) || id != OpId || !reader.ReadText(note.Why)
+		|| !reader.ReadU8(looked) || looked > 1u || !reader.IsAtEnd())
 	{
 		return std::nullopt;
 	}
-	return why;
+	note.bLooked = looked != 0u;
+	return note;
 }
 
 
@@ -419,6 +431,7 @@ bool ReadOpJournal (const std::filesystem::path& File, SOpJournalContents& Out, 
 		{
 			open = DecodeBegin(frame->Payload);
 			Out.Held.Clear();
+			Out.bLooked = false;
 			Out.Done.clear();
 			bShaped = open.has_value();
 		}
@@ -434,9 +447,13 @@ bool ReadOpJournal (const std::filesystem::path& File, SOpJournalContents& Out, 
 		}
 		else if (frame->Kind == kHoldKind && bWholeOp)
 		{
-			std::optional<FString> why = DecodeHold(frame->Payload, open->Entry.Op.Id);
-			bShaped = why.has_value();
-			Out.Held = bShaped ? std::move(*why) : std::move(Out.Held);
+			std::optional<HoldNote_D> note = DecodeHold(frame->Payload, open->Entry.Op.Id);
+			bShaped = note.has_value();
+			if (bShaped)
+			{
+				Out.Held = std::move(note->Why);
+				Out.bLooked = note->bLooked;
+			}
 		}
 		else if (frame->Kind == kDoneKind && bWholeOp)
 		{
@@ -455,6 +472,7 @@ bool ReadOpJournal (const std::filesystem::path& File, SOpJournalContents& Out, 
 			{
 				open.reset();
 				Out.Held.Clear();
+				Out.bLooked = false;
 				Out.Done.clear();
 				bShaped = true;
 			}
@@ -512,10 +530,10 @@ bool COpJournal::Note (const SGuid& OpId, size_t Step, bool bDone, FString* OutE
 	return AppendNote(bytes, OutError);
 }
 
-bool COpJournal::Hold (const SGuid& OpId, FStringView Why, FString* OutError)
+bool COpJournal::Hold (const SGuid& OpId, FStringView Why, bool bLooked, FString* OutError)
 {
 	std::vector<uint8> bytes;
-	record_frames::AppendFrame(bytes, kHoldKind, EncodeHoldPayload(OpId, Why));
+	record_frames::AppendFrame(bytes, kHoldKind, EncodeHoldPayload(OpId, Why, bLooked));
 	return AppendNote(bytes, OutError) && Writer.Flush(OutError);
 }
 

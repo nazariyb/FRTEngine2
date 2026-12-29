@@ -259,20 +259,22 @@ TEST_F(OpJournalTest, AHeldOpKeepsItsReasonUntilItEnds)
 		COpJournal journal(File);
 		ASSERT_TRUE(journal.Begin(entry, &error)) << error.CStr();
 		EXPECT_TRUE(ReadBack().Held.IsEmpty());
-		ASSERT_TRUE(journal.Hold(entry.Op.Id, "Git змінив файли", &error)) << error.CStr();
+		ASSERT_TRUE(journal.Hold(entry.Op.Id, "Git змінив файли", true, &error)) << error.CStr();
 	}
 	SOpJournalContents contents = ReadBack();
 	ASSERT_TRUE(contents.Unfinished.has_value());
 	ExpectSameEntry(*contents.Unfinished, entry);
 	EXPECT_EQ(contents.Held, "Git змінив файли");
+	EXPECT_TRUE(contents.bLooked);
 	EXPECT_FALSE(contents.bDroppedTail);
 
 	// By the next process too, which has not begun it.
 	{
 		COpJournal journal(File);
-		ASSERT_TRUE(journal.Hold(entry.Op.Id, "ще раз", &error)) << error.CStr();
+		ASSERT_TRUE(journal.Hold(entry.Op.Id, "ще раз", false, &error)) << error.CStr();
 	}
 	EXPECT_EQ(ReadBack().Held, "ще раз") << "the last one counts";
+	EXPECT_FALSE(ReadBack().bLooked);
 
 	std::vector<uint8> bytes = platform::ReadFileBytes(File).value_or(std::vector<uint8>());
 	ASSERT_GT(bytes.size(), 8u);
@@ -283,7 +285,7 @@ TEST_F(OpJournalTest, AHeldOpKeepsItsReasonUntilItEnds)
 	WriteLog(begun);
 	{
 		COpJournal journal(File);
-		ASSERT_TRUE(journal.Hold(other.Op.Id, "чужа", &error)) << error.CStr();
+		ASSERT_TRUE(journal.Hold(other.Op.Id, "чужа", true, &error)) << error.CStr();
 	}
 	const std::vector<uint8> held = platform::ReadFileBytes(File).value_or(std::vector<uint8>());
 	ASSERT_GT(held.size(), begun.size());
@@ -338,7 +340,7 @@ TEST_F(OpJournalTest, ADoneStepIsNotedUntilItIsUndone)
 	EXPECT_FALSE(contents.bDroppedTail);
 
 	// Beside the reason that it stopped for, in either order.
-	ASSERT_TRUE(journal.Hold(entry.Op.Id, "чому", &error)) << error.CStr();
+	ASSERT_TRUE(journal.Hold(entry.Op.Id, "чому", true, &error)) << error.CStr();
 	ASSERT_TRUE(journal.Note(entry.Op.Id, 3u, true, &error)) << error.CStr();
 	contents = ReadBack();
 	EXPECT_EQ(contents.Held, "чому");

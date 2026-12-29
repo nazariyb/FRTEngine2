@@ -446,6 +446,7 @@ struct CAssetWriter::SPlan
 	TStringMapIgnoreCase<size_t> Written;   // by the mount path of a write's or a copy's target: its step
 	TStringMapIgnoreCase<size_t> MovedBy;   // by a Move's ToPath: its step
 	FileHashes_T Hashes;
+	bool bLooked = false;                             // of a replay: what is missing of it now, somebody took away (SOpJournalContents)
 	std::vector<std::filesystem::path> MadeFolders;   // Execute: removed again when the op is given up
 	OpWatch_T* Watch = nullptr;                       // Execute's, while it runs
 
@@ -1152,7 +1153,7 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 				ToDisplayText(FString::FromPath(Journal.GetPath())), Plan.Entry.Op.Verb, ToDisplayText(error));
 		}
 	};
-	if (FString why = bReplay ? watch.PutBackOfEarlierRun() : FString(); !why.IsEmpty())
+	if (FString why = bReplay && !Plan.bLooked ? watch.PutBackOfEarlierRun() : FString(); !why.IsEmpty())
 	{
 		return Failure(std::move(why));
 	}
@@ -1285,7 +1286,7 @@ SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayW
 	{
 		Report.bAsksPerson = true;
 		FString error;
-		if (!Journal.Hold(Plan.Entry.Op.Id, why, &error))
+		if (!Journal.Hold(Plan.Entry.Op.Id, why, watch.HasLooked(), &error))
 		{
 			log::Warning(
 				log::Assets, "The operation journal '{}' does not say why '{}' stopped: {}",
@@ -2168,8 +2169,9 @@ bool CAssetWriter::FinishLogged (
 	}
 	if (!bAsked)
 	{
-		// What a command of the VCS took away behind the back of a process that has ended since is no reason to stop.
-		if (const FString lost = PutBackLost(entry.Op, LongestWaitMs); !lost.IsEmpty())
+		// What a command of the VCS took away behind the back of a process that has ended since is no reason to stop. What was
+		// there when the op stopped for a person is that person's to take away: every op that wants to write comes here.
+		if (const FString lost = contents.bLooked ? FString() : PutBackLost(entry.Op, LongestWaitMs); !lost.IsEmpty())
 		{
 			log::Warning(log::Assets, "The unfinished operation '{}': {}.", entry.Op.Verb, lost);
 		}
@@ -2194,9 +2196,18 @@ bool CAssetWriter::FinishLogged (
 	SPlan plan;
 	SVcsResult result = Prepare(entry.Op, true, plan, OutReport);
 	plan.Entry.AddFiles = entry.AddFiles;
+	plan.bLooked = contents.bLooked;
 	if (result.Error == EVcsError::None)
 	{
 		result = CheckOutPlanned(plan, OutReport);
+	}
+	if (FString error;
+		result.Error == EVcsError::None && contents.bLooked && !Journal.Hold(entry.Op.Id, contents.Held, false, &error))
+	{
+		// From here on files move again, and a process that ends has not looked for them.
+		result = Failure(FString::Format(
+			"cannot write the operation journal '{}': {}", ToDisplayText(FString::FromPath(Journal.GetPath())),
+			ToDisplayText(error)));
 	}
 	if (result.Error == EVcsError::None)
 	{
@@ -2249,7 +2260,9 @@ bool CAssetWriter::Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutRepo
 			"an operation in '{}' is unfinished, and only the holder of the writer lock ends it", journal));
 	}
 	// While the journal has the op: a later start empties the folder that they are in.
-	if (FString why = contents.Unfinished.has_value() ? PutBackLost(contents.Unfinished->Op, ~0u) : FString();
+	if (FString why = contents.Unfinished.has_value() && !contents.bLooked
+		? PutBackLost(contents.Unfinished->Op, ~0u)
+		: FString();
 		!why.IsEmpty())
 	{
 		return fail(std::move(why));

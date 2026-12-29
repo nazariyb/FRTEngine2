@@ -130,6 +130,7 @@ struct SOpJournalContents
 	std::optional<SOpJournalEntry> Unfinished;   // begun, every step logged, no End
 	// Not empty: that op stopped because of something that a person has to look at first, in a sentence (COpJournal::Hold).
 	FString Held;
+	bool bLooked = false;   // and nothing that it had done was missing then, but for what the VCS has
 	// Of that op, by step: noted as done (COpJournal::Note), and not as undone since. Empty where nothing was noted, as in the
 	// log of an engine that notes nothing.
 	std::vector<bool> Done;
@@ -169,8 +170,9 @@ public:
 	// a power cut may: then a step is done that the log does not know of, which is no harm.
 	bool Note (const SGuid& OpId, size_t Step, bool bDone, FString* OutError = nullptr);
 	// Notes, flushed, that the op Begin logged has stopped for Why: nothing finishes it by itself from then on, no start and
-	// no later op. A person goes on with it or ends it.
-	bool Hold (const SGuid& OpId, FStringView Why, FString* OutError = nullptr);
+	// no later op. A person goes on with it or ends it. bLooked: the VCS had come to an end, and what it took away without
+	// having it is back, so what goes from now on goes because somebody wants it. The last note counts.
+	bool Hold (const SGuid& OpId, FStringView Why, bool bLooked, FString* OutError = nullptr);
 	// The End frame of the op Begin logged, flushed, and then the log emptied.
 	bool End (const SGuid& OpId, FString* OutError = nullptr);
 	// Empties the log: an op that changed nothing and is given up, or a log with nothing unfinished in it. Whoever holds the

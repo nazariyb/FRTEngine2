@@ -87,6 +87,9 @@ public:
 	[[nodiscard]] bool IsDone (size_t Step) const { return States[Step].bDone; }
 	// The provider whose tree it is about, once stopped.
 	[[nodiscard]] const IVcsProvider* GetStoppedBy () const noexcept { return StoppedBy; }
+	// Once stopped: every file that the operation has done was looked for behind the last write of the only VCS that it is
+	// about, and is there or with the VCS. What goes later goes because somebody wants it.
+	[[nodiscard]] bool HasLooked () const noexcept { return bLooked; }
 
 	// Steps by what became of their files, as the last look found them.
 	[[nodiscard]] const std::vector<size_t>& GetPutBack () const noexcept { return PutBack; }
@@ -141,6 +144,7 @@ private:
 	platform::SFileIdentity UndoIdentity;   // of a file in UndoFolder: only its volume has a second name there
 	WatchStop_E Stopped = WatchStop_E::No;
 	const IVcsProvider* StoppedBy = nullptr;
+	bool bLooked = false;
 	std::vector<size_t> PutBack;
 	std::vector<size_t> PutAway;
 	std::vector<size_t> Gone;

@@ -539,6 +539,74 @@ TEST_F(OpWatchTest_T, WhatWasTakenAwayAfterTheWaitComesBackWhateverAPersonDecide
 	}
 }
 
+TEST_F(OpWatchTest_T, WhatSomebodyTakesAwayFromAnOperationThatWaitsStaysAway)
+{
+	for (const bool bRetry : { false, true })
+	{
+		SCOPED_TRACE(bRetry);
+		Provider.OnFile = [&] (size_t File)
+		{
+			if (File == 4u)
+			{
+				Provider.Play(VcsActivity_E::Rewriting, 5u, [&] { Stash(3u); });
+			}
+		};
+		EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+		ASSERT_STREQ(Where().CStr(), "---N----");
+		Provider.OnFile = nullptr;
+
+		// The person has been told, and tidies up. Nothing else that is written in the root brings the file back, nor does
+		// the end of the operation.
+		Take("BulkA", 3u, false);
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+		CAssetWriter& restarted = *Tree->Writer;
+		SAssetWriteReport later;
+		EXPECT_NE(restarted.Run(MakeOp({ WriteStep("/Project/n.txt", "n") }), later).Error, EVcsError::None);
+		EXPECT_STREQ(Where().CStr(), "--------");
+		SOpJournalEntry left;
+		FString error;
+		EXPECT_TRUE(bRetry ? restarted.RollForward(later, &error) : restarted.Abandon(left, later, &error))
+			<< error.CStr();
+		EXPECT_STREQ(Where().CStr(), "--------");
+
+		Provider.PutAway.clear();
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			Tree->Write(GetPath("Bulk", file), GetText(file));
+		}
+	}
+}
+
+TEST_F(OpWatchTest_T, WhatARetryHasMovedIsLookedForAgainWhenItsProcessEnds)
+{
+	Provider.OnFile = [&] (size_t File)
+	{
+		if (File == 4u)
+		{
+			Provider.Play(VcsActivity_E::Rewriting, 5u, [&] { Stash(3u); });
+		}
+	};
+	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+	Provider.OnFile = nullptr;
+	for (uint32 file = 4u; file < kFiles; ++file)
+	{
+		Tree->Write(GetPath("Bulk", file), GetText(file));
+		Provider.PutAway.erase(FString::FromPath(Tree->Abs(GetPath("Bulk", file))));
+	}
+
+	// A command took the sixth away, and the process that had moved it ended before it could look.
+	Tree->Writer->SetStopAfterStepForTest(6u, [&] { Take("BulkA", 5u, false); });
+	SAssetWriteReport retried;
+	FString error;
+	EXPECT_FALSE(Tree->Writer->RollForward(retried, &error));
+	ASSERT_STREQ(Where().CStr(), "---NN-OO");
+	std::unique_ptr<CAssetWriter> restarted = Tree->MakeWriter(true, &Provider);
+	SAssetWriteReport started;
+	EXPECT_FALSE(restarted->FinishByItself(started, &error));
+	EXPECT_TRUE(started.bAsksPerson);
+	EXPECT_STREQ(Where().CStr(), "---NNNOO");
+}
+
 TEST_F(OpWatchTest_T, AnOperationThatNobodyGoesOnWithKeepsTheLastNameOfAFile)
 {
 	// The command does not come to rest: ending the operation would let go of the only name that is left of the file.

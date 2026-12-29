@@ -484,9 +484,11 @@ void OpWatch_T::PutBackLost (const Seen_D& Seen)
 		}
 		BringBack(lost);
 		const VcsLook_D look = Seen.Provider->Look();
+		bLooked = look.Activity == VcsActivity_E::Quiet && look.Stamp == stamp;
 		// When it does not come to rest: the operation has stopped already, and whoever goes on with it brings them back.
-		if ((look.Activity == VcsActivity_E::Quiet && look.Stamp == stamp) || !WaitForRest(Seen, beganMs))
+		if (bLooked || !WaitForRest(Seen, beganMs))
 		{
+			bLooked = bLooked && Gone.empty() && Providers.size() == 1u;
 			return;
 		}
 	}
