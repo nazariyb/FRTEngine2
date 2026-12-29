@@ -27,8 +27,10 @@ using assets::CRegistryView;
 using assets::PlanChoice_D;
 using assets::SAssetCommand;
 
-// How long a plan may take before the dialog says that it is being made.
-constexpr double kPatienceSeconds = 0.3;
+// How long a plan may take before the line of the commands says that it is being made, and before a dialog does. One that comes
+// up for a moment only to be another at once is no help.
+constexpr double kQuietSeconds = 0.2;
+constexpr double kPatienceSeconds = 1.0;
 // How long one that was made again for a change of the registry is left alone.
 constexpr double kRestSeconds = 0.25;
 // So many things are named in a title, and the rest counted.
@@ -1331,6 +1333,7 @@ bool CommandDialogs_T::TakePlan (const CommandDialogsHost_H& Host, DialogQueue_T
 
 void CommandDialogs_T::Update (const CommandDialogsHost_H& Host, DialogQueue_T& Queue)
 {
+	FString before = std::exchange(Preparing, {});
 	if (Host.View == nullptr)
 	{
 		for (const Command_D& command : Commands)
@@ -1395,6 +1398,12 @@ void CommandDialogs_T::Update (const CommandDialogsHost_H& Host, DialogQueue_T& 
 			dialog.bBusy = true;
 			command.bWaits = true;
 			Ask(Queue, command, std::move(dialog));
+		}
+		else if (shown == nullptr && !command.bPlanned && Host.Seconds - command.Asked > kQuietSeconds)
+		{
+			Preparing = !before.IsEmpty()
+				? std::move(before)
+				: FString::Format("Preparing: {}", MakeTitle(command.Command, *Host.View));
 		}
 		return;
 	}

@@ -130,6 +130,31 @@ TEST(CommandLineTest, ARefusalStaysUntilItIsDismissedOrTheNextCommandEnds)
 	EXPECT_TRUE(world.At(1004.0).IsEmpty()) << "an edit that went well";
 }
 
+// Between the key and the question the line is all that answers: it says what is being prepared, in the place of what the last
+// command said, and offers nothing for it. What is at work comes first. (Fails when the line knows only what runs.)
+TEST(CommandLineTest, WhatIsBeingPreparedIsSaidUntilItsQuestionIsThere)
+{
+	LineWorld_T world("Готується");
+	world.RefuseASave();
+	const FString refusal = world.At(0.0);
+	world.Line.SetPreparing("Preparing: Delete 1 asset: Меч.frt");
+	EXPECT_EQ(world.At(1.0), "Preparing: Delete 1 asset: Меч.frt");
+	EXPECT_FALSE(world.Line.IsRefused()) << "that was another command";
+	world.Press(world.Details);
+	EXPECT_FALSE(world.Asked.has_value());
+	world.Line.SetPreparing({});
+	EXPECT_EQ(world.At(2.0), refusal) << "nobody has dismissed it";
+	EXPECT_TRUE(world.Line.IsRefused());
+
+	world.World.SetDamage(1u, "24");
+	world.World.bBusy = true;
+	const uint64 save = world.World.Save({ 1u });
+	world.Line.SetPreparing("Preparing: Delete 1 asset: Меч.frt");
+	EXPECT_EQ(world.At(3.0), "Saving Меч.frt");
+	world.World.bBusy = false;
+	(void)world.World.Commands->WaitFor(save);
+}
+
 TEST(CommandLineTest, WhileTheEditorWaitsItCanBeToldToCloseNow)
 {
 	LineWorld_T world("Закрити зараз");

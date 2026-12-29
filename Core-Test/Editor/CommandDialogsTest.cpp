@@ -1321,11 +1321,17 @@ TEST(CommandDialogsTest, APlanThatTakesLongIsWaitedForAndCanBeGivenUp)
 	world.bHoldPlans = true;
 	world.Dialogs.Open(world.Make(Delete, { kBrick }));
 	world.Step(5u);
+	EXPECT_EQ(world.Dialogs.GetPreparing(), "") << "most plans are there by now";
+	world.Step(10u);
+	EXPECT_EQ(world.Dialogs.GetPreparing(), "Preparing: Delete 1 asset: Цегла.png") << "the key was heard";
+	world.Step(40u);
 	EXPECT_FALSE(world.Queue.IsOpen()) << "nothing flashes up for a moment";
 	EXPECT_TRUE(world.Dialogs.IsWorking());
-	world.Step(20u);
+	EXPECT_EQ(world.Dialogs.GetPreparing(), "Preparing: Delete 1 asset: Цегла.png");
+	world.Step(10u);
 	ASSERT_NE(world.GetShown(), nullptr);
 	EXPECT_EQ(world.GetShown()->Text, "...");
+	EXPECT_EQ(world.Dialogs.GetPreparing(), "") << "the dialog says it now";
 	world.PressKey(ImGuiKey_Escape);
 	world.Step(2u);
 	EXPECT_FALSE(world.Dialogs.IsWorking());
@@ -1337,11 +1343,23 @@ TEST(CommandDialogsTest, APlanThatTakesLongIsWaitedForAndCanBeGivenUp)
 	// And one that comes in time takes the place of the waiting dialog.
 	world.bHoldPlans = true;
 	world.Dialogs.Open(world.Make(Delete, { kTree }));
-	world.Step(25u);
+	world.Step(65u);
 	ASSERT_NE(world.GetShown(), nullptr);
 	world.bHoldPlans = false;
 	world.Step(3u);
 	ASSERT_NE(world.GetShown(), nullptr);
 	EXPECT_EQ(world.GetShown()->Text, "Nothing uses it.");
+	world.PressKey(ImGuiKey_Escape);
+
+	// One that takes less than a second is not followed by a dialog that says so: the question comes at once.
+	world.bHoldPlans = true;
+	world.Dialogs.Open(world.Make(Delete, { kTree }));
+	world.Step(40u);
+	EXPECT_FALSE(world.Queue.IsOpen());
+	world.bHoldPlans = false;
+	world.Step(3u);
+	ASSERT_NE(world.GetShown(), nullptr);
+	EXPECT_EQ(world.GetShown()->Text, "Nothing uses it.");
+	EXPECT_EQ(world.Dialogs.GetPreparing(), "");
 }
 #endif

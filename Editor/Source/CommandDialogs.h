@@ -100,7 +100,16 @@ public:
 	// Every frame, before the queue is drawn.
 	void Update (const CommandDialogsHost_H& Host, DialogQueue_T& Queue);
 	[[nodiscard]] bool IsWorking () const noexcept { return !Commands.empty(); }
-	void Clear () { Commands.clear(); }
+
+	void Clear ()
+	{
+		Commands.clear();
+		Preparing.Clear();
+	}
+
+	// "Preparing: Delete 1 asset: Rock.png", for the line of the commands: what was asked for a moment ago, while no dialog says
+	// it. Empty: nothing is prepared, or not for long enough to be worth a word.
+	[[nodiscard]] const FString& GetPreparing () const noexcept { return Preparing; }
 
 private:
 	struct Command_D
@@ -129,5 +138,6 @@ private:
 	void Ask (DialogQueue_T& Queue, Command_D& Command, EditorDialog_D Dialog);
 
 	std::deque<Command_D> Commands;   // the first is worked on
+	FString Preparing;
 };
 }

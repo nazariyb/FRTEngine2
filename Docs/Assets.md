@@ -3409,7 +3409,9 @@ refused by its name.
   is told with the outcome too, for whoever saw no dialog.
 - **One line says what the commands do**, on the toolbar and at the foot of the Content Browser: what is at work, for
   eight seconds what went well, with "Undo", and in red what was refused, with "Details", until it is dismissed or the
-  next command ends. A refusal begins with what was not done: "Not moved: ...", "Not deleted: ...", "Not undone: ...".
+  next command ends. A command whose plan takes longer than a moment stands there too, "Preparing: Delete 1 folder: Tiles
+  (3,000 assets)", until its question is there; after a second a dialog says it, with "Cancel". A refusal begins with what was
+  not done: "Not moved: ...", "Not deleted: ...", "Not undone: ...".
   A deletion with "Replace with" is called what its button says: "Replaced and deleted M_Slot.frt.", in the undo history
   "Replace and delete M_Slot.frt", and "Not replaced: ..." when it is refused.
 - **What writes files runs in the order it was given**, a save included. An edit of an open document waits for no
