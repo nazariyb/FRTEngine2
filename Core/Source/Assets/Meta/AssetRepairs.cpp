@@ -4,6 +4,7 @@
 #include <chrono>
 #include <deque>
 #include <map>
+#include <mutex>
 #include <set>
 #include <thread>
 #include <unordered_map>
@@ -1879,6 +1880,36 @@ uint64 GetLifecycleNowMs () noexcept
 }
 
 
+namespace
+{
+// What the claims of this process have finished (TakeOwnership), by owner root, until the repairs of a registry take it. The
+// host makes the registry long after the claim, and passes on no more than who the owner is.
+std::mutex gFinishedByClaimMutex;
+std::vector<std::pair<std::filesystem::path, FString>> gFinishedByClaim;
+
+void AddFinishedByClaim (const std::filesystem::path& Root, FString What)
+{
+	const std::lock_guard lock(gFinishedByClaimMutex);
+	gFinishedByClaim.emplace_back(platform::NormalizePath(Root), std::move(What));
+}
+
+void TakeFinishedByClaim (const std::filesystem::path& Root, std::vector<FString>& Out)
+{
+	const std::filesystem::path root = platform::NormalizePath(Root);
+	const std::lock_guard lock(gFinishedByClaimMutex);
+	std::erase_if(gFinishedByClaim, [&] (std::pair<std::filesystem::path, FString>& Finished)
+	{
+		if (Finished.first != root)
+		{
+			return false;
+		}
+		Out.push_back(std::move(Finished.second));
+		return true;
+	});
+}
+}
+
+
 struct CAssetRepairs::SImpl
 {
 	explicit SImpl (SAssetRepairsDesc InDesc)
@@ -3271,6 +3302,7 @@ struct CAssetRepairs::SImpl
 
 
 	std::vector<SRoot> Roots;
+	std::vector<FString> FinishedAtStart;
 	bool bRebuildWriter = false;
 	bool bBusyQuerySet = false;
 
@@ -3349,14 +3381,20 @@ void CAssetRepairs::Start ()
 	for (size_t index = 0u; index < impl.Roots.size(); ++index)
 	{
 		CAssetWriter* writer = impl.Roots[index].Writer.get();
+		if (writer != nullptr)
+		{
+			TakeFinishedByClaim(writer->GetOwnerRoot(), impl.FinishedAtStart);
+		}
 		FString& error = whys[index];
-		if (writer == nullptr || (!writer->GetUnfinished(&error).has_value() && error.IsEmpty()))
+		std::optional<SOpJournalEntry> unfinished;
+		if (writer == nullptr || (!(unfinished = writer->GetUnfinished(&error)).has_value() && error.IsEmpty()))
 		{
 			continue;
 		}
 		SAssetWriteReport report;
 		if (error.IsEmpty() && writer->FinishByItself(report, &error, CAssetWriter::kStartWaitMs))
 		{
+			impl.FinishedAtStart.push_back(DescribeOpAsCommand(unfinished->Op));
 			log::Info(
 				log::Assets, "finished an operation a previous run left unfinished ({})",
 				FString::FromPath(writer->GetJournalPath()));
@@ -3718,6 +3756,11 @@ std::vector<UnfinishedOp_D> CAssetRepairs::GetUnfinishedOps () const
 	return lines;
 }
 
+const std::vector<FString>& CAssetRepairs::GetFinishedAtStart () const noexcept
+{
+	return Impl->FinishedAtStart;
+}
+
 FString CAssetRepairs::GetRewriteRefusal (MountId Mount) const
 {
 	return Impl->GetRewriteRefusal(Mount);
@@ -4035,6 +4078,7 @@ SOwnership TakeOwnership (
 	if (writer.FinishByItself(report, &rollError, CAssetWriter::kStartWaitMs, OnFinishing))
 	{
 		out.bRolledForward = true;
+		AddFinishedByClaim(Root, DescribeOpAsCommand(unfinished->Op));
 		log::Info(
 			log::Assets, "finished an operation a previous run left unfinished: {} ({})", DescribeOp(unfinished->Op),
 			FString::FromPath(writer.GetJournalPath()));

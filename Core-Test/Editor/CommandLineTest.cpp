@@ -1,6 +1,6 @@
 // The one line that says what the asset commands do (Editor/Source/CommandLine.h). Invariants:
-// - what went well is said for kSeconds; what is at work as long as it takes; what was refused until it is dismissed or the next
-//   command ends;
+// - what went well is said for kSeconds; what is at work as long as it takes; what was refused, and what the start finished for
+//   an editor that had been interrupted, until it is dismissed or the next command ends;
 // - "Details" shows every reason, "x" takes the line away, and while the editor waits for the commands "Close now" is there;
 // - the line keeps to its width, however long its text is.
 #include <gtest/gtest.h>
@@ -8,10 +8,14 @@
 #include "BuildConfig.h"
 
 #if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+#include <memory>
 #include <optional>
+#include <utility>
+#include <vector>
 
 #include "TestCommon.h"
 #include "Assets/Editing/OpenDocumentsTestUtils.h"
+#include "Assets/Meta/FileCommandsTestUtils.h"
 #include "UI/ImGuiTestUtils.h"
 
 #include "CommandLine.h"
@@ -128,6 +132,54 @@ TEST(CommandLineTest, ARefusalStaysUntilItIsDismissedOrTheNextCommandEnds)
 	EXPECT_TRUE(world.At(1003.0).View().StartsWith("Not saved"));
 	world.World.SetDamage(1u, "25");
 	EXPECT_TRUE(world.At(1004.0).IsEmpty()) << "an edit that went well";
+}
+
+TEST(CommandLineTest, WhatTheStartFinishedStaysUntilItIsDismissed)
+{
+	test::files::FileWorld_T world("Початок рядка");
+	world.WriteProject();
+	{
+		// The editor before this one ended while it gave a picture another name.
+		std::vector<SAssetOpStep> steps;
+		for (const FStringView end : { ".png", ".png.meta" })
+		{
+			const FString from = FString::Format("/Project/Дерево{}", end);
+			steps.push_back(test::meta::FileStep(
+				EAssetOpStep::Move, from, world.Tree.Read(from), FString::Format("/Project/Дуб{}", end)));
+		}
+		const std::unique_ptr<CAssetWriter> writer = world.Tree.MakeWriter(true, &world.Tree.Vcs);
+		writer->SetStopAfterStepForTest(1u);
+		SAssetWriteReport report;
+		(void)writer->Run(test::meta::MakeOp(std::move(steps)), report);
+		ASSERT_TRUE(report.bLeftUnfinished);
+	}
+	world.Open();
+
+	editor::CommandLine_T line([] (editor::EditorDialog_D, editor::DialogQueue_T::Answer_T) {}, [] {});
+	const auto at = [&] (double Now)
+	{
+		line.Update(world.Commands.get(), false, Now);
+		return line.GetText();
+	};
+	constexpr FStringView kSaid = "Finished what was interrupted: Rename Дерево.png to Дуб.png (2 files).";
+	EXPECT_EQ(at(0.0), kSaid);
+	EXPECT_FALSE(line.IsRefused());
+	EXPECT_EQ(at(10.0 * editor::CommandLine_T::kSeconds), kSaid);
+
+	test::ImGuiFrames_T frames;
+	ImGuiID dismiss = 0u;
+	const auto draw = [&]
+	{
+		ImGui::Begin("Панель");
+		ImGui::PushID("##CommandLine");
+		dismiss = ImGui::GetID(ui::kClearText);
+		ImGui::PopID();
+		line.Draw(world.Commands.get(), 800.0f);
+		ImGui::End();
+	};
+	frames.Run(draw, 2u);
+	frames.Activate(dismiss, draw);
+	EXPECT_TRUE(at(1000.0).IsEmpty());
 }
 
 TEST(CommandLineTest, WhileTheEditorWaitsItCanBeToldToCloseNow)

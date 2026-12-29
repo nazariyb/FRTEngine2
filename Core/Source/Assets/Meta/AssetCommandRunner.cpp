@@ -764,6 +764,16 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			Desc.Documents->SetCommands(this);
 		}
+		FString finished;
+		for (const FString& one : Desc.Repairs != nullptr ? Desc.Repairs->GetFinishedAtStart() : std::vector<FString>())
+		{
+			finished.AppendFormat("{}{}", finished.IsEmpty() ? "" : "; ", one);
+		}
+		if (!finished.IsEmpty())
+		{
+			Status.Text = FString::Format("Finished what was interrupted: {}.", finished);
+			Status.bOfStart = true;
+		}
 	}
 
 	void CheckOwnerThread () const { frt_assert(bQuiesced || Desc.WorkerPool->IsOwnerThread()); }

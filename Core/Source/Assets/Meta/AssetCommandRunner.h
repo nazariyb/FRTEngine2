@@ -169,10 +169,13 @@ struct AssetCommandOutcome_D
 // The one line that says what the commands do now, the same in every panel.
 struct AssetCommandStatus_D
 {
-	uint64 Ticket = 0u;   // the command that Text is about; 0: there is nothing to say
+	uint64 Ticket = 0u;   // the command that Text is about; 0: there is nothing to say, but for bOfStart
 	FString Text;
 	bool bRefused = false;   // drawn red, until DismissStatus or the next command's end
 	bool bCanUndo = false;   // it is the history's last entry
+	// Of no command (Ticket is 0): the start finished what an earlier process had begun. It stays until DismissStatus, or until
+	// there is something to say of a command.
+	bool bOfStart = false;
 
 	[[nodiscard]] bool operator== (const AssetCommandStatus_D&) const = default;
 };

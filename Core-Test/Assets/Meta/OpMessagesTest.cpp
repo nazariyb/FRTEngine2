@@ -6,18 +6,24 @@
 
 #if FRT_WITH_DEV_TOOLS
 #include <filesystem>
+#include <memory>
+#include <utility>
 #include <vector>
 
 #include "Assets/Vcs/RecordingVcsProvider.h"
 #include "FileCommandsTestUtils.h"
 #include "TestCommon.h"
 
+#include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Platform/FileSystem.h"
 
 using namespace frt;
 using namespace frt::assets;
 using namespace frt::test::files;
+using frt::test::meta::FileStep;
+using frt::test::meta::MakeOp;
+using frt::test::meta::PathStep;
 
 
 namespace
@@ -41,6 +47,27 @@ uint32 CountFilesIn (const FileWorld_T& World, FStringView Folder)
 		count += path.View().StartsWith(Folder) && !path.View().EndsWith('/') ? 1u : 0u;
 	}
 	return count;
+}
+
+// An editor that ended while it renamed the folder: three files have moved.
+void LeaveARenameUnfinished (FileWorld_T& World)
+{
+	std::vector<SAssetOpStep> steps { PathStep(EAssetOpStep::MakeFolder, kTo) };
+	for (const auto& [path, bytes] : World.Capture())
+	{
+		if (path.View().StartsWith(kFrom) && !path.View().EndsWith('/'))
+		{
+			steps.push_back(FileStep(
+				EAssetOpStep::Move, path, bytes, FString::Format("{}{}", kTo, path.View().RightChop(kFrom.Len()))));
+		}
+	}
+	steps.push_back(PathStep(EAssetOpStep::RemoveEmptyFolder, kFrom));
+	const std::unique_ptr<CAssetWriter> writer = World.Tree.MakeWriter(true, &World.Tree.Vcs);
+	writer->SetStopAfterStepForTest(4u);
+	SAssetWriteReport report;
+	EXPECT_NE(writer->Run(MakeOp(std::move(steps)), report).Error, EVcsError::None);
+	EXPECT_TRUE(report.bLeftUnfinished);
+	EXPECT_EQ(CountFilesIn(World, kTo), 3u);
 }
 
 // A command of the version control system that has taken away the file that moved first, when the fourth is about to go.
@@ -96,6 +123,41 @@ TEST(OpMessagesTest, WhatTheVersionControlSystemStoppedSaysWhereTheFilesAreAndWh
 	EXPECT_EQ(CountFilesIn(world, kTo), 6u);
 	EXPECT_EQ(CountFilesIn(world, kFrom), 0u);
 	EXPECT_TRUE(ListUnfinishedOperations(*world.Registry->GetRepairs()).empty());
+}
+
+TEST(OpMessagesTest, WhatAStartFinishedIsSaidUntilTheNextCommandEnds)
+{
+	for (const bool bByClaim : { false, true })
+	{
+		SCOPED_TRACE(bByClaim ? "the host's claim finished it" : "the registry's start finished it");
+		FileWorld_T world(bByClaim ? "Початок хоста" : "Початок");
+		world.WriteProject();
+		LeaveARenameUnfinished(world);
+		if (bByClaim)
+		{
+			const std::pair<MountId, IVcsProvider*> provider { ProjectMountId, &world.Tree.Vcs };
+			const SOwnership claimed =
+				TakeOwnership(world.Tree.Tree.ProjectDir(), world.Tree.Mounts, { &provider, 1u });
+			ASSERT_TRUE(claimed.bRolledForward) << claimed.Error.CStr();
+		}
+		world.Open();
+		const AssetCommandStatus_D status = world.Commands->GetStatus();
+		EXPECT_EQ(status.Text, "Finished what was interrupted: Rename Зброя to Каміння (6 files).");
+		EXPECT_TRUE(status.bOfStart);
+		EXPECT_FALSE(status.bRefused);
+		EXPECT_FALSE(status.bCanUndo);
+		EXPECT_EQ(status.Ticket, 0u);
+		EXPECT_EQ(CountFilesIn(world, kTo), 6u);
+
+		(void)world.Do(MakeCommand(AssetCommandKind_E::NewFolder, { { .To = "/Project/Нова" } }));
+		EXPECT_FALSE(world.Commands->GetStatus().bOfStart);
+		EXPECT_EQ(world.Commands->GetStatus().Text.Find("interrupted"), FStringView::NotFound);
+
+		// The next start has nothing to tell.
+		world.Close();
+		world.Open();
+		EXPECT_EQ(world.Commands->GetStatus(), AssetCommandStatus_D {});
+	}
 }
 
 TEST(OpMessagesTest, ARetryThatIsStoppedAgainSaysTheSame)

@@ -76,7 +76,7 @@ void CommandLine_T::Update (const assets::AssetCommands_T* Commands, bool bInFin
 	}
 	bFinishing = bInFinishing;
 	Text.Clear();
-	if (Status.Ticket != 0u && (bRunning || Status.bRefused || Now - Since < kSeconds))
+	if (Status.bOfStart || (Status.Ticket != 0u && (bRunning || Status.bRefused || Now - Since < kSeconds)))
 	{
 		Text = bFinishing && bRunning ? FString::Format("Finishing: {}", Status.Text) : Status.Text;
 	}
@@ -91,7 +91,7 @@ void CommandLine_T::Draw (assets::AssetCommands_T* Commands, float Width)
 	const std::pair<const char*, bool> actions[] = {
 		{ "Undo", Status.bCanUndo && !bRunning },
 		{ "Details", Status.bRefused },
-		{ ui::kClearText, Status.bRefused },
+		{ ui::kClearText, Status.bRefused || Status.bOfStart },
 		{ "Close now", bFinishing && bRunning },
 	};
 	static_assert(std::size(actions) == static_cast<size_t>(LineAction_E::Count));

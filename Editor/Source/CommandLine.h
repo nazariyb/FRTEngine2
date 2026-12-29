@@ -14,7 +14,8 @@ namespace frt::editor
 /**
  * The one line that says what the asset commands do, the same wherever it is drawn: the toolbar's for most panels, the
  * browser's own status line. What is at work stays until it has ended, and what went well for kSeconds after that; what was
- * refused is red and stays until it is dismissed or the next command ends.
+ * refused is red and stays until it is dismissed or the next command ends, and so does what the start finished for an editor
+ * that had been interrupted.
  *
  * Main thread only.
  */
