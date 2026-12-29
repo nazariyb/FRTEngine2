@@ -889,7 +889,7 @@ void AssetBrowser_T::ShowMade (const AssetBrowserHost_H& Host)
 			Path.From.Asset.IsValid() ? Path.From : assets::SelectionEntry_D { {}, Path.Path };
 		// Unless something else is worked on by now.
 		if (const assets::SelectionEntry_D* const focused = Host.Selection.GetFocused();
-			focused != nullptr && (*focused == entry || *focused == Path.From))
+			focused != nullptr && (*focused == entry || assets::WithoutField(*focused) == Path.From))
 		{
 			Pane.ScrollTo(entry, Pane.IsPaneFocused());
 		}

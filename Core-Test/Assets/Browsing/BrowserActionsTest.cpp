@@ -269,6 +269,19 @@ TEST(BrowserActionsTest, WithoutTheFocusedOneTheFirstTakesItsPlace)
 	EXPECT_EQ(MakeBrowserCommand(world.Facts(), targets, EditSource)->Items[0].Asset, world.IdOf(kTable));
 }
 
+TEST(BrowserActionsTest, ASelectedFieldStandsForItsAsset)
+{
+	FRT_TEST_MEMORY_POOL();
+	ActionsWorld_T world;
+	const SelectionEntry_D whole = world.At(kMaterial);
+	const SelectionEntry_D other = world.At(kTexture);
+	const SelectionEntry_D field { whole.Asset, "albedo.texture" };
+	const std::vector<SelectionEntry_D> entries { other, field };
+	const BrowserTargets_D targets = MakeBrowserTargets(world.Facts(), entries, &field);
+	EXPECT_EQ(targets.Focused, whole) << "the name field of a tile goes by its entry";
+	EXPECT_EQ(targets.Entries, (std::vector<SelectionEntry_D> { other, whole }));
+}
+
 TEST(BrowserActionsTest, ForSeveralItDoesNotMatterWhichOneHasTheFocus)
 {
 	FRT_TEST_MEMORY_POOL();

@@ -50,6 +50,7 @@ struct TileWorld_T : test::WidgetTestWorld_T
 
 	void DrawAll ()
 	{
+		Marked.clear();
 		if (bFieldFirst)
 		{
 			DrawField();
@@ -71,6 +72,10 @@ struct TileWorld_T : test::WidgetTestWorld_T
 			look.bSelected = Scope.BeginItem(i);
 			(void)ui::DrawAssetTile(Tiles[i], look);
 			Note(Tiles[i].Name);
+			if (look.bSelected)
+			{
+				Marked.push_back(Tiles[i].Name);
+			}
 			ui::AssetDrag_D drag;
 			drag.Tile = &Tiles[i];
 			if (bHidesRock10)
@@ -132,6 +137,7 @@ struct TileWorld_T : test::WidgetTestWorld_T
 	std::unordered_map<FString, FString, NameHasher_T> Values;
 	ui::AssetDropOffer_D Offer { "Take them", {} };
 	Names_T Dropped;
+	Names_T Marked;   // drawn as selected, in the last frame
 	bool bOwnWindow = true;
 	bool bFieldFirst = false;    // the field is drawn before the tiles
 	bool bHidesRock10 = false;   // the pane counts it as not shown
@@ -184,6 +190,25 @@ TEST(AssetTileWidgetTest, TheReleaseSelectsAndTheKeysAddToWhatIsSelected)
 	const ImRect last = world.PlaceOf("Models");
 	world.Click(ImVec2(last.Max.x + 40.0f, last.GetCenter().y));
 	EXPECT_EQ(world.SelectedNames(), Names_T {}) << "a click beside the tiles";
+}
+
+TEST(AssetTileWidgetTest, ATileIsMarkedWhenAFieldOfItsAssetIsSelected)
+{
+	FRT_TEST_MEMORY_POOL();
+	TileWorld_T world;
+	world.Open();
+	world.Selection.Select({ { world.Tiles[1].Entry.Asset, "albedo.texture" } });   // as the inspector does
+	world.Run(2u);
+	EXPECT_EQ(world.Marked, (Names_T { "Rock10" }));
+	EXPECT_EQ(world.Selection.GetFocused()->Path, "albedo.texture") << "nobody has chosen anything here";
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, true);
+	world.Click("Цегла");
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock10", "Цегла" })) << "it is not lost";
+	world.Wait();
+	world.Click("Rock10");
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Цегла" }));
+	EXPECT_EQ(world.Marked, (Names_T { "Цегла" }));
 }
 
 TEST(AssetTileWidgetTest, APaneThatOpensWithTheKeyboardSelectsNothingYet)

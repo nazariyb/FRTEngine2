@@ -24,6 +24,13 @@ struct SelectionEntry_D
 };
 
 
+// For whoever shows or changes whole assets: the asset of a field, and every other entry as it is.
+[[nodiscard]] inline SelectionEntry_D WithoutField (const SelectionEntry_D& Entry)
+{
+	return Entry.Asset.IsValid() ? SelectionEntry_D { Entry.Asset, {} } : Entry;
+}
+
+
 #if FRT_WITH_DEV_TOOLS
 /**
  * What is selected in the editor, one for all panels: the entries, and the one of them that has the focus, which the

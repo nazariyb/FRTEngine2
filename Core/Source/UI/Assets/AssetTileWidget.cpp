@@ -580,7 +580,10 @@ void AssetSelectionScope_T::ReadSelection ()
 	}
 	ReadRevision = Selection->GetRevision();
 	Selected.clear();
-	Selected.insert(Selection->GetEntries().begin(), Selection->GetEntries().end());
+	for (const assets::SelectionEntry_D& entry : Selection->GetEntries())
+	{
+		Selected.insert(assets::WithoutField(entry));
+	}
 }
 
 void AssetSelectionScope_T::FollowRangeStart (ImGuiMultiSelectIO& Io)
@@ -685,9 +688,10 @@ void AssetSelectionScope_T::Apply (const ImGuiMultiSelectIO& Requests)
 		{
 			bChosen = true;
 			Chosen = Selection->GetEntries();
+			std::ranges::transform(Chosen, Chosen.begin(), assets::WithoutField);
 			ChosenSet = Selected;
 			const assets::SelectionEntry_D* const focused = Selection->GetFocused();
-			ChosenFocus = focused != nullptr ? *focused : assets::SelectionEntry_D {};
+			ChosenFocus = focused != nullptr ? assets::WithoutField(*focused) : assets::SelectionEntry_D {};
 		}
 		if (request.Type == ImGuiSelectionRequestType_SetAll)
 		{

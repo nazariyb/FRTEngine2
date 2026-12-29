@@ -221,10 +221,11 @@ BrowserTargets_D MakeBrowserTargets (
 	KnownBuilds_T builds(Facts);
 	const SelectedFiles_T files(Entries);
 
-	for (const SelectionEntry_D& entry : Entries)
+	for (const SelectionEntry_D& selected : Entries)
 	{
+		const SelectionEntry_D entry = WithoutField(selected);
 		// The first one stands in until the focused one comes, which may be none of them.
-		const bool bFocus = targets.Entries.empty() || (Focused != nullptr && entry == *Focused);
+		const bool bFocus = targets.Entries.empty() || (Focused != nullptr && entry == WithoutField(*Focused));
 		FString path;
 		if (!entry.Asset.IsValid())
 		{
