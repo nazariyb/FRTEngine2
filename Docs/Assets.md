@@ -3357,7 +3357,8 @@ name.
 - **What writes files runs in the order it was given**, a save included. An edit of an open document waits for no
   operation, so work goes on during an import; an edit of a document whose file is about to move, go or be rewritten is
   refused with the command's name. While git rewrites the tree, commands are refused, a check-out and "Edit source" too.
-  Files of the engine and of the project cannot be changed in one command.
+  One command changes files of the project or of the engine, never of both; only "Save all" and "Fix all safe" go over
+  both, each file and each repair as an operation of its own.
 - **Open documents.** A command about the file of an unsaved document asks for a save first. An open document follows
   its file and keeps its edits and its steps; the document of a deleted asset closes; one that a command rewrote is read
   again, and its own steps start empty. A document that is edited while its save waits stays unsaved.
@@ -3862,9 +3863,9 @@ row (a data asset or a `.frt` table row) or the Asset problems panel's Go to ope
 - **Check-out.** The first edit checks the file out (on a worker); a refused check-out makes the document read-only and
   names who holds it. It stays so until Revert. A save waits for its turn behind the operations that were given before it,
   and a document that is edited in the meantime stays unsaved.
-- **Read-only**: `-Assets:ReadOnly=1` and scripted runs except a smoke scratch copy, guests, `/Engine` in a project
-  editor, a document a newer build wrote (`TYPE005`), a failed upgrade, a legacy material (below). CSV rows are
-  read-only until M11.
+- **Read-only**: `-Assets:ReadOnly=1` and scripted runs except a smoke scratch copy, guests, `/Engine` outside
+  engine-owner mode, a document a newer build wrote (`TYPE005`), a failed upgrade, a legacy material (below). CSV rows
+  are read-only until M11.
 - **On disk.** A clean open document whose file changes on disk is read again; a dirty one says so. One whose file a
   command moves follows it, and one whose asset is deleted closes.
 - **Unsaved edits run** (decision 25): every applied edit publishes the document's tree as a transient build, which the
