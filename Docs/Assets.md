@@ -3779,12 +3779,13 @@ named by its mount path, its path on disk or, an asset, its GUID. Where somethin
 goes nowhere where it would be none, as under a name without its extension, which a folder that is not there yet has when
 the `/` is forgotten.
 
-Each verb plans the command and names what a dialog would show: who uses a file that goes, what stays behind although one
-that moves names it by its path, the copies that get another name. That holds nothing up: `--dry-run`, which lists the
-steps too and writes nothing, is for whoever wants to see it first. It takes the writer lock like the verb itself, so
-neither runs beside an open editor or with `--ci`. There is no verb for the undo: do the reverse, or ask the version
-control system. Exit 0 done, 1 refused or not applied, with the reasons, 2 for arguments that name no such command, 4
-while another process owns the mount.
+Each verb plans the command and names what a dialog would show: who uses a file that goes, what stays behind although
+one that moves names it by its path, the copies that get another name. That holds nothing up: `--dry-run`, which lists
+the steps too and writes nothing, is for whoever wants to see it first. It takes the writer lock like the verb itself,
+so neither runs beside an open editor or with `--ci`, and an operation that an earlier run left unfinished is finished
+first, before a dry run too. There is no verb for the undo: do the reverse, or ask the version control system. Exit 0
+done, 1 refused or not applied, with the reasons, 2 for arguments that name no such command, 4 while another process
+owns the mount.
 
 Where a verb is not like the editor:
 
