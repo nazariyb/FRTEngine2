@@ -6,50 +6,51 @@ structurally; every milestone updates it. Today, after **M10 (the asset manager 
 learns about changes from one file watcher, and the asset registry catalogs every mount - rules, records, typed tags,
 dependencies - for queries from `FRT.bat assets` and the editor's Content Browser, Asset problems, References and Data
 Browser panels. Every included file of the engine and the templates has a committed `.meta` whose GUID is its identity;
-the editor that owns a project creates, restores and re-GUIDs metas through each mount's VCS provider, and the meta
-lifecycle writes only metas into `Content/`. Whatever a person changes there - a file moved, copied, deleted or
-imported, a reference replaced, a document saved - is an asset command, which the editor and AssetTool's verbs give
-alike and which the editor can undo ("The editor's Content Browser and commands"). Since M5 the engine knows the shape
-of data: Core and the game module declare reflected types, `.frt` data assets and data tables (and CSV tables) are
-gathered into per-type columns whose every field is searchable, rows have stable ids with pins and an opt-in id ledger,
-and a committed schema lock and one generated JSON Schema keep files and code honest ("Types and reflection" and the
-sections after it). Since M6 data assets, tables and raw files (the UI's fonts) build into the derived-data cache and
-load at run time through one streamable manager, in the editor and the launcher from the cache, in a package from the
-cook's loose chunks, read through DirectStorage in every game and editor host; the editor edits data in an inspector,
-`FRT.bat package` cooks, and every exit and module reload runs the barrier with live payloads ("Loading at run time
-(M6)" and the sections after it). Since M7 materials are assets too: `frt.Material` `.frt` documents, built by the
-`Material` builder and loaded through the streamable manager into the one live `SMaterial` per material; `FRT.bat assets
-migrate` turned the engine's and the templates' legacy `.frtmat.yml` files into documents, nothing loads a `.frtmat.yml`
-any more, nothing at run time writes a material file, and packages ship materials cooked ("Materials (M7)"). Since M8
-textures are assets as well: every image is a `frt.Texture`, built once by the `Texture` builder into RGBA8 mip chains
-in the D3D12 copy layout, loaded through the streamable manager and written by DirectStorage, from memory, into the
-renderer's `GpuTextures` pool, which replaced `CTextureManager`; a texture's colour space is its asset's (`FRT.bat
-assets migrate texture-colorspaces` wrote the templates' into their metas), no host decodes an image on a warm start,
-and packages ship textures cooked instead of their images ("Textures (M8)"). Since M9a models are assets too: a glTF is
-a `Model.Gltf` record whose Translate step runs Assimp once per source change into an intermediate in the cache, from
-which the `Mesh`, `Model` and `Material` builders make the model's cooked mesh, its import table and its materials; the
-streamable manager loads them like any asset, the renderer's `GpuGeometry` pool has DirectStorage write each drawn mesh
-into placed buffers, components and payloads hold asset handles (game module ABI 10, README's "ABI version 10"), no host
-imports a model at run time and no package ships a `.gltf` or `.bin` ("Models (M9a)"). Since M9b a mesh's GPU buffers
-stay when nothing draws it, until budget pressure releases them, least recently used first, by the one eviction order
-that the manager's walk uses too, or the mesh is unloaded or replaced; `CpuData` judges one figure, every slot's CPU
-bytes, and its walk takes meshes too; identical transients share one slot; the models that draw one mesh with equal
-opacity share one BLAS, built from one queue at most `[Assets] BlasBuildsPerFrame` an Update, and a model whose BLAS
-waits is drawn in raster meanwhile; portal quads are made at `BuildWorld`, and extraction only reads the world. No
-builder, golden, cook or package changed, and at the defaults no captured pixel moved ("Geometry behaviour (M9b)").
-Since M9c the files artists save are assets too: a Photoshop `.psd` and a Krita `.kra` or OpenRaster `.ora` are
-textures, read by the engine's own PSD and zip readers (no third-party library), and a Blender `.blend` is a model that
-Blender itself exports, headless, through one bridge per host, keyed by Blender's version, with its sub-assets looked up
-from the last export so Analyze never starts Blender; a `.blend` on a machine without Blender stays registered as
-`ImporterUnavailable` (`IMP010`), never built and never dropped, and embedded glTF images build as textures; no captured
-pixel, no cooked file of a template's package and no golden but six registry stamps moved ("DCC sources (M9c)"). Since
-M10 a game asks for assets by name, by bundle and by query: a primary asset has a name (`Weapon:Rifle`) that survives a
-rename, loads with the bundles the caller names, and a load set can hand over to the next one without holding both
-("Primary assets and bundles at run time (M10)"); a query over what the package ships answers in Play as it does in the
-package ("Runtime queries (M10)"); a game registers assets it makes itself (`RegisterTransient`); input actions and maps
-are `.frt` documents that load like any data asset ("Input actions and maps (M10)"). The façades that loaded a model, a
-material or an input file by its path are gone with game module ABI 11 (README's "ABI version 11"), so everything a game
-loads is an asset. No runtime code and no package reads a meta.
+the editor that owns a project creates, restores and re-GUIDs metas through each mount's VCS provider, and into a
+document of `Content/` this meta lifecycle writes by itself only the new GUIDs of assets that were copied together.
+Whatever a person changes there - a file moved, copied, deleted or imported, a reference replaced, a document saved - is
+an asset command, given in the editor or by a verb of AssetTool; "What each command writes" says which of them the
+editor can undo. Since M5 the engine knows the shape of data: Core and the game module declare reflected types, `.frt`
+data assets and data tables (and CSV tables) are gathered into per-type columns whose every field is searchable, rows
+have stable ids with pins and an opt-in id ledger, and a committed schema lock and one generated JSON Schema keep files
+and code honest ("Types and reflection" and the sections after it). Since M6 data assets, tables and raw files (the UI's
+fonts) build into the derived-data cache and load at run time through one streamable manager, in the editor and the
+launcher from the cache, in a package from the cook's loose chunks, read through DirectStorage in every game and editor
+host; the editor edits data in an inspector, `FRT.bat package` cooks, and every exit and module reload runs the barrier
+with live payloads ("Loading at run time (M6)" and the sections after it). Since M7 materials are assets too:
+`frt.Material` `.frt` documents, built by the `Material` builder and loaded through the streamable manager into the one
+live `SMaterial` per material; `FRT.bat assets migrate` turned the engine's and the templates' legacy `.frtmat.yml`
+files into documents, nothing loads a `.frtmat.yml` any more, nothing at run time writes a material file, and packages
+ship materials cooked ("Materials (M7)"). Since M8 textures are assets as well: every image is a `frt.Texture`, built
+once by the `Texture` builder into RGBA8 mip chains in the D3D12 copy layout, loaded through the streamable manager and
+written by DirectStorage, from memory, into the renderer's `GpuTextures` pool, which replaced `CTextureManager`; a
+texture's colour space is its asset's (`FRT.bat assets migrate texture-colorspaces` wrote the templates' into their
+metas), no host decodes an image on a warm start, and packages ship textures cooked instead of their images ("Textures
+(M8)"). Since M9a models are assets too: a glTF is a `Model.Gltf` record whose Translate step runs Assimp once per
+source change into an intermediate in the cache, from which the `Mesh`, `Model` and `Material` builders make the model's
+cooked mesh, its import table and its materials; the streamable manager loads them like any asset, the renderer's
+`GpuGeometry` pool has DirectStorage write each drawn mesh into placed buffers, components and payloads hold asset
+handles (game module ABI 10, README's "ABI version 10"), no host imports a model at run time and no package ships a
+`.gltf` or `.bin` ("Models (M9a)"). Since M9b a mesh's GPU buffers stay when nothing draws it, until budget pressure
+releases them, least recently used first, by the one eviction order that the manager's walk uses too, or the mesh is
+unloaded or replaced; `CpuData` judges one figure, every slot's CPU bytes, and its walk takes meshes too; identical
+transients share one slot; the models that draw one mesh with equal opacity share one BLAS, built from one queue at most
+`[Assets] BlasBuildsPerFrame` an Update, and a model whose BLAS waits is drawn in raster meanwhile; portal quads are
+made at `BuildWorld`, and extraction only reads the world. No builder, golden, cook or package changed, and at the
+defaults no captured pixel moved ("Geometry behaviour (M9b)"). Since M9c the files artists save are assets too: a
+Photoshop `.psd` and a Krita `.kra` or OpenRaster `.ora` are textures, read by the engine's own PSD and zip readers (no
+third-party library), and a Blender `.blend` is a model that Blender itself exports, headless, through one bridge per
+host, keyed by Blender's version, with its sub-assets looked up from the last export so Analyze never starts Blender; a
+`.blend` on a machine without Blender stays registered as `ImporterUnavailable` (`IMP010`), never built and never
+dropped, and embedded glTF images build as textures; no captured pixel, no cooked file of a template's package and no
+golden but six registry stamps moved ("DCC sources (M9c)"). Since M10 a game asks for assets by name, by bundle and by
+query: a primary asset has a name (`Weapon:Rifle`) that survives a rename, loads with the bundles the caller names, and
+a load set can hand over to the next one without holding both ("Primary assets and bundles at run time (M10)"); a query
+over what the package ships answers in Play as it does in the package ("Runtime queries (M10)"); a game registers assets
+it makes itself (`RegisterTransient`); input actions and maps are `.frt` documents that load like any data asset ("Input
+actions and maps (M10)"). The façades that loaded a model, a material or an input file by its path are gone with game
+module ABI 11 (README's "ABI version 11"), so everything a game loads is an asset. No runtime code and no package reads
+a meta.
 
 ## Where it is going
 
@@ -67,8 +68,8 @@ loads is an asset. No runtime code and no package reads a meta.
 
 The registry is an in-memory catalog of every file in the mounts, kept current from the disk and persisted as a cache
 that may always be deleted (design §5). It reads `Content/`, the rule files, the metas and the snapshots, and writes its
-own files under `Local/`; into `Content/` write the meta lifecycle, which writes only metas, and the asset commands (both
-below).
+own files under `Local/`; into `Content/` write the meta lifecycle (metas, and in a document the GUIDs of copies and the
+pin of a row) and the asset commands, both below.
 
 ### Mounts, records and ids
 
