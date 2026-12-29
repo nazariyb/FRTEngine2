@@ -531,7 +531,7 @@ TEST(PlanFilesTest, APlanWhereNothingIsWrittenSaysWhyAndWhatToDo)
 	const AssetCommandPlan_D beside =
 		world.Plan(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Engine/Шрифт.png") }));
 	ASSERT_FALSE(beside.Refusals.empty());
-	EXPECT_TRUE(beside.Refusals[0].Message.Contains("a copy can go to /Project")) << world.Describe(beside).CStr();
+	EXPECT_TRUE(beside.Refusals[0].Message.Contains("A copy can go to /Project")) << world.Describe(beside).CStr();
 	EXPECT_TRUE(
 		world.Plan(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Engine/Шрифт.png", "/Project/Шрифт.png") }))
 			.Refusals.empty());

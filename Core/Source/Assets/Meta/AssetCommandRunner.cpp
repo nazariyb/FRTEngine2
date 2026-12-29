@@ -1389,7 +1389,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		FString reason = Desc.Repairs->GetNoWriterReason(Ticket.Mount);
 		if (Ticket.Command.Kind == AssetCommandKind_E::Duplicate && bProjectIsWritten)
 		{
-			reason += ": a copy can go to /Project";
+			reason += ". A copy can go to /Project";
 		}
 		return reason;
 	}
