@@ -184,8 +184,15 @@ public:
 		const std::set<SGuid>& Gone,
 		const SAssetId& Added = SAssetId {}) const;
 
-	// The same of a reference by name, "Alias:Name" or "Alias:Name#Row". A name that several assets had finds none.
-	[[nodiscard]] std::optional<SRecordId> FindName (FStringView Text, const std::set<SGuid>& Gone) const;
+	// The same of a reference by name, "Alias:Name" or "Alias:Name#Row". What a meta says that its asset was called wins over
+	// the ledger (bOutFormer), as in ResolvePrimaryName. A name that several assets had finds none.
+	[[nodiscard]] std::optional<SRecordId> FindName (
+		FStringView Text,
+		const std::set<SGuid>& Gone,
+		bool& bOutFormer) const;
+
+	// The same of a reference by path, with "#label" or without: an asset whose meta says that it was there. The ledger has none.
+	[[nodiscard]] std::optional<SRecordId> FindPath (FStringView Text, const std::set<SGuid>& Gone) const;
 
 private:
 	using Known_T = std::map<SAssetId, std::optional<SRecordId>>;   // of one walk: a circle leads to nothing
@@ -199,8 +206,18 @@ private:
 
 	[[nodiscard]] std::optional<SRecordId> FindStaying (const SAssetId& Id, const std::set<SGuid>& Gone) const;
 
+	using FormerTexts_T = std::map<FString, std::vector<SRecordId>>;   // by the text in one case: whose metas say it
+
+	// Of those whose metas say Text, the ones that stay.
+	[[nodiscard]] std::vector<SRecordId> FindFormer (
+		const FormerTexts_T& Texts,
+		FStringView Text,
+		const std::set<SGuid>& Gone) const;
+
 
 	const CRegistryView* View;
+	FormerTexts_T FormerNames;   // "Alias:Name"
+	FormerTexts_T FormerPaths;
 	std::map<SAssetId, std::set<SAssetId>> Lines;   // by the retired id, in the order of the file
 	std::map<FString, std::set<SAssetId>> Names;    // by the retired name, in one case
 };

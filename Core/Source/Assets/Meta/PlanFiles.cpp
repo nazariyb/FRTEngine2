@@ -1296,7 +1296,12 @@ public:
 	// ---- Who uses what ----
 
 	// A row of a table is named itself; what an importer makes of a file (an image of a model) by the file.
-	void AddUse (SRecordId User, FStringView Where, AssetUseKind_E Kind, FString LeadsTo = FString())
+	void AddUse (
+		SRecordId User,
+		FStringView Where,
+		AssetUseKind_E Kind,
+		FString LeadsTo = FString(),
+		bool bFormer = false)
 	{
 		SAssetData data;
 		const SRecordId owner = Context.View->GetOwner(User);
@@ -1304,7 +1309,7 @@ public:
 		if (Context.View->GetRecord(bRow ? User : owner, data))
 		{
 			Out.Uses.push_back(
-				AssetUse_D { data.Id, std::move(data.MountPath), FString(Where), Kind, std::move(LeadsTo) });
+				AssetUse_D { data.Id, std::move(data.MountPath), FString(Where), Kind, std::move(LeadsTo), bFormer });
 		}
 	}
 
@@ -2282,7 +2287,8 @@ private:
 				guids.insert(data.Id.Guid);
 			}
 		}
-		// A reference by an id or a name may still find something: what the asset was made into once, though that was undone.
+		// A reference may still find something: what the asset was made into once, though that was undone, or an asset that had
+		// the name or the path before it.
 		const IdLedgerLines_T ledger(Context);
 		const auto getPath = [this] (std::optional<SRecordId> Lead)
 		{
@@ -2296,12 +2302,14 @@ private:
 				{
 					const bool bRow = HasAnyFlags(Edge.Flags, EDepFlags::Row);
 					const bool bPath = HasAnyFlags(Edge.Flags, EDepFlags::Path | EDepFlags::Build);
+					bool bFormer = !Edge.bGuidTarget && !Edge.bNameTarget;
+					const std::optional<SRecordId> lead = Edge.bGuidTarget ? ledger.Find(Edge.TargetId, guids)
+						: Edge.bNameTarget ? ledger.FindName(Edge.TargetPath, guids, bFormer)
+						: ledger.FindPath(Edge.TargetPath, guids);
 					AddUse(
 						Edge.From, Edge.FieldPath,
 						bRow ? AssetUseKind_E::Row : bPath ? AssetUseKind_E::Path : AssetUseKind_E::Reference,
-						Edge.bGuidTarget ? getPath(ledger.Find(Edge.TargetId, guids))
-							: Edge.bNameTarget ? getPath(ledger.FindName(Edge.TargetPath, guids))
-							: FString());
+						getPath(lead), bFormer && lead.has_value());
 				}
 			});
 		}
@@ -4104,21 +4112,25 @@ bool PlanDelete (const PlanContext_H& Context, const SAssetCommand& Command, Ass
 
 std::vector<FString> DescribeLedgerLeads (std::span<const AssetUse_D> Uses)
 {
-	std::map<FString, uint32> counts;
+	std::map<std::pair<FString, bool>, uint32> counts;
 	for (const AssetUse_D& use : Uses)
 	{
 		if (!use.LeadsTo.IsEmpty())
 		{
-			++counts[use.LeadsTo];
+			++counts[{ use.LeadsTo, use.bFormer }];
 		}
 	}
 	std::vector<FString> sentences;
-	for (const auto& [path, count] : counts)
+	for (const auto& [lead, count] : counts)
 	{
+		const auto& [path, bFormer] = lead;
 		sentences.push_back(FString::Format(
-			"{} to '{}' from then on: the id ledger says that it took the place of what goes",
+			"{} to '{}' from then on: {}",
 			count == 1u ? FString("1 reference leads") : FString::Format("{} references lead", count),
-			unicode::ToDisplayText(path)));
+			unicode::ToDisplayText(path),
+			bFormer
+				? "it had that name, or was at that path, before"
+				: "the id ledger says that it took the place of what goes"));
 	}
 	return sentences;
 }

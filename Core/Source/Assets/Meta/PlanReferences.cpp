@@ -3336,6 +3336,20 @@ IdLedgerLines_T::IdLedgerLines_T (const PlanContext_H& InContext)
 			}
 		}
 	}
+	View->ForEachRecord([this] (SRecordId Record)
+	{
+		View->ForEachFormerName(Record, [&] (FStringView Name, EFormerNameSource Source, bool)
+		{
+			SAssetData data;
+			if (Source == EFormerNameSource::Meta && View->GetRecord(Record, data))
+			{
+				const FStringView alias = GetPrimaryAlias(data.AssetType, data.Type);
+				FormerNames[FString::Format("{}:{}", alias, Name).FoldCase()].push_back(Record);
+			}
+		});
+		View->ForEachFormerPath(
+			Record, [&] (FStringView Path) { FormerPaths[FString(Path).FoldCase()].push_back(Record); });
+	});
 }
 
 std::optional<SRecordId> IdLedgerLines_T::Find (
@@ -3347,8 +3361,51 @@ std::optional<SRecordId> IdLedgerLines_T::Find (
 	return Follow(Id, Gone, Added, known);
 }
 
-std::optional<SRecordId> IdLedgerLines_T::FindName (FStringView Text, const std::set<SGuid>& Gone) const
+std::vector<SRecordId> IdLedgerLines_T::FindFormer (
+	const FormerTexts_T& Texts,
+	FStringView Text,
+	const std::set<SGuid>& Gone) const
 {
+	std::vector<SRecordId> staying;
+	if (const auto found = Texts.find(FString(Text).FoldCase()); found != Texts.end())
+	{
+		std::ranges::copy_if(found->second, std::back_inserter(staying), [&] (SRecordId Record)
+		{
+			SAssetData data;
+			return View->GetRecord(Record, data) && !Gone.contains(data.Id.Guid);
+		});
+	}
+	return staying;
+}
+
+std::optional<SRecordId> IdLedgerLines_T::FindPath (FStringView Text, const std::set<SGuid>& Gone) const
+{
+	// The whole text first, then without its last "#label" and so on: a file's name may hold a '#'.
+	for (uint32 split = Text.Len(); split != FStringView::NotFound; split = Text.Left(split).FindLast('#'))
+	{
+		FString first;   // of several the registry takes the first in the order of the files
+		for (const SRecordId record : FindFormer(FormerPaths, Text.Left(split), Gone))
+		{
+			SAssetData data;
+			if (View->GetRecord(record, data) && (first.IsEmpty() || data.MountPath.FoldCase() < first.FoldCase()))
+			{
+				first = data.MountPath;
+			}
+		}
+		if (!first.IsEmpty())
+		{
+			return View->FindByPath(FString::Format("{}{}", first, Text.RightChop(split)));
+		}
+	}
+	return std::nullopt;
+}
+
+std::optional<SRecordId> IdLedgerLines_T::FindName (
+	FStringView Text,
+	const std::set<SGuid>& Gone,
+	bool& bOutFormer) const
+{
+	bOutFormer = false;
 	FStringView alias;
 	FStringView name;
 	FStringView row;
@@ -3356,8 +3413,15 @@ std::optional<SRecordId> IdLedgerLines_T::FindName (FStringView Text, const std:
 	{
 		return std::nullopt;
 	}
-	const auto lines = Names.find(FString::Format("{}:{}", alias, name).FoldCase());
+	const FString key = FString::Format("{}:{}", alias, name).FoldCase();
 	std::optional<SRecordId> only;
+	if (const std::vector<SRecordId> assets = FindFormer(FormerNames, key, Gone); !assets.empty())
+	{
+		bOutFormer = true;
+		only = assets.size() == 1u ? std::optional(assets.front()) : std::nullopt;
+		return only.has_value() && !row.IsEmpty() ? View->FindRowRedirected(*only, row) : only;
+	}
+	const auto lines = Names.find(key);
 	for (const SAssetId& asset : lines != Names.end() ? lines->second : std::set<SAssetId>())
 	{
 		const std::optional<SRecordId> found = Find(asset, Gone);

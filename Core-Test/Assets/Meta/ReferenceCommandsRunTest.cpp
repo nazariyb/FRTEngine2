@@ -849,6 +849,66 @@ TEST(IdLedgerCommandsTest, ADeletionSaysWhereANameAndAPartLead)
 	EXPECT_FALSE(world.EdgesOf("Зброя/Сокира.frt").Contains("Інші.frt#")) << world.EdgesOf("Зброя/Сокира.frt").CStr();
 }
 
+// What a meta says its asset was called, or where it was, wins over the ledger, and holds without one: whoever says the name or
+// the path of an asset that came to it later finds the earlier one again once that is deleted.
+TEST(IdLedgerCommandsTest, ADeletionSaysWhichAssetHadTheNameOrThePathBefore)
+{
+	for (const bool bLedger : { true, false })
+	{
+		SCOPED_TRACE(bLedger ? "with an id ledger" : "without one");
+		ReferenceWorld_T world("Чия назва");
+		const auto formerly = [] (FStringView Path)
+		{
+			return FString::Format(
+				"FormerPaths:\n  - {}\nFormerNames:\n  - {}\n", Path, GetMountPathLeaf(Path).SplitFirst('.').Left);
+		};
+		world.WriteGun("Зброя/Лук.frt", kGuidB, {});
+		world.WriteGun("Зброя/Арбалет.frt", kGuidA, {});
+		world.WriteGun("Зброя/Меч.frt", kGuidC, "Next: \"PlanGun:Лук\"\n");
+		world.WriteGun(
+			"Зброя/Спис.frt", kGuidF,
+			"Ammo: \"DataTable:Набої#Pistol\"\nNext: /Project/Зброя/Лук.frt\nMore:\n  - \"/Project/Дані/Набої.frt#Pistol\"\n");
+		world.WriteTable("Дані/Набої.frt", kOldGuid, "  Pistol: {}\n");
+		world.Open(bLedger);
+		world.Settle(60000u);
+		(void)world.Run(MakeConsolidate(kGuidB, kGuidA));
+		world.Settle(60000u);
+		(void)world.End(world.Commands->Undo());
+		world.WriteGun("Зброя/Сокира.frt", kGuidD, {}, formerly("/Project/Зброя/Лук.frt"));
+		world.WriteTable("Дані/Старі.frt", kOlderGuid, "  Pistol: {}\n", formerly("/Project/Дані/Набої.frt"));
+		world.Scan();
+		const AssetCommandPlan_D plan = ShowPlan(world, MakeDelete({ kGuidB, kOldGuid }));
+		EXPECT_EQ(
+			DescribeLeads(plan),
+			"Меч.frt Next -> Сокира.frt | Спис.frt Ammo -> Старі.frt | Спис.frt More.0 -> Старі.frt | "
+			"Спис.frt Next -> Сокира.frt");
+		EXPECT_EQ(
+			Join(plan.Notes),
+			"2 references lead to '/Project/Дані/Старі.frt' from then on: it had that name, or was at that path, before | "
+			"2 references lead to '/Project/Зброя/Сокира.frt' from then on: it had that name, or was at that path, before");
+		EXPECT_EQ(
+			DescribeLeads(ShowPlan(world, MakeDelete({ kGuidB, kGuidD }))),
+			bLedger ? "Меч.frt Next -> Арбалет.frt" : "")
+			<< "that one goes too";
+
+		// A name that two of them had finds neither, whatever the ledger says; a path finds the first.
+		world.WriteGun("Зброя/Кинджал.frt", kGuidE, {}, formerly("/Project/Зброя/Лук.frt"));
+		world.Scan();
+		EXPECT_EQ(DescribeLeads(ShowPlan(world, MakeDelete({ kGuidB }))), "Спис.frt Next -> Кинджал.frt");
+		(void)world.Run(MakeDelete({ kGuidB, kOldGuid }));
+		EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Next: nothing");
+		EXPECT_EQ(
+			world.EdgesOf("Зброя/Спис.frt"),
+			"Ammo: /Project/Дані/Старі.frt#Pistol (old) | More.0: /Project/Дані/Старі.frt#Pistol (old) | "
+			"Next: /Project/Зброя/Кинджал.frt (old)");
+		(void)world.Run(MakeDelete({ kGuidE }));
+		EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Next: /Project/Зброя/Сокира.frt (old)");
+		world.Close();
+		world.Open(bLedger);
+		EXPECT_EQ(world.EdgesOf("Зброя/Меч.frt"), "Next: /Project/Зброя/Сокира.frt (old)");
+	}
+}
+
 // After an undo the ledger still has the name of the asset that had taken it over, and the meta says whose it is.
 TEST(IdLedgerCommandsTest, AfterAnUndoAFormerNameLeadsHomeAgainAndSoItDoesInTheNextRun)
 {
