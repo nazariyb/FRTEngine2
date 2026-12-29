@@ -85,6 +85,11 @@ struct AssetBrowserHost_H
 };
 
 
+// Whether a key pressed something in this frame, up to here: Enter and Space press what has the keyboard, whatever command
+// they are bound to as well.
+[[nodiscard]] FRT_CORE_API bool WasItemPressedByKey ();
+
+
 /**
  * A row with the way to the folder, the search and the buttons; the tree of the folders beside what is in the one that is
  * shown; and a line that says what is shown and what the commands do. What is selected is the editor's one selection. A menu
@@ -287,7 +292,7 @@ private:
 	bool bWasScanning = true;
 	bool bTyping = false;                                    // the search field has the keyboard
 	bool bWalking = false;                                   // the arrow keys go through the tree
-	bool bButtonFocused = false;                             // what has the keyboard is pressed by Enter
+	bool bButtonPressed = false;                             // by a key, in the last frame
 	double GoneSince = -1.0;                                 // something selected is not in the view; -1: all is
 	std::shared_ptr<const assets::CRegistryView> LastView;   // of the last frame
 	uint64 NotedSelection = ~0ull;                           // the revision whose focused entry the history has

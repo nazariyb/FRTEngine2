@@ -7,7 +7,7 @@
 #include <utility>
 
 #include "imgui.h"
-#include "imgui_internal.h"   // what has the keyboard
+#include "imgui_internal.h"   // what a key pressed
 
 #include "Assets/AssetTypes.h"
 #include "Assets/Browsing/EditorAssetState.h"
@@ -496,12 +496,20 @@ const assets::BrowserTargets_D& AssetBrowser_T::GetTargetsOf (
 	return Targets;
 }
 
+bool WasItemPressedByKey ()
+{
+	// What had the keyboard may be gone or disabled since, and then nothing was pressed: what was, became active.
+	const ImGuiContext& context = *ImGui::GetCurrentContext();
+	return context.NavActivatePressedId != 0u && context.LastActiveId == context.NavActivatePressedId
+		&& context.LastActiveIdTimer == 0.0f;
+}
+
 void AssetBrowser_T::Do (assets::BrowserAction_E Action, const AssetBrowserHost_H& Host)
 {
 	using enum assets::BrowserAction_E;
 	Start(Host);
-	// The key that opens is also the one that presses a button: one press does one thing.
-	if (NameField.IsOpen() || (Action == Open && bButtonFocused))
+	// The key of the command pressed a button, too: one press does one thing.
+	if (NameField.IsOpen() || bButtonPressed)
 	{
 		return;
 	}
@@ -1131,9 +1139,7 @@ void AssetBrowser_T::Draw (const AssetBrowserHost_H& Host)
 	}
 	DrawAssetPane(Host, height, bOnlyList);
 	DrawStatus(Host, bOnlyList);
-	const ImGuiContext& keyboard = *ImGui::GetCurrentContext();
-	bButtonFocused = keyboard.NavId != 0u && keyboard.NavIdIsAlive && keyboard.NavCursorVisible
-		&& ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && !Tree.IsPaneFocused() && !Pane.IsItemFocused();
+	bButtonPressed = WasItemPressedByKey() && !Tree.IsPaneFocused() && !Pane.IsItemFocused();
 	NameField.EndFrame();
 	NoteFocused(Host);
 	RememberFolders(Host);

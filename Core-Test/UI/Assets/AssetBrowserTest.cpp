@@ -1670,8 +1670,9 @@ TEST(AssetBrowserTest, AFolderThatIsOpenedSelectsNothing)
 	EXPECT_EQ(world.SelectedNames(), (Names_T { "Crate" }));
 }
 
-// Enter presses the button that has the keyboard, as Space does: what is selected is not opened by the same press.
-TEST(AssetBrowserTest, EnterOnAButtonDoesNotOpenWhatIsSelected)
+// Enter presses the button that has the keyboard, as Space does: the same press runs no command of the browser. Any other key
+// presses nothing, and runs its command as ever.
+TEST(AssetBrowserTest, AKeyThatPressesAButtonDoesNothingElse)
 {
 	FRT_TEST_MEMORY_POOL();
 	BrowserWorld_T world;
@@ -1689,54 +1690,74 @@ TEST(AssetBrowserTest, EnterOnAButtonDoesNotOpenWhatIsSelected)
 		world.MoveTo(ImVec2(world.kNowhere, world.kNowhere));
 		ASSERT_EQ(context.NavId, item);
 	};
-	const auto open = [&]
+	// A key to which the action is bound: the editor runs it after the frame that saw the key.
+	const auto press = [&] (ImGuiKey Key, BrowserAction_E Action)
 	{
 		world.Opened.clear();
-		world.Do(BrowserAction_E::Open);
+		ImGui::GetIO().AddKeyEvent(Key, true);
+		world.Run();
+		world.Do(Action);
+		ImGui::GetIO().AddKeyEvent(Key, false);
+		world.Run(2u);
 		return world.Opened;
 	};
 	const ImVec2 pad = ImGui::GetStyle().WindowPadding;
 	const ImVec2 saved(1000.0f - pad.x - 10.0f, pad.y + 10.0f);
+	const auto expectPressed = [&] (const char* What)
+	{
+		EXPECT_EQ(context.OpenPopupStack.Size, 1) << What;   // the menu of [Saved]
+		world.Press(ImGuiKey_Escape);
+		EXPECT_EQ(context.OpenPopupStack.Size, 0) << What;
+	};
 
 	world.ClickOn(world.TileAt("/Project/Models/Old"));
 	focus(saved);
-	(void)open();
+	(void)press(ImGuiKey_Enter, BrowserAction_E::Open);
 	EXPECT_EQ(world.Browser.GetSearch().Folder, kModels);
-	world.Press(ImGuiKey_Enter);
-	EXPECT_EQ(context.OpenPopupStack.Size, 1) << "it is the button's key";
-	world.Press(ImGuiKey_Escape);
+	expectPressed("Enter");
 
 	constexpr const char* crate = "/Project/Models/Crate.gltf";
 	world.ClickOn(world.TileAt(crate));
+	for (const ImGuiKey key : { ImGuiKey_Enter, ImGuiKey_KeypadEnter, ImGuiKey_Space })
+	{
+		focus(saved);
+		EXPECT_EQ(press(key, BrowserAction_E::Open), Names_T {}) << ImGui::GetKeyName(key);
+		EXPECT_EQ(world.Browser.GetNotice(), "") << "nor is it refused";
+		expectPressed(ImGui::GetKeyName(key));
+	}
 	focus(saved);
-	EXPECT_EQ(open(), Names_T {});
-	EXPECT_EQ(world.Browser.GetNotice(), "") << "nor is it refused";
+	(void)press(ImGuiKey_Enter, BrowserAction_E::Rename);
+	EXPECT_FALSE(world.Browser.GetNameField().IsOpen()) << "whatever Enter is bound to";
+	expectPressed("Enter, which renames");
+	focus(saved);
+	EXPECT_EQ(press(ImGuiKey_F4, BrowserAction_E::Open), (Names_T { "Crate" })) << "F4 presses no button";
+	EXPECT_EQ(context.OpenPopupStack.Size, 0);
+
 	const std::optional<ImVec4> tile = world.Browser.GetPane().FindItem(world.At(crate));
 	ASSERT_TRUE(tile);
 	const float em = ImGui::GetFontSize();
 	const uint32 count = world.Browser.GetPane().GetCount();
 	focus(ImVec2(tile->z - 0.5f * em, tile->y + (world.State.TileSize + 0.5f) * em));
-	EXPECT_EQ(open(), Names_T {});
-	world.Press(ImGuiKey_Enter);
+	EXPECT_EQ(press(ImGuiKey_Enter, BrowserAction_E::Open), Names_T {});
 	EXPECT_GT(world.Browser.GetPane().GetCount(), count) << "the arrow shows what is in it";
 	focus(world.TileAt(crate));
-	EXPECT_EQ(open(), (Names_T { "Crate" }));
+	EXPECT_EQ(press(ImGuiKey_Enter, BrowserAction_E::Open), (Names_T { "Crate" }));
 
 	world.State.TileSize = 0.0f;
 	world.Run(3u);
-	const ImVec2 row = world.TileAt(crate);
 	const std::optional<ImVec4> first = world.Browser.GetPane().FindItem(world.At("/Project/Models/Old"));
 	ASSERT_TRUE(first);
-	focus(ImVec2(row.x, first->y - 0.7f * em));   // the head of the column
-	EXPECT_EQ(open(), Names_T {});
-	focus(row);
-	EXPECT_EQ(open(), (Names_T { "Crate" }));
+	focus(ImVec2(world.TileAt(crate).x, first->y - 0.7f * em));   // the head of the column
+	EXPECT_EQ(press(ImGuiKey_Enter, BrowserAction_E::Open), Names_T {});
+	focus(world.TileAt(crate));
+	EXPECT_EQ(press(ImGuiKey_Enter, BrowserAction_E::Open), (Names_T { "Crate" }));
 
 	// A click leaves the keyboard where it is seen: on nothing. So Enter presses nothing, and opens.
 	focus(saved);
 	ImGui::SetNavCursorVisible(false);
 	world.Run();
-	EXPECT_EQ(open(), (Names_T { "Crate" }));
+	EXPECT_EQ(press(ImGuiKey_Enter, BrowserAction_E::Open), (Names_T { "Crate" }));
+	EXPECT_EQ(context.OpenPopupStack.Size, 0);
 }
 
 TEST(AssetBrowserTest, AnArrowNamesTheKeyThatIsBoundToIt)

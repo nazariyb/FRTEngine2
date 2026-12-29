@@ -32,6 +32,7 @@
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
 #include "Platform/Timestamp.h"
+#include "UI/Assets/AssetBrowser.h"
 #include "UI/Assets/AssetStyle.h"
 #include "UI/Assets/AssetTileWidget.h"
 #include "UI/ImGuiString.h"
@@ -368,8 +369,8 @@ void CAssetProblemsPanel::Execute (EEditorCommand Command, const EditorContext_H
 	switch (Command)
 	{
 		case EEditorCommand::Open:
-			// Of a button in the line Enter is a press.
-			if (bCurrent && bLineFocused)
+			// The key pressed a button, too: one press does one thing.
+			if (bCurrent && !bButtonPressed)
 			{
 				GoTo(Context, GetLine(static_cast<uint32>(Current)));
 			}
@@ -717,6 +718,7 @@ void CAssetProblemsPanel::Draw (const EditorContext_H& Context)
 	const assets::CAssetRegistry* const registry = Context.Engine.GetAssetRegistry();
 	bFocused = false;
 	bLineFocused = false;
+	bButtonPressed = false;
 	(void)TakeJob();
 	UpdateLines(Context);
 	UpdateFixes(Context);
@@ -749,6 +751,7 @@ void CAssetProblemsPanel::Draw (const EditorContext_H& Context)
 			DrawStatus();
 			DrawRows(Context);
 		}
+		bButtonPressed = ui::WasItemPressedByKey() && !bLineFocused;
 	}
 	ImGui::End();
 }
