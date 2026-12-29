@@ -132,7 +132,7 @@ enum class ERepairOutcome : uint8
 {
 	NotRun,    // no op ran it: a dry run, a held run, a reader's, an op planned for a writer since rebuilt
 	Applied,   // its op ran
-	Refused,   // its op was refused (VCS002): nothing written, and it stays a proposal
+	Refused,   // its op was refused (VCS002) or failed, perhaps with a part written: it stays a proposal
 };
 
 // Action's outcome in Report, by kind, path and destination.
@@ -159,7 +159,7 @@ struct SAssetRepairsStats
 enum class AssetOpState_E : uint8
 {
 	Applied,      // done; Report.Results say of each step whether it ran
-	Refused,      // it did not run, and Problems say why
+	Refused,      // its plan or start was refused, and Problems say why; an earlier run may have written a part (Inverses)
 	NotApplied,   // a file was not as planned, each time that it was planned: some of it is written where Inverses say so
 	Unfinished,   // it stopped halfway and is left in the journal. Its end is told once more, when somebody finishes it
 	Abandoned     // it was ended where it stood (SubmitAbandon)

@@ -143,7 +143,7 @@ enum class AssetCommandState_E : uint8
 	Queued,
 	Running,
 	Applied,      // done; of a plan: made, and nothing refuses the command (a line may still wait for a decision)
-	Refused,      // nothing was written, and Problems say why
+	Refused,      // an error stopped it, and Problems say why; others of its files may be written (a save's Text says so)
 	NotApplied,   // given up: what it was planned over changed each time, or an operation could not be finished
 	Forgotten     // more than kMaxOutcomes tickets ago, or never a ticket
 };
