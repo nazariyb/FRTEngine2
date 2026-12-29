@@ -3679,7 +3679,7 @@ the slider's left end, as a list. The README's table of the editor's keys has it
   of the text again. A saved search brings its order as such a term, so the list's own order is there again after it.
 - **Selection is shared** with the inspector and the Data Browser (`Assets/Browsing/AssetSelection.h`). The release of the
   mouse selects, not the press, so an asset can be dragged into a field of the inspector while that shows something else.
-  Keys and menus act on the pane with the focus, and only on what is shown: "3 selected (1 not shown)". A command for
+  Keys and menus act on the pane with the focus, and only on what is shown: "3 selected (1 elsewhere, not touched)". A command for
   several assets is judged by all of them, never by the one with the focus. Opening a folder selects nothing in it.
 - **Every change of files is an asset command**: Create, Import, Rename, Duplicate, Delete, Move and the rest go to the
   command runner, which plans, asks where there is something to ask, runs them and can undo them. What cannot be done is

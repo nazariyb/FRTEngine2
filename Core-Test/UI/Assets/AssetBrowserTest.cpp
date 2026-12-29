@@ -588,7 +588,7 @@ TEST(AssetBrowserTest, WhatACommandMadeIsSelectedOrSaidToBeHidden)
 	create("/Project/Models/M_Other.frt");
 	EXPECT_EQ(world.SelectedNames(), (Names_T { "M_Other" }));
 	EXPECT_EQ(world.Browser.GetNotice(), "Created it. The search hides it.");
-	EXPECT_TRUE(world.Says("1 selected (1 not shown)"));
+	EXPECT_TRUE(world.Says("1 selected (1 elsewhere, not touched)"));
 	world.GoTo(kModels);
 	EXPECT_TRUE(world.Browser.GetNotice().IsEmpty()) << "nothing hides it any more";
 
@@ -615,7 +615,7 @@ TEST(AssetBrowserTest, WhatIsNotShownIsNotTouched)
 	world.ClickWith(ImGuiMod_Ctrl, world.TileAt("/Project/Images/Цегла.png"));
 	EXPECT_EQ(world.SelectedNames().size(), 3u);
 	world.GoTo(kImages, "rock");
-	EXPECT_TRUE(world.Says("3 selected (1 not shown)"));
+	EXPECT_TRUE(world.Says("3 selected (1 elsewhere, not touched)"));
 	world.bHoldCommands = true;
 	world.Do(BrowserAction_E::Delete);
 	ASSERT_EQ(world.Commands.size(), 1u);

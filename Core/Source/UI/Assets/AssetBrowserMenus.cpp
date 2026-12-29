@@ -876,7 +876,7 @@ void AssetBrowser_T::DrawStatus (const AssetBrowserHost_H& Host, bool bOnlyList)
 	}
 	if (hidden != 0u)
 	{
-		counts.Append(FString::Format(" ({} not shown)", DescribeNumber(hidden)));
+		counts.Append(FString::Format(" ({} elsewhere, not touched)", DescribeNumber(hidden)));
 	}
 	const bool bSelectShown = hidden != 0u && !shown.empty();
 
