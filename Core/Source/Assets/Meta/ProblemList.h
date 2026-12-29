@@ -390,7 +390,7 @@ enum class ProblemFixState_E : uint8
 {
 	Fixing,       // the command waits or runs, or no list was made since it ended
 	Unsaved,      // the open document has the change, and it is not saved: the problem goes when it is
-	Refused,      // nothing was written
+	Refused,      // an error stopped it; others of the files that it is about may be written
 	NotApplied,   // given up
 	NoChange      // it was applied, and a list made long after it still has the problem
 };

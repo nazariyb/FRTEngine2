@@ -205,7 +205,7 @@ struct SAssetRegistryCounters
 	uint64 SnapshotsWritten = 0u;
 	uint64 Compactions = 0u;
 	uint64 RepairsApplied = 0u;      // lifecycle repairs written (an action each: a meta created, restored, moved, re-GUIDed)
-	uint64 RepairsRefused = 0u;      // lifecycle repairs the VCS or the writer refused (VCS002): kept as proposals
+	uint64 RepairsRefused = 0u;      // lifecycle repairs that the VCS refused (VCS002) or whose op failed: kept as proposals
 	uint64 TypeTablesDropped = 0u;   // type tables a module load dropped (another TagSchemaHash or stamp): their types re-gathered
 	// M6 (decision 9): type tables the snapshot load dropped because the running configuration's recorded CodeStamp was not
 	// the type's now (SSnapshotFileReport::StampDroppedTypeTables); and snapshot files whose TYPETABLES had another

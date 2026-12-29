@@ -218,8 +218,10 @@ bool EnumerateDirectory (const T&, F&&, FString* = nullptr) = delete;
 
 
 /**
- * Writes that never leave a torn file behind (§4.7, §15 I3). Every FRT write of sources, metas,
- * snapshots and DDC files goes through WriteFileAtomic or WriteFileAtomicVia; WriteFileBytes is the
+ * Writes that never leave a torn file behind (§4.7, §15 I3). Every FRT write of config, snapshots
+ * and DDC files goes through WriteFileAtomic or WriteFileAtomicVia. The asset writer's writes of
+ * sources and metas go through WriteFileNew and WriteFileIfUnchanged (Platform/FileMove.h), which
+ * keep what another program saved there meanwhile. WriteFileBytes is the
  * plain in-place write for files nothing else reads concurrently (scratch output, test fixtures).
  * Every one of them is durable - flushed before and after its rename - except the derived-data
  * cache's values, records and manifests, which it writes EWriteDurability::Fast (M8 decision 2).

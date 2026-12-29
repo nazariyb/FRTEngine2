@@ -331,7 +331,7 @@ fixed.
 | `META008` | `MissingMeta`: a lost meta that no repair will restore (no verified copy, its GUID live in another meta, a read-only file or `Safety.AutoRepairMetas: false`), or a new file that an orphan meta matches and that is not paired automatically (ambiguous, read-only, or `Safety.OrphanPairing: false`) | error | Lifecycle |
 | `META009` | an orphan meta that matches a new file and is not paired with it automatically: by content outside the move window, or a match that `META008` reports (relink suggestion) | info | Lifecycle |
 | `VCS001` | CRLF in a hashed FRT text file; since M6 such a source builds Transient (in memory, never written to the DDC or `BuildState`; a `.csv`'s Translate step and its table both, M10) and still loads | error | Lifecycle (metas), `validate` (rule files; `.yml`, `.frt`, `.csv`, `.ini`, `.frtinputmap`, `.frtinputaction` sources), the build service (a source it builds) |
-| `VCS002` | the VCS refused a write (`CheckOut`, `Move` or `Delete` failed); the command wrote nothing. The message names every file that could not be checked out, or the one that stood in the way of a move or a deletion | error | the command, the lifecycle's repair |
+| `VCS002` | the VCS refused a write (`CheckOut`, `Move` or `Delete` failed); its operation wrote nothing, unless the message says otherwise. The message names every file that could not be checked out, or the one that stood in the way of a move or a deletion | error | the command, the lifecycle's repair |
 | `VCS003` | an asset and its meta tracked differently ("generated locally: commit it"), or new files that the VCS did not add after a command, which is done all the same: the first by name, how many others, and the VCS's own message | warning | in the editor the status table of version control (every pair, "Version control status"); `validate` (every pair, one `StatusOf` per provider); Lifecycle in a tool host (a meta this process created); the command |
 | `VCS004` | a Git LFS pointer file where a source is expected; never imported or hashed into a GUID | error | Lifecycle |
 | `MIG001` | a repository behind the engine: its `Schemas/Migrations.yml` is missing, malformed or lacks a step this engine requires (since M7 also `material-refs` and `documents.material`, since M10 `documents.input`); or ahead of it, the file a newer engine's `FormatVersion` (open it with that engine) | error | `validate`; the hosts' gate (`scan`, `status`, a refused AssetTool run, `CEngine`) |
@@ -445,7 +445,7 @@ mount path with an optional `#label`, an `Alias:Name`, an `Alias:Name#Row`, or a
 | `<root>/Local/Assets/Rules.cache` | the rule files as JSON lines | the root's writer |
 | `<root>/Local/Assets/OpJournal.log` | the planned steps of the operation in progress (checksummed frames, flushed before the first file is touched; emptied when it ends): files written, copied, moved and deleted, folders made and removed, each with what the file held when it was planned; rolled forward at the next start | the root's writer: the lifecycle's repairs, the asset commands and AssetTool's verbs |
 | `<root>/Local/Assets/Undo/<operation>/` | the files that a command of the editor replaced or deleted, for its undo ("An operation of the journal"); emptied when the process that owns the root starts or ends | the editor |
-| `<project>/Local/Editor/AssetEditor.yml` | what the asset panels remember of the user: the folder, the size of the tiles, the order, the recent assets | the editor, never in a scripted run |
+| `<project>/Local/Editor/AssetEditor.yml` | what the asset panels remember of the user: the folder, the open folders, the size of the tiles, the order, the recent assets, which panels are open, the signs for CSV files | the editor, never in a scripted run |
 
 A snapshot is sections with their own layout versions and checksums; a bad section is dropped alone and only what it
 held is rebuilt (design §5.3). `ASSETS` is at layout 7, `DEPS` at 6, `ALIASES` and `TYPETABLES` at 5 and every other section
@@ -1477,8 +1477,9 @@ less, because a package holds less.
   `BuildState.log` and `BuildJournal.log`; read-only, guest and scripted runs keep their additions in memory.
 - **Crashed and failed builds** (decision 54). Every build step appends `B <step>` (with its StaticKey) before it runs and
   `E <step> <result>` after it, so a `B` with no `E` at start-up marks the step crashed: `Ensure` answers Failed with an
-  error naming it until a Retry (`IBuildProvider::Retry`: the Loaded assets window's Retry, `assets build --retry`) or a
-  source change. A guest or read-only run (and `assets status`) reading the journal while the owner is alive (its
+  error naming it until a Retry or a source change. A Retry (`IBuildProvider::Retry`) is "Retry build" in the Content
+  Browser's menu and in the Asset problems panel, the Loaded assets window's Retry, or `assets build --retry`.
+  A guest or read-only run (and `assets status`) reading the journal while the owner is alive (its
   `Owner.lock` names a running process) counts only the `B` lines from before the owner started: a later one without its
   `E` is a step still running there. A failed step writes nothing to the DDC and keeps the last good output and
   locations in service, except the rebuild after a failed read (M9c decision 52, O-MC-1's fix A): when that rebuild
@@ -2100,11 +2101,13 @@ template byte stayed as it was: the kernel reproduces the pre-M9a import bit for
   (`SVertex` records), `Indices` (section-local) and, for a target with an RHI, `RtVertices` (28-byte records, a
   `GpuBuffer` destination); the RT stream and each section's area (accumulated in double), centroid and bounds come
   from `ComputeMeshDerived` (`Assets/Types/MeshDerived.h`), the one function the pre-M9a upload used. `Model`
-  (`Builders/ModelBuilder.h`, facet `None`) writes a Header only: the import table (the mesh as `{zero GUID,
-  SubId("mesh:#flat")}`, zero GUID being this asset, then each material in Assimp's order as `{zero GUID, SubId(label)}`
-  or its `SubAssets.Remap` target's id) and the indices into it. The `Material` builder builds the `material:`
-  sub-assets ("Builders and BuildState (M6)"). Each row's sources are in `BuilderVersions.inl`; an edit of the runtime's
-  reader, `MeshTypes.*`, moves the `Mesh` and `Model` rows only. `Core-Test/Assets/Golden/MeshKernel-Demo.txt` is the
+  (`Builders/ModelBuilder.h`, facet `None`) writes a Header only: the import table (the mesh as `{zero GUID, the id of
+  mesh:#flat}`, zero GUID being this asset, then each material in Assimp's order as `{zero GUID, the id of its label}` or
+  its `SubAssets.Remap` target's id) and the indices into it. The registry says these ids
+  (`IBuildContext::GetSubAssetId`): a renamed part keeps the id of an older label. The `Material` builder builds the
+  `material:` sub-assets ("Builders and BuildState (M6)"). Each row's sources are in `BuilderVersions.inl`; an edit of
+  the runtime's reader, `MeshTypes.*`, moves the `Mesh` and `Model` rows only.
+  `Core-Test/Assets/Golden/MeshKernel-Demo.txt` is the
   frozen record of the pre-M9a import (per Demo model its mesh, `vb ib rt sec stats`, and its materials; per template
   generator call its transient mesh), which `ModelKernelGoldenTest` (Debug, Development and Release) and
   `MeshBuilderGoldenTest` (every Demo glTF through the real build service) reproduce; nothing regenerates it.
@@ -2808,7 +2811,7 @@ configuration, as every importer does (M12's link check is to keep them out of R
   checked again; a result that changed meanwhile is discarded and the step runs again, and a second discard in a row
   fails it with "the source kept changing while the tool ran".
 - **A request that ended two processes** fails the step with both processes' last lines; the step is then refused for
-  the session, with no process started, until a Retry (`assets build --retry`, the Loaded assets window) or a key change
+  the session, with no process started, until a Retry (in the editor "Retry build", at the problem) or a key change
   (a source edit). It is not recorded in `BuildState`, so the next host start tries once more. A refusal counts in
   `CrashedRefusals`. A tool that cannot start (`IMP010`) fails the step, and `BuildState` does not keep that failure:
   once the tool starts again (a setting changed, the next start) the step exports.
@@ -2933,8 +2936,8 @@ configuration, as every importer does (M12's link check is to keep them out of R
   again. The judgement is the build service's that committed the export (in AssetTool, the service of the resolution,
   which the cook's first target uses): the services of a cook's later targets and of `--verify`'s two cooks, made after
   it, do not carry it, so there such a `.blend` without labels fails as one still waiting for them, and one that kept
-  an earlier export's labels is built from those. A Retry of the `.blend` (`assets build --retry`, the Loaded assets
-  window's Retry) drops the judgement and asks for its Translate step once more: a build of it that is still current
+  an earlier export's labels is built from those. A Retry of the `.blend` ("Crashed and failed builds" lists the ways to
+  ask for one) drops the judgement and asks for its Translate step once more: a build of it that is still current
   (its `BuildState` entry, or a DDC hit) answers without Blender and writes the labels again; otherwise it exports.
 - **A broken meta** (§4.6: a broken meta blocks the import until it is fixed). A `.blend` whose labels are pending, with
   no sub-assets kept, whose meta gave its record's GUID and is broken, with no last good copy (`IsImportBlockedByMeta`:
@@ -3003,8 +3006,9 @@ configuration, as every importer does (M12's link check is to keep them out of R
   `"tools": {"located","started","exports","retries","kills"}`, so a step proves whether a Translate or a Blender start
   happened; `status` locates once per tool it lists.
 - **The run's DDC.** `build`, `cook` and `dump asset` need the run's DDC; `scan`, `status`, `validate` (and `--fix`), `new-meta`,
-  `migrate` and `resave` read it when it opens, its tree cache and a `.blend`'s label index, so a `.blend` analyzed
-  there gets the sub-entries the index holds, as in the editor; when it cannot open they run without it and print
+  `migrate`, `resave` and the verbs that make an asset command ("The commands as verbs") read it when it opens, its tree
+  cache and a `.blend`'s label index, so a `.blend` analyzed there gets the sub-entries the index holds, as in the
+  editor; when it cannot open they run without it and print
   `<verb>: no label index of a tool importer is read (<why>)`. The read verbs (`query`, `refs`, the other
   `dump`s, ...) read none; `dump asset` builds through it, and its registry reads no label index.
 - **`assets validate` and the pre-commit hook** (§13.3 item 6). `IMP010` is a warning, so `assets validate --ci` (and
@@ -3076,10 +3080,11 @@ configuration, as every importer does (M12's link check is to keep them out of R
   before a cook does, and "Use the file" in the Asset problems panel makes it one to the file.
 - **FRMI v2** (decision 47). The model intermediate names each slot's texture by a mount path and a label: per slot,
   after the path, a `u32` LabelBytes and the UTF-8 label, zero-padded to a multiple of 4. An empty label means the
-  file's main asset; an embedded image's slot holds the model's path and `image:<label>`. The reader refuses v1. The
-  Material builder resolves a labelled slot with `ResolvePath(path, label)`, with no variant probe, and writes `{
-  $asset, sub: image:<label>, path }`; an unlabelled slot keeps the variant-first rule. Demo's intermediates differ from
-  M9b's only by the version word and an empty label per slot.
+  file's main asset; an embedded image's slot holds the model's path and `image:<label>`. The reader refuses v1. For a
+  labelled slot the Material builder asks the registry for the id that the model's sub-asset with this label has now
+  (`IBuildContext::GetSubAssetId`, a key input), with no variant probe, and writes `{ $asset, sub: image:<label>, path }`,
+  for a renamed image its native id as `sub`; an unlabelled slot keeps the variant-first rule. Demo's intermediates
+  differ from M9b's only by the version word and an empty label per slot.
 - **The excludes** (decision 44). M9c adds no built-in exclude; the ones since M2 (`IsBuiltinExcludedName`: `*~`, `~$*`,
   `*.tmp`, `*.blend@`, `*.blend<n>` and `*.blend<nn>`, `*-autosave.kra`, dot-names) cover what the DCC applications
   leave beside a file while saving. Blender's save (write `<f>@`, rename `f` to `f.blend1`, rename `f@` over `f`) keeps
@@ -3694,9 +3699,9 @@ the slider's left end, as a list. The README's table of the editor's keys has it
   answer of version control, at most one in `VcsSettleMs`, so after a command, and longer after a row of them, it can be
   the one from before.
 - **Saved searches** are the Data Browser's views without columns, in the same `Local/Editor/DataViews.yml`.
-- **What is remembered** is in `Local/Editor/AssetEditor.yml` (`EditorAssetState_D`): the folder (`/` for "All"), the
-  tiles' size, the list's order, the open folders. Folders that are gone are forgotten at the end of the first scan.
-  Nothing of it is written in a scripted run.
+- **What is remembered** is in `Local/Editor/AssetEditor.yml` (`EditorAssetState_D`; the table in "Snapshots, journals
+  and the writer" lists it all). The folder `/` stands for "All". Folders that are gone are forgotten at the end of the
+  first scan. Nothing of it is written in a scripted run.
 - **"Explain settings"** shows where each import setting of a file comes from: the engine's default, a rule with its file
   and line, or the `.meta` (`Assets/Browsing/SettingsReport.h`; `FRT.bat assets explain` prints the same).
 - **"Copy C++ reference (with GUID)"** gives the `FRT_ASSET` for the source code. "Copy C++ reference (path only)" gives
@@ -3867,12 +3872,14 @@ Where a verb is not like the editor:
 
 ## The inspector (M6)
 
-View > Inspector (`Editor/Source/InspectorPanel.h`; closed by default, docked beside the Renderer panel), a Data Browser
-row (a data asset or a `.frt` table row) or the Asset problems panel's Go to opens it. It draws the value through
+View > Inspector (`Editor/Source/InspectorPanel.h`; closed by default, docked beside the Renderer panel) or a Data
+Browser row (a data asset or a `.frt` table row) opens it. So does an asset that it shows, wherever the user opens one:
+in the Content Browser (Enter, a double click), in "Open an asset" (Ctrl+T), in the reference viewer (Enter, "Open"),
+with the arrow of a reference and with "Go to" in the Asset problems panel. It draws the value through
 `ui::DrawReflectedObject` (`UI/ReflectedObjectWidgets.h`) over a document accessor (`Assets/Editing/DataDocument.h`).
 
-- **Edits are commands** (`SAssetCommand { SAssetId Target; reflect::SReflectedEdit Edit; }`,
-  `Assets/Meta/AssetCommands.h`: Set, Reset, AddKey, RemoveKey, MoveItem) applied at the next frame's start. Undo
+- **Edits are asset commands** of the kind `Edit` (`SAssetCommand::Target` and `Edit`, a `reflect::SReflectedEdit`: Set,
+  Reset, AddKey, RemoveKey, MoveItem; `Assets/Meta/AssetCommands.h`), applied at the next frame's start. Undo
   (Ctrl+Z) and Redo (Ctrl+Y) go over the one history of all asset commands ("The queue of commands and their undo").
   Save (Ctrl+S) writes the canonical bytes as an operation of the same queue (check-out, atomic write, the operation
   journal) and never the meta; Revert reads the file again (also for a read-only document, so a refused check-out can be
@@ -4241,7 +4248,8 @@ new GUID; its fonts and data keep their keys), warm 173.5 ms. So a first start a
 empty DDC costs. The stage-1 gate's run of the same script measured Demo 3165 ms and Blank 2061.6 ms with the same
 counts.
 
-**A cold registry scan writes trees.** Since M9c an `assets scan` (and `status`, `validate` and the meta verbs) of a
+**A cold registry scan writes trees.** Since M9c an `assets scan` (and `status`, `validate`, the meta verbs and those
+that make an asset command) of a
 project opens the run's DDC as its tree cache's store, so `Model.Blender`'s Analyze finds the label index; a cold scan
 therefore writes each analyzed document's parsed tree into the DDC, as the editor, `build` and `cook` already did. On
 this machine that adds about 2.7 ms to Blank's cold scan and about 7 ms to Demo's (`totalMs` 30 to 37 at the stage-2
@@ -4506,8 +4514,10 @@ meta.
   run that crashed, or left one, is run again: it skips what exists and then records. A root whose file it cannot read
   (malformed, or a newer engine's `FormatVersion`) is refused before any meta is planned, as the step could never record
   itself there. `Schemas/Migrations.yml` lies
-  outside every mount, so it is written after the op with `WriteFileAtomic`, after the provider's `CheckOut` of an
-  existing file. Its format, through the canonical emitter, with no date, user or engine version so it merges as text:
+  outside every mount, so it is written after the op, through `AddToSharedFile`: after the provider's `CheckOut` of an
+  existing file, and over what the file holds by then, so that the steps which others recorded meanwhile stay
+  (`WriteFileIfUnchanged`; `WriteFileNew` where there is no file yet). Its format, through the canonical emitter, with
+  no date, user or engine version so it merges as text:
 
   ```yaml
   FormatVersion: 1
@@ -4749,6 +4759,7 @@ null in Release and in tool hosts), its disk checks on `CEngine::GetWorkerPool()
 |---|---|---|
 | `CPipelineLibrary` | the shader root, and the directory of any file a build read outside it | marks every program that read the file; `RebuildChangedPrograms` (the renderer) builds them again |
 | `CEditorInput` | `Editor/Config/EditorInput.ini` and `Local/Editor/EditorInput.ini` | both read again on the next frame |
+| `CAssetRegistry` | the content folder and the rule file (`Config/Assets.yml`) of every mount, and each root's `Schemas/Ids.lock.yml`; in a host with asset commands also the source folders (`GetSourceDirs`: the project's `Source/`, and `Core/Source/` where the process may write the engine's metas) | scans what changed, reads a changed rule file or id ledger again, and has the status table of version control ask again; a changed source file is read again for its `FRT_ASSET` (`CodeUses_T`) |
 
 A removed file keeps what was loaded. The game module's DLL keeps its own exclusive-open "linker done" probe.
 `CMaterialLibrary` and `CInputActionLibrary` were passed to game modules then (until ABI 11) and changed layout, so the
@@ -4857,7 +4868,7 @@ commands as verbs"). A query that does not parse or compile, and an `<asset>` th
 | `dump bundles`, `dump types` | `bundles`: one `{"kind":"bundle"}` per bundle (`asset`, `primaryId`, `bundle`, `members`, `omitted`, `expansion`: names); `types`: one `{"kind":"type"}` per type (`name`, `row`, `alias`, `bundles`, `keys`: `{"name","type","multiValue","cooked"}` each); `types --cooked`: one `{"kind":"type"}` per type (`name`, `assets`, `subAssets`, `keys`) and one `{"kind":"rowType"}` per row type (`name`, `tables`, `rows`, `keys`) |
 | `refs`, `referencers` | one per edge: `from`, `target` (as written), `resolved` (the record reached, else ""), `flags` (array), `field`, `state` (`Resolved`, `Unresolved`, `Ambiguous`, `Companion`); `referencers --transitive`: one per record, `path`, `type` |
 | `explain` | one: `path`, `excluded`, `excludedBy`, `importer`, `class`, `quiet`, `cook`, `chunk`, each source as `{"file","line","rule"}` (`importerSource`, `cookSource`, `chunkSource`), `labels` (with `source` and `authored`) and `settings` (with `source`), `settingsTable`, `typeIncluded`, `chain`, `notes`, `record`, `recordType`, `meta` (`state`; with a meta also `file`, `path`, `guid`, `parses`), `aliases`, `formerPaths`, `formerNames` |
-| `validate`, `fix` | `fix`: one `{"kind":"repair"}` per planned repair (`action`, `path`, `to`, `outcome`: `applied`, `refused` (the VCS or the writer refused it: `VCS002`, nothing written) or `not-run`, `guid` of a meta it created, "" unless applied); the text line of one not applied says so; both: one `{"kind":"problem"}` per problem (`code`, `severity`, `subject`, `file`, `line`, `column`, `field`, `message`), then `{"kind":"summary"}` (`verb`, `errors`, `warnings`, `infos`, `clean`, `staged`, `quick`, `repaired`, `refused`; since M9c `translated` (0) and `tools`); `fix` also: `{"kind":"repair","action":"PinRow"}` per row pin (`path`, `row`, `pin`, `outcome`, `reason` of one not applied; the pins of one table go in as one op) and `{"kind":"ledger"}` per id ledger (`file`, `added`, `written`, `error`) |
+| `validate`, `fix` | `fix`: one `{"kind":"repair"}` per planned repair (`action`, `path`, `to`, `outcome`: `applied`, `refused` (the VCS refused it, `VCS002`, or its operation failed, perhaps with a part written: its problem says which) or `not-run`, `guid` of a meta it created, "" unless applied); the text line of one not applied says so; both: one `{"kind":"problem"}` per problem (`code`, `severity`, `subject`, `file`, `line`, `column`, `field`, `message`), then `{"kind":"summary"}` (`verb`, `errors`, `warnings`, `infos`, `clean`, `staged`, `quick`, `repaired`, `refused`; since M9c `translated` (0) and `tools`); `fix` also: `{"kind":"repair","action":"PinRow"}` per row pin (`path`, `row`, `pin`, `outcome`, `reason` of one not applied; the pins of one table go in as one op) and `{"kind":"ledger"}` per id ledger (`file`, `added`, `written`, `error`) |
 | `scan-code` | with `--fix`, one `{"kind":"left"}` per use left (`file`, `line`, `column`, `why`) and one `{"kind":"fix"}` per use written (`file`, `line`, `column`: where it was; `guid`, `path`: what it says now; `dryRun`), then one `{"kind":"use"}` per use (`file`, `line`, `column`, `form`: `guid` or `path`, `guid`, `path`: as written; `asset`: the mount path of what it names, else ""; `code`), one `{"kind":"problem"}` per problem (as `validate`'s; `field` is the whole place), `{"kind":"summary"}` (`verb`, `files`, `uses`, `dead`, `pathOnly`, `stale`, `fixed`, `refused`, `unread`, `dryRun`, `clean`) |
 | `new-meta` | one `{"kind":"meta"}` per meta created (`path` of the source, `meta`, `guid`), the problems, `{"kind":"summary"}` (`verb`, `created`, `refused`) |
 | `move`, `duplicate`, `delete` | with `--dry-run`, one `{"kind":"step"}` per step (`step`: `Move`, `CopyFile`, `WriteFile`, `MakeFolder`, `Trash` or `RemoveEmptyFolder`; `path`, `to`); one `{"kind":"use"}` per user of what goes (`use`: `reference`, `path`, `row` or `code`; `path`, `where`: the field, or the line and column); one `{"kind":"left"}` per file that stays behind (`path`), `{"kind":"renamed"}` per primary asset whose copy gets another name (`name`, `to`), `{"kind":"note"}` per remark (`text`), `{"kind":"asset"}` per asset made or moved (`path`, `guid`), `{"kind":"problem"}` per reason it was not done (as `validate`'s), then `{"kind":"summary"}` (`verb`, `files`: the plan's steps; `dryRun`, `done`, `text`) |

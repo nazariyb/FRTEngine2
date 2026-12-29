@@ -173,7 +173,8 @@ struct SToolSettings;   // Assets/Tools/ExternalTools.h
  * plans anew too - not retried itself: a failure of its own that is still current answers it again (one still building
  * when the Retry comes is not listed: it is not settled on a failure of a Translate run planned before the Retry, and the
  * load that waits on it plans anew); and in dev builds the assets that a Rebuild gave other bytes or whose failure it ended,
- * and those whose failure ReconfigureTool asks about again. A stored output replacing another (a source, settings or
+ * and those whose failure ReconfigureTool asks about again; and those that failed at a place which their file has left
+ * since (a move alone is no change that the catalog lists). A stored output replacing another (a source, settings or
  * input change, which the manager hears from the catalog and loads itself) and the in-memory output of a VCS001 source or
  * Transient builder (the answer to the manager's own load) are not listed.
  * Every builder run is journaled (an in-memory build, a -Ddc:Verify rebuild and a determinism check's two builds too),

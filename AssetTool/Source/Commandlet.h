@@ -145,8 +145,9 @@ public:
 	/**
 	 * The run's derived-data cache (CDerivedDataCache::OpenDefault with the run's config), opened at the first call and kept
 	 * until the context goes: the build service's, and the registry's (SRegistryOpenOptions::bDdc for build and cook, which
-	 * resolve pending labels; bDdcIfOpens for scan, status and the meta verbs), whose Analyze reads a tool importer's label
-	 * index in it (M9c decisions 29, 30 and 37). Null, with the reason, when it cannot be opened.
+	 * resolve pending labels; bDdcIfOpens for scan, status, the meta verbs and those that make an asset command), whose
+	 * Analyze reads a tool importer's label index in it (M9c decisions 29, 30 and 37). Null, with the reason, when it cannot
+	 * be opened.
 	 */
 	[[nodiscard]] assets::CDerivedDataCache* GetDdc (FString* OutError = nullptr);
 	/**

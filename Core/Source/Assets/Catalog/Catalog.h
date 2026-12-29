@@ -49,8 +49,8 @@ struct SPrimaryAssetId;          // Assets/PrimaryAssetId.h
  *
  * Module ABI v9 (decision 2, Engine/GameModule.h): game code reaches the const queries through CAssetManager::GetCatalog
  * and CStreamableManager::GetCatalog, so ICatalog, which Core implements and the game calls, grows only by appending
- * virtuals (as IBuildContext does; declaration order is vtable order; since version 9 it gained FindAssetId and the
- * eight after it), and SCatalogEntry and the queries' signatures are pinned by Core-Test/Engine/GameModuleAbiTest.cpp. The
+ * virtuals (as IBuildContext does; declaration order is vtable order; since version 9 it gained FindAssetId and all
+ * after it), and SCatalogEntry and the queries' signatures are pinned by Core-Test/Engine/GameModuleAbiTest.cpp. The
  * non-const members are the manager's alone.
  *
  * Threads: the main thread (the manager's owner). A cooked catalog's reads are lock-free and safe anywhere; callers do
@@ -134,7 +134,7 @@ public:
 	 * The persistent id (§4.5) of a canonical id's record: its GUID and SubId (a sub-entry's GUID is its asset's), whose
 	 * MakeAssetId64 is Id; nullopt when Id is no record here (an alias is not followed: ResolveAlias first). The manager
 	 * gives every slot it makes from the catalog this id (CSlotTable::GetAssetId), so that a cooked import's zero GUID,
-	 * "this asset", takes the finalizing owner's GUID whatever its SubId: a model's {zero GUID, SubId("mesh:#flat")} names
+	 * "this asset", takes the finalizing owner's GUID whatever its SubId: a model's {zero GUID, the id of mesh:#flat} names
 	 * its own mesh (M9a decision 21; S0 amendment, orchestrator decision O20). Appended in M9a within module ABI v9: a
 	 * module built before it never calls it.
 	 */

@@ -119,8 +119,8 @@ struct SRepairReport
 	std::vector<SLifecycleAction> Planned;
 	uint32 Applied = 0u;
 	uint32 Refused = 0u;
-	// Of Planned, the actions whose op ran, and those whose op the VCS or the writer refused (VCS002; they stay proposals):
-	// each as its op carried it. An action in neither was not run (GetRepairOutcome).
+	// Of Planned, the actions whose op ran, and those whose op was refused or failed (ERepairOutcome::Refused): each as its op
+	// carried it. An action in neither is NotRun (GetRepairOutcome).
 	std::vector<SLifecycleAction> AppliedActions;
 	std::vector<SLifecycleAction> RefusedActions;
 	std::vector<SDiagnostic> Problems;
@@ -130,9 +130,11 @@ struct SRepairReport
 // What became of one of a report's Planned actions, so that a verb prints a repair only as what it was.
 enum class ERepairOutcome : uint8
 {
-	NotRun,    // no op ran it: a dry run, a held run, a reader's, an op planned for a writer since rebuilt
+	// Neither of the two: a dry run, a held run, a reader's, an op planned for a writer since rebuilt, a stale op, and one that
+	// a failed write stopped halfway (a part is written, and the next op finishes it first).
+	NotRun,
 	Applied,   // its op ran
-	Refused,   // its op was refused (VCS002): nothing written, and it stays a proposal
+	Refused,   // its op was refused (VCS002) or failed, perhaps with a part written: it stays a proposal
 };
 
 // Action's outcome in Report, by kind, path and destination.
@@ -158,8 +160,11 @@ struct SAssetRepairsStats
 // What became of an operation that was queued (CAssetRepairs::SubmitOp).
 enum class AssetOpState_E : uint8
 {
-	Applied,      // done; Report.Results say of each step whether it ran
-	Refused,      // it did not run, and Problems say why
+	Applied,   // done; Report.Results say of each step whether it ran
+	// Its plan or its start was refused, or its run failed before it changed a file, and Problems say why. A part may be
+	// written all the same: by an earlier run (Inverses), or by an undo that had stopped halfway, was asked for again and
+	// stopped again: that one is still in the journal, and Inverses are empty.
+	Refused,
 	NotApplied,   // a file was not as planned, each time that it was planned: some of it is written where Inverses say so
 	Unfinished,   // it stopped halfway and is left in the journal. Its end is told once more, when somebody finishes it
 	Abandoned     // it was ended where it stood (SubmitAbandon)

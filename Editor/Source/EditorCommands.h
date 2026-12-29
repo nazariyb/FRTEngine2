@@ -36,7 +36,7 @@ enum class EEditorCommand : uint8
 	SaveAll,     // every document with unsaved changes
 	OpenAsset,   // the picker over all assets; what is picked opens
 	// Of a panel that shows assets: for what is selected in the one with the focus.
-	Open,   // a folder in the browser, a table in the table editor, anything else in the inspector
+	Open,   // a folder in the browser, a table in the table editor, what the inspector takes there, all else in the browser
 	Rename,
 	Delete,
 	Duplicate,
