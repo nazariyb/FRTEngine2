@@ -37,4 +37,12 @@ private:
 	bool bBuilt = false;         // in this frame
 	bool bAppearing = true;      // the panels do so in this frame
 };
+
+
+/**
+ * Before a command brings the panel of that name to the front. ImGui gives a window the keyboard back on the item that was
+ * used last in it, also after hours behind another tab: one Enter too many would press that, and it may be [Undo]. After this
+ * the keyboard is on nothing there, until an arrow or Tab moves it or the panel chooses an item.
+ */
+void ForgetLastUsedItem (const char* Panel);
 }

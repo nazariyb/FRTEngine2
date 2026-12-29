@@ -9,6 +9,7 @@
 
 #include "EditorCommands.h"
 #include "EditorContext.h"
+#include "EditorLayout.h"
 #include "EditorPanels.h"
 #include "ThumbnailCache.h"
 #include "Assets/AssetRegistry.h"
@@ -207,6 +208,7 @@ void ReferenceViewerPanel_T::Draw (const EditorContext_H& Context)
 	}
 	if (std::exchange(bFront, false))
 	{
+		ForgetLastUsedItem(kName);
 		ImGui::SetNextWindowFocus();
 	}
 	const bool bVisible = ImGui::Begin(kName, &bOpen);

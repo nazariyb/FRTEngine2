@@ -32,6 +32,7 @@
 #include "EditorContext.h"
 #include "EditorDialogs.h"
 #include "EditorInput.h"
+#include "EditorLayout.h"
 #include "EditorPanels.h"
 #include "ViewportPanel.h"
 
@@ -316,6 +317,7 @@ void ContentBrowserPanel_T::Draw (const EditorContext_H& Context)
 		ImGui::SetNextWindowSize(ImVec2(60.0f * em, 28.0f * em), ImGuiCond_FirstUseEver);
 		if (bComes)
 		{
+			ForgetLastUsedItem(kName);
 			ImGui::SetNextWindowFocus();
 		}
 		bVisible = ImGui::Begin(kName, &bOpen, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);

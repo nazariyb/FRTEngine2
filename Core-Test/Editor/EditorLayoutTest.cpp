@@ -1,11 +1,13 @@
 // Which tab is in front as the editor starts (Editor/Source/EditorLayout.h). Invariants:
 // - a saved layout comes back with the tab in front that it was saved with, in every node, whichever panels are open;
 // - a fresh one, and one that was reset, has the Scene view and the Content Browser in front.
+// And of a panel that a command brings to the front: a key too many presses nothing in it.
 #include <gtest/gtest.h>
 
 #include "BuildConfig.h"
 
 #if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+#include <utility>
 #include <vector>
 
 #include "TestCommon.h"
@@ -135,5 +137,65 @@ TEST(EditorLayoutTest, AFreshLayoutHasTheSceneAndTheContentBrowserInFront)
 		world.Run(6u);
 		EXPECT_TRUE(LayoutWorld_T::IsInFront(kBrowser)) << "after a reset";
 	}
+}
+
+TEST(EditorLayoutTest, WhatWasUsedLastInAPanelIsNotPressedAsItComesBack)
+{
+	FRT_TEST_MEMORY_POOL();
+	test::ImGuiFrames_T frames;
+	ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+	uint32 undone = 0u;
+	uint32 changed = 0u;
+	bool bComes = false;
+	ImGuiID undo = 0u;
+	const auto draw = [&]
+	{
+		const ImGuiID space = ImGui::DockSpaceOverViewport();
+		for (const char* const panel : { kInspector, "Renderer" })
+		{
+			ImGui::SetNextWindowDockID(space, ImGuiCond_FirstUseEver);
+			const bool bInspector = panel == kInspector;
+			if (bInspector && std::exchange(bComes, false))
+			{
+				editor::ForgetLastUsedItem(panel);
+				ImGui::SetNextWindowFocus();
+			}
+			ImGui::Begin(panel);
+			if (bInspector)
+			{
+				undone += ImGui::Button("Undo") ? 1u : 0u;
+				undo = ImGui::GetItemID();
+				changed += ImGui::Button("a field") ? 1u : 0u;
+			}
+			else
+			{
+				ImGui::Button("first");
+				ImGui::Button("second");
+			}
+			ImGui::End();
+		}
+	};
+	frames.Run(draw, 5u);
+	ImGui::SetWindowFocus(kInspector);
+	frames.Run(draw, 3u);
+	ImGui::SetFocusID(undo, ImGui::FindWindowByName(kInspector));   // as a click on it does
+	frames.Run(draw, 2u);
+	ImGui::SetWindowFocus("Renderer");
+	frames.Run(draw, 3u);
+	ASSERT_FALSE(LayoutWorld_T::IsInFront(kInspector));
+	frames.Press(ImGuiKey_DownArrow, draw);   // the keys are used from here on
+	ASSERT_TRUE(ImGui::GetCurrentContext()->NavCursorVisible);
+
+	bComes = true;
+	frames.Run(draw, 3u);
+	ASSERT_TRUE(LayoutWorld_T::IsInFront(kInspector));
+	frames.Press(ImGuiKey_Enter, draw);
+	EXPECT_EQ(undone, 0u);
+	// The keyboard still finds its way into the panel.
+	frames.Press(ImGuiKey_DownArrow, draw);
+	frames.Press(ImGuiKey_DownArrow, draw);
+	frames.Press(ImGuiKey_Enter, draw);
+	EXPECT_EQ(undone, 0u);
+	EXPECT_EQ(changed, 1u);
 }
 #endif

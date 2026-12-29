@@ -135,4 +135,12 @@ void CEditorLayout::BuildDefault (ImGuiID DockSpace)
 	ImGui::DockBuilderGetNode(bottom)->SelectedTabId = ImHashStr("#TAB", 0u, ImHashStr(ContentBrowserPanel_T::kName));
 	ImGui::DockBuilderFinish(DockSpace);
 }
+
+void ForgetLastUsedItem (const char* Panel)
+{
+	if (ImGuiWindow* const window = ImGui::FindWindowByName(Panel))
+	{
+		window->NavLastIds[ImGuiNavLayer_Main] = 0u;
+	}
+}
 }

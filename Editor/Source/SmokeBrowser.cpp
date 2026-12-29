@@ -1768,6 +1768,40 @@ void BrowserSmoke_T::AddKeys ()
 		[this, first, typed] { return IsQuiet() && PathOf(Made) == first && IsOnDisk(first) && !IsOnDisk(typed); },
 		[this] { WantContentBefore("Ctrl+Z"); });
 	enterTwice(first);
+	// The same where the inspector is open, a tab behind another one, and [Undo] was used last in it.
+	Do("browser keys: the inspector is a tab behind", [this]
+	{
+		Editor.GetInspector().bOpen = true;
+		Stage = 0u;
+	}, [this]
+	{
+		// It comes to the front as it opens.
+		if (++Stage == 5u)
+		{
+			ImGui::SetWindowFocus("Renderer");
+		}
+		return Stage > 10u && !ImGui::FindWindowByName(CInspectorPanel::Name)->DockTabIsVisible;
+	}, []
+	{
+		ImGuiWindow* const inspector = ImGui::FindWindowByName(CInspectorPanel::Name);
+		inspector->NavLastIds[ImGuiNavLayer_Main] = inspector->GetID("Undo");   // as a click on it leaves it
+	});
+	MoveTo("browser keys: the mouse is on the tile", At([this] { return SelectionEntry_D { Made, {} }; }));
+	Button("browser keys: a click on it", true);
+	Button(
+		"browser keys: the tiles have the keyboard again", false,
+		[this] { return GetBrowser()->GetPane().IsPaneFocused() && Context.Selection.IsSelected({ Made, {} }); });
+	Press(
+		"browser keys: Down, and the keys are used", kDown, false,
+		[] { return ImGui::GetCurrentContext()->NavCursorVisible; });
+	Press("browser keys: Enter brings the inspector to the front", kEnter, false, [this, first]
+	{
+		return IsQuiet() && IsInspected(first) && ImGui::FindWindowByName(CInspectorPanel::Name)->DockTabIsVisible;
+	}, [this] { Before.push_back(ReadContent()); });
+	Press(
+		"browser keys: Enter once more, in it", kEnter, false, [this] { return IsQuiet(); },
+		[this] { WantContentBefore("a second Enter in an inspector that was a tab behind"); });
+	closeInspector();
 	Report("browser keys", [first, typed]
 	{
 		return FString::Format(

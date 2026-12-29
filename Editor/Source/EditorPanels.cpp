@@ -14,6 +14,7 @@
 
 #include "EditorCommands.h"
 #include "EditorContext.h"
+#include "EditorLayout.h"
 
 
 namespace frt::editor
@@ -178,6 +179,7 @@ void EditorPanels_T::OpenAsset (const assets::SelectionEntry_D& Entry)
 			// Its rows, in the panel that lists rows.
 			DataBrowser.SetQuery(FString::Format("table:\"{}\"", data.MountPath));
 			DataBrowser.bOpen = true;
+			ForgetLastUsedItem(CDataBrowserPanel::Name);
 			ImGui::SetWindowFocus(CDataBrowserPanel::Name);
 		}
 		return;

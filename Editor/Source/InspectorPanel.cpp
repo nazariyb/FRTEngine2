@@ -28,6 +28,7 @@
 
 #include "EditorContext.h"
 #include "EditorDialogs.h"
+#include "EditorLayout.h"
 #include "EditorPanels.h"
 
 
@@ -788,6 +789,7 @@ void CInspectorPanel::Draw (const EditorContext_H& Context)
 		// A selection brings a hidden tab forward; one already on screen keeps the focus where it is.
 		if (!bWasVisible)
 		{
+			ForgetLastUsedItem(Name);
 			ImGui::SetNextWindowFocus();
 		}
 		bFocusNextDraw = false;
