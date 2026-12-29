@@ -30,7 +30,8 @@
  * PlannedGuids are what the command pre-allocated, so that no identity it promised is lost to the crash.
  *
  * A step names a file inside a mount, so `Schemas/Migrations.yml`, which lies outside every mount, is not a step: `migrate`
- * writes it with WriteFileAtomic after its op completes. A crash in between leaves the project behind, and running `migrate
+ * writes it with AddToSharedFile (Vcs/VcsFileOps.h) after its op completes: over what others recorded there meanwhile, which
+ * stays. A crash in between leaves the project behind, and running `migrate
  * metas` again skips the metas that exist and then records itself. Only a copy's source may lie anywhere.
  *
  * Steps, by Kind:

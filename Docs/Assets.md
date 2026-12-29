@@ -4514,8 +4514,10 @@ meta.
   run that crashed, or left one, is run again: it skips what exists and then records. A root whose file it cannot read
   (malformed, or a newer engine's `FormatVersion`) is refused before any meta is planned, as the step could never record
   itself there. `Schemas/Migrations.yml` lies
-  outside every mount, so it is written after the op with `WriteFileAtomic`, after the provider's `CheckOut` of an
-  existing file. Its format, through the canonical emitter, with no date, user or engine version so it merges as text:
+  outside every mount, so it is written after the op, through `AddToSharedFile`: after the provider's `CheckOut` of an
+  existing file, and over what the file holds by then, so that the steps which others recorded meanwhile stay
+  (`WriteFileIfUnchanged`; `WriteFileNew` where there is no file yet). Its format, through the canonical emitter, with
+  no date, user or engine version so it merges as text:
 
   ```yaml
   FormatVersion: 1
