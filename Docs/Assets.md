@@ -3338,12 +3338,18 @@ skip.
 
 ## The editor's Content Browser and commands
 
+Folders and assets are changed in the Content Browser: by the menu that a right click opens, by its buttons "+ Create"
+and "Import...", by a drag, and by the keys that the README's table "Asset panels" lists. "Undo" and "Redo" are in the
+Edit menu and name what they would take back or do again. A dialog comes only where there is something to ask, and the
+line at the foot of the browser says what was done, or what was refused and why. The table in "What each command writes"
+has every command.
+
 Whatever changes an asset is an **asset command**: one `SAssetCommand` (`Assets/Meta/AssetCommands.h`: a kind, the items
-it is about, its options), made alike by a menu, a key, a dialog, the smoke test and an AssetTool verb, and handed to one
-runner, `AssetCommands_T` (`Assets/Meta/AssetCommandRunner.h`, dev builds only). `RequestPlan` has it planned on a worker:
-who uses what it touches, what stays behind, what refuses it, which files it would write. A plan writes nothing; a dialog
-and `--dry-run` show it. `Submit` plans it again and runs it. A kind that a build does not plan or run is refused by its
-name.
+it is about, its options), made alike by a menu, a key, a dialog, the smoke test and an AssetTool verb, and handed to
+one runner, `AssetCommands_T` (`Assets/Meta/AssetCommandRunner.h`, dev builds only). `RequestPlan` has it planned on a
+worker: who uses what it touches, what stays behind, what refuses it, which files it would write. A plan writes nothing;
+a dialog and `--dry-run` show it. `Submit` plans it again and runs it. A kind that a build does not plan or run is
+refused by its name.
 
 ### The queue of commands and their undo
 
