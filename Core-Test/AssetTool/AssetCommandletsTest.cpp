@@ -285,3 +285,44 @@ TEST_F(AssetCommandletsTest_T, APathInAnotherCaseKeepsTheNamesThatAreOnTheDisk)
 	EXPECT_EQ(gone.ExitCode, 0) << gone.Output.CStr() << gone.Errors.CStr();
 	EXPECT_TRUE(gone.Output.Contains(" /Project/Дані/Пісок.bin")) << gone.Output.CStr();
 }
+
+// What the source code names in FRT_ASSET is found; a path that it has as mere text is not, which whoever moves or deletes a
+// file has to know. A project without code hears nothing of it. (Fails when only the editor's dialogs say it.)
+TEST_F(AssetCommandletsTest_T, WhereThereIsCodeTheVerbsSayThatPathsInPlainTextAreNotFound)
+{
+	constexpr FStringLiteral kSentence = "Paths written as plain text in code are not found.";
+	const auto count = [] (const FString& Output)
+	{
+		uint32 found = 0u;
+		for (uint32 at = Output.View().Find(kSentence); at != FStringView::NotFound;
+			at = Output.View().Find(kSentence, at + kSentence.Len()))
+		{
+			++found;
+		}
+		return found;
+	};
+	const std::vector<FString> move = { "move", "/Project/Дані/Камінь.bin", "/Project/Скеля.bin", "--dry-run" };
+	const std::vector<FString> remove = { "delete", "/Project/Дані/Камінь.bin", "--dry-run" };
+	EXPECT_EQ(count(Run(move).Output), 0u);
+	test::rules::WriteFile(
+		Tree->Tree.ProjectDir() / "Source" / FStringView("Гра.cpp").ToPath(),
+		"const char* path = \"/Project/Дані/Камінь.bin\";\n");
+	for (std::vector<FString> arguments : { move, remove })
+	{
+		SCOPED_TRACE(arguments[0].CStr());
+		const test::SProcessResult text = Run(arguments);
+		EXPECT_EQ(text.ExitCode, 0) << text.Errors.CStr();
+		EXPECT_EQ(count(text.Output), 1u) << text.Output.CStr();
+		arguments.push_back("--json");
+		const test::SProcessResult json = Run(arguments);
+		EXPECT_EQ(json.ExitCode, 0) << json.Errors.CStr();
+		EXPECT_EQ(count(json.Output), 1u) << json.Output.CStr();
+		EXPECT_TRUE(json.Output.Contains(FString::Format("nothing written (a dry run)\",\"note\":\"{}\"}}", kSentence)))
+			<< json.Output.CStr();
+	}
+	EXPECT_EQ(count(Run({ "duplicate", "/Project/Дані/Камінь.bin", "--dry-run" }).Output), 0u)
+		<< "nothing of what is there changes";
+	const test::SProcessResult moved = Run({ "move", "/Project/Дані/Камінь.bin", "/Project/Скеля.bin" });
+	EXPECT_EQ(moved.ExitCode, 0) << moved.Errors.CStr();
+	EXPECT_EQ(count(moved.Output), 1u) << moved.Output.CStr();
+}

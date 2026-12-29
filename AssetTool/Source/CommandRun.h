@@ -57,6 +57,12 @@ void PrintProblems (
 	const assets::AssetCommandOutcome_D& Outcome);
 // What Outcome says in one line, without the note behind it, which was printed with the plan or by PrintProblems.
 [[nodiscard]] FString GetTextWithoutNote (const assets::AssetCommandOutcome_D& Outcome);
-// The last line of --json.
-void PrintSummary (const CCommandletContext& Context, FStringView Verb, size_t Files, bool bDone, FStringView Text);
+// The last line of --json. Note: what somebody should know whatever the command did; empty: nothing.
+void PrintSummary (
+	const CCommandletContext& Context,
+	FStringView Verb,
+	size_t Files,
+	bool bDone,
+	FStringView Text,
+	FStringView Note = {});
 }

@@ -1,6 +1,7 @@
 #include "Commandlet.h"
 
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -245,6 +246,17 @@ void PrintAssets (const CCommandletContext& Context, SRegistryRun& Run, const as
 		&& !assets::GetMountPathLeaf(Command.Items.front().To).Contains('.');
 }
 
+// What a command that takes files from their places cannot tell of who names them; empty: the project has no code, or the
+// files stay. The editor's dialogs have the same words.
+[[nodiscard]] FStringView GetCodeNote (const assets::SAssetCommand& Command, const CommandRun_T& Run)
+{
+	const std::shared_ptr<const assets::CodeScan_D> scan = Run.CodeUses->GetReading().Before;
+	const bool bStays = Command.Kind == assets::AssetCommandKind_E::Duplicate;
+	return bStays || scan == nullptr || scan->Files.empty()
+		? FStringView()
+		: FStringView("Paths written as plain text in code are not found.");
+}
+
 // Plans Command and says what somebody should know of it; unless this is a dry run, runs it.
 int32 RunFileCommand (
 	CCommandletContext& Context,
@@ -266,6 +278,11 @@ int32 RunFileCommand (
 		steps = plan->Op.Steps.size();
 	}
 	const bool bPlanned = outcome.State == assets::AssetCommandState_E::Applied;
+	const FStringView note = bPlanned ? GetCodeNote(Command, commands) : FStringView();
+	if (!note.IsEmpty())
+	{
+		Context.Print(FString::Format("  {}", note));
+	}
 	bool bDone = bPlanned;
 	if (bPlanned && !bDryRun)
 	{
@@ -284,7 +301,7 @@ int32 RunFileCommand (
 		: bDryRun ? FString::Format("{}: {} step(s), and nothing written (a dry run)", Verb, steps)
 		: GetTextWithoutNote(outcome);
 	Context.Print(text);
-	PrintSummary(Context, Verb, steps, bDone, text);
+	PrintSummary(Context, Verb, steps, bDone, text, note);
 	return bDone ? ExitSuccess : ExitProblems;
 }
 
