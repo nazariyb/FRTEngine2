@@ -4509,6 +4509,23 @@ SSafetySwitches ReadSafetyOfRuleFile (const std::filesystem::path& Path)
 	return file != nullptr ? file->GetData().Safety : SSafetySwitches {};
 }
 
+
+namespace
+{
+// How the .csv files of Folder become tables: the smallest rule that does it, and the file that takes it.
+[[nodiscard]] FString DescribeTableRule (FStringView Folder)
+{
+	FStringView mount;
+	FStringView relative;
+	const bool bRoot = SplitMountPath(Folder, mount, relative) && relative.IsEmpty();
+	return FString::Format(
+		": a CSV table needs a rule that names its row type, such as `Rules: [ {{ Match: \"*.csv\", Importer: "
+		"DataTable.Csv, Settings: {{ RowType: Game.PropRow }} }} ]` in {}/{} (Docs/Assets.md, \"A CSV file as a table\")",
+		ToDisplayText(Folder), bRoot ? "Config/Assets.yml" : "Assets.yml");
+}
+}
+
+
 std::vector<SDiagnostic> ReportUnclaimedFiles (std::span<const SUnclaimedFile> Files)
 {
 	struct SGroup
@@ -4579,8 +4596,9 @@ std::vector<SDiagnostic> ReportUnclaimedFiles (std::span<const SUnclaimedFile> F
 		{
 			const uint32 dot = example.SplitLast('.').Left.Len();
 			diagnostic.Message = FString::Format(
-				"no importer for {} under {} ({}); list them in Scan.Quiet if they are not assets",
-				ToDisplayText(example.RightChop(dot)), ToDisplayText(group.Folder), count);
+				"no importer for {} under {} ({}){}; list them in Scan.Quiet if they are not assets",
+				ToDisplayText(example.RightChop(dot)), ToDisplayText(group.Folder), count,
+				group.FoldedExtension == ".csv" ? DescribeTableRule(group.Folder) : FString());
 		}
 		diagnostics.push_back(std::move(diagnostic));
 	}

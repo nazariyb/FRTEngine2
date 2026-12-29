@@ -314,7 +314,7 @@ fixed.
 | `PATH002` | a name illegal on a supported platform, or not valid UTF-8 | error (a warning before M4) | Scan |
 | `PATH003` | a mount-relative path longer than 180 UTF-8 bytes | warning | Scan |
 | `RULE001` | a rule file error: unknown key, wrong type, bad glob, unknown importer, setting, preset or target, a mount-level section in a folder file | error | Rules |
-| `RULE002` | an unclaimed file not in `Scan.Quiet`, once per folder and extension | warning | Unclaimed |
+| `RULE002` | an unclaimed file not in `Scan.Quiet`, once per folder and extension; for `.csv` files the message has the rule that makes them tables ("A CSV file as a table") | warning | Unclaimed |
 | `RULE003` | a primary asset outside the `Directories` that `PrimaryAssetTypes` lists for its type; move the file, or add its folder (M10) | warning | `validate` |
 | `REF001` | a declared reference that resolves to nothing: the message says where the asset last was and names the first candidate; not for a build input or a companion, which their importers report, and not before the initial scan is complete | warning (a cook that meets one stops with `COOK001`) | Registry |
 | `REF005` | a reference to a sub-asset whose label its asset no longer has, or to a model's `image:` entry whose image lives in a file of its own (refer to the file); silent while the labels are pending or the importer is unavailable or failed | error | Registry |
@@ -836,6 +836,47 @@ Rows:
   while its GUID as a whole is an alias of another asset: the one of the same id there answers. A reference by a retired id
   counts for the row or sub-asset that the id leads to, in the referrer counts, the queries and the reference checks as in
   a lookup by id. The engine and the templates keep it off and commit no ledger.
+
+### A CSV file as a table
+
+A `.csv` may hold anything, so no importer takes one by itself: the file lies in the project, no list of assets has it, and
+`RULE002` names it. A rule that names its row type makes it a data table. A whole example, with three files. The table,
+`Content/Data/Props.csv`:
+
+```csv
+Name,Price,Title
+Chair,12,Wooden chair
+Lamp,30,Desk lamp
+```
+
+The row type, in the game's code. The first column holds the keys of the rows; each other column is a field of its name:
+
+```cpp
+struct SPropRow { int32 Price = 0; FString Title; };
+
+FRT_DECLARE_TYPE(SPropRow, "Game.PropRow");
+FRT_REFLECT_STRUCT(SPropRow, meta::TableRow)
+	FRT_FIELD(Price)
+	FRT_FIELD(Title)
+FRT_REFLECT_END()
+
+static void RegisterTypes (SGameTypeRegistrar& Registrar) { FRT_REGISTER_TYPES(Registrar.Types, SPropRow); }
+```
+
+And the rule, in `Content/Data/Assets.yml`, which holds for the `.csv` files of this folder and of those below it ("Open
+folder rules" in the Content Browser makes the file where there is none):
+
+```yaml
+FormatVersion: 1
+Rules:
+  - { Match: "*.csv", Importer: DataTable.Csv, Settings: { RowType: Game.PropRow } }
+```
+
+As soon as the rule is saved, the project has the data table `Props` with the rows `Chair` and `Lamp`, in the Content Browser
+and the Data Browser, and references find them (`DataTable:Props#Chair`). While no loaded module has the row type, the table
+is there with `TYPE001`, and its cells are text. The other settings stand beside `RowType`: `Delimiter: ";"` and
+`DecimalSeparator: ","` for what many spreadsheets write, `KeyColumn` for keys in another column. The cells are changed in a
+spreadsheet or a text editor, and the table is read again when the file is saved.
 
 ## Data Browser (M5, `Editor/Source/DataBrowserPanel.h`)
 

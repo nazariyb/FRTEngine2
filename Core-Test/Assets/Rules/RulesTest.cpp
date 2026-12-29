@@ -1357,6 +1357,36 @@ TEST(RulesUnclaimed, UnclaimedFilesAreReportedOncePerFolderAndExtensionUnlessQui
 		"no importer for .spp under /Project/Art/Src (3 files, e.g. Brick.spp); list them in Scan.Quiet if they are not assets");
 }
 
+// A table is what somebody wants of a .csv more often than silence: the message has the rule that makes it one, before the way
+// to hush it, and that rule works as it stands. (Fails when it names Scan.Quiet alone.)
+TEST(RulesUnclaimed, TheMessageAboutACsvFileHasTheRuleThatMakesItATable)
+{
+	const SUnclaimedFile files[] = { { "/Project/Дані/Ціни.CSV" }, { "/Project/Дані/Props.csv" } };
+	const std::vector<SDiagnostic> diagnostics = ReportUnclaimedFiles(files);
+	ASSERT_EQ(diagnostics.size(), 1u) << DescribeDiagnostics(diagnostics).CStr();
+	EXPECT_EQ(diagnostics[0].Code, Rule002);
+	EXPECT_EQ(diagnostics[0].Severity, ESeverity::Warning);
+	const FStringView message = diagnostics[0].Message;
+	EXPECT_EQ(
+		message,
+		"no importer for .csv under /Project/Дані (2 files, e.g. Props.csv): a CSV table needs a rule that names its row type, "
+		"such as `Rules: [ { Match: \"*.csv\", Importer: DataTable.Csv, Settings: { RowType: Game.PropRow } } ]` in "
+		"/Project/Дані/Assets.yml (Docs/Assets.md, \"A CSV file as a table\"); list them in Scan.Quiet if they are not "
+		"assets");
+
+	const FStringView rule = message.SplitFirst('`').Right.SplitFirst('`').Left;
+	ASSERT_TRUE(rule.StartsWith("Rules: [")) << diagnostics[0].Message.CStr();
+	SEngineFixture fixture("Csv");
+	fixture.Tree.WriteEngineRules(EngineDefaults);
+	CRulesEngine& engine = fixture.Start();
+	const FString text = FString::Format("FormatVersion: 1\n{}\n", rule);
+	const auto folder = fixture.Enter(fixture.Open("/Project"), "/Project/Дані", text.View());
+	const SRuleExplanation table = engine.Explain(*folder, "/Project/Дані/Props.csv");
+	ASSERT_NE(table.Settings.Importer, nullptr);
+	EXPECT_EQ(table.Settings.Importer->Name, "DataTable.Csv");
+	EXPECT_EQ(table.Settings.Class, EFileClass::Asset);
+}
+
 
 // ---------------- Rules.cache ----------------
 
