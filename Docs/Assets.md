@@ -4288,7 +4288,20 @@ Two builder rows moved with the asset commands, those of `Material` and `Model`:
 application now builds under its new label. So each material and each model is built once more when it is next used, by
 the first start those that it loads and the others later or by a cook, from the intermediates and textures that the
 cache has: no file is translated, imported or decoded again for it. The materials and models are what they were. The
-registry's snapshot and journal keep their formats. The time of that start was not measured.
+registry's snapshot and journal keep their formats.
+
+The time to idle of that first start, by the orchestrator's first-start run over a DDC and a project that the engine
+from before had filled (Development, alone, pinned to CCD0, one run each):
+
+| Template | Before, from an empty DDC | Before, warm | The first start | The one after it, warm |
+|---|---|---|---|---|
+| Demo | 3017.0 ms (122 builds) | 402.1 ms | 2578.9 ms (37 builds, 0 images decoded, 0 translated, 0 imports) | 369.8 ms (0 builds) |
+| Blank | 2278.6 ms (9 builds) | 186.3 ms | 2149.2 ms (3 builds) | 195.3 ms (0 builds) |
+
+Most of the first start's time here is not the assets': 42 of the 47 shaders were compiled again too, since a
+Development build's shaders carry the folder of their engine, and the two engines of the run lay in two folders. Where
+the new engine takes the old one's place they come from the cache, as no shader has changed, and the first start takes
+less.
 
 ## Version control (M4, `Assets/Vcs/`)
 
