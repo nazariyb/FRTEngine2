@@ -222,6 +222,13 @@ void ShowTooltip (FStringView Text)
 		const assets::AssetTileBadge_D& badge = Tile.Badges.front();
 		add(badge.Problem.IsEmpty() ? GetBadgeTooltip(badge) : badge.Problem);
 	}
+	// Behind a more important sign too. The reason of a build that failed may be the problem itself.
+	const auto problems =
+		std::ranges::find(Tile.Badges, assets::AssetBadge_E::Problems, &assets::AssetTileBadge_D::Badge);
+	if (problems != Tile.Badges.end() && !text.Contains(problems->Problem))
+	{
+		add(problems->Problem);
+	}
 	return text;
 }
 

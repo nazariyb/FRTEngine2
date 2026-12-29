@@ -344,6 +344,16 @@ TEST(AssetTileWidgetTest, ATileSaysWhatItsSignsMeanWhereverTheMouseIsOnIt)
 	EXPECT_EQ(count(sign, "REF001 нічого немає"), 1u) << sign.CStr();
 	EXPECT_EQ(count(sign, "REF006 старе"), 1u) << sign.CStr();
 	EXPECT_EQ(count(sign, "/Project/Images/Rock2.png"), 0u) << sign.CStr();
+	// Behind a more important sign the problem is said too, and once where that one says it already.
+	const std::vector<AssetTileBadge_D> signs = world.Tiles[0].Badges;
+	for (const char* const failed : { "Failed: the file cannot be read", "Failed: REF001 нічого немає" })
+	{
+		world.Tiles[0].Badges.insert(world.Tiles[0].Badges.begin(), { AssetBadge_E::Failed, ESeverity::Error, failed });
+		const FString both = readAt(rock2.GetCenter());
+		EXPECT_EQ(count(both, failed), 1u) << both.CStr();
+		EXPECT_EQ(count(both, "REF001 нічого немає"), 1u) << both.CStr();
+		world.Tiles[0].Badges = signs;
+	}
 	// Of a tile without a letter and without a problem, only where and what it is.
 	const FString other = readAt(world.PlaceOf("Rock10").GetCenter());
 	EXPECT_EQ(count(other, "/Project/Images/Rock10.png"), 1u) << other.CStr();
