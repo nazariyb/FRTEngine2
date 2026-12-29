@@ -799,8 +799,8 @@ SMOKE_TEXTURES = ('Demo',)
 # UnlabelledReference_T, UnlabelledReferenceTest, Streaming/UnlabelledReferenceWait_T), and materials and pictures whose names moved in
 # their model's file (RenamedMaterialTest, SubAssetRenameOrderTest). While the editor runs: loads that wait for a scan which moves
 # assets (StreamableHeldChange) and new settings of the build service's tools (BuildServiceReconfigureTest). The end of the editor
-# and its scripted runs: the question before it closes (EditorClosingTest), the smoke test's waiting steps (SmokeSequence), a
-# window that nobody sees and no file dialog (WindowEventsTest, FileDialogTest).
+# and its scripted runs: the question before it closes (EditorClosingTest), the smoke test's waiting steps (SmokeSequence), what
+# a window is told, a request to close and dropped files (WindowEventsTest), and that a scripted run opens no file dialog (FileDialogTest).
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',
