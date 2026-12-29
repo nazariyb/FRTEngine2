@@ -45,8 +45,8 @@ public:
 	[[nodiscard]] virtual EEnsureResult Ensure (SAssetId64 Id, ELoadPriority Priority) = 0;
 	// Raises the priority of Id's queued or running build (a wait escalates what it waits for, decision 20).
 	virtual void Escalate (SAssetId64 Id, ELoadPriority Priority) = 0;
-	// Clears a crashed or failed step so the next Ensure builds it again (decision 54: the Loaded assets window's Retry,
-	// `assets build --retry`).
+	// Clears a crashed or failed step so the next Ensure builds it again (decision 54: "Retry build" in the Content Browser
+	// and the Asset problems panel, the Loaded assets window's Retry, `assets build --retry`).
 	virtual void Retry (SAssetId64 Id) = 0;
 	// Commits finished steps, restarts NeedInputs steps and resolves DDC hits for new loads. EPumpScope::Wait commits
 	// whole results unbudgeted (a PumpUntil drives it like the frame's tick, decision 52).
