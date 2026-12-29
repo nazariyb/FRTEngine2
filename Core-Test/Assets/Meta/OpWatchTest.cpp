@@ -721,12 +721,14 @@ TEST_F(OpWatchTest_T, SecondNamesGoWithTheUndoOfTheOperation)
 {
 	const SAssetOp op = MakeMoves();
 	std::optional<platform::SFileIdentity> second;
-	Provider.OnFile = [&] (size_t File)
+	Provider.OnReady = [&] (size_t File)
 	{
-		if (File == 0u)
+		if (File == 5u)
 		{
 			second = platform::GetFileIdentity(GetFolder(op) / "second-5");
-			EXPECT_TRUE(second.has_value()) << "before the first file moves";
+			EXPECT_TRUE(second.has_value()) << "before the file moves";
+			EXPECT_FALSE(platform::Stat(GetFolder(op) / "second-6").has_value())
+				<< "and not all of them in front of the first";
 		}
 	};
 	const SAssetCommandResult kept = RunAssetOp(*Tree->Writer, op, true);
@@ -740,7 +742,7 @@ TEST_F(OpWatchTest_T, SecondNamesGoWithTheUndoOfTheOperation)
 	EXPECT_FALSE(platform::Stat(GetFolder(op)).has_value());
 
 	// The undo of a move needs none of them; and one that nobody undoes leaves nothing behind.
-	Provider.OnFile = nullptr;
+	Provider.OnReady = nullptr;
 	EXPECT_TRUE(RunAssetOp(*Tree->Writer, *undo).IsOk());
 	EXPECT_STREQ(Where().CStr(), "OOOOOOOO");
 	EXPECT_FALSE(platform::Stat(GetFolder(*undo)).has_value());

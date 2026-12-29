@@ -24,8 +24,8 @@
  * were moved from. So the watch knows how the operation left each of its files, and looks at them again whenever the provider
  * says that something was written: before each file, and once more behind the last one.
  *
- * Every file that moves has a second name in the operation's undo folder before the first one does, where the file system has
- * second names (OpUndo.h). One that is gone, is not back at its old place and is not put away by the VCS either gets its
+ * Every file that moves has a second name in the operation's undo folder before it does, where the file system has second
+ * names (OpUndo.h). One that is gone, is not back at its old place and is not put away by the VCS either gets its
  * place back from there.
  */
 namespace frt::assets
@@ -65,9 +65,10 @@ public:
 	// What an earlier run of the operation had moved, has a second name, and is nowhere any more: puts it back where it had
 	// been moved to, if the VCS does not have it. Waits until the VCS is at rest. Not empty: why one of them is still gone.
 	[[nodiscard]] FString PutBackOfEarlierRun ();
-	// Looks at the files as they are and gives the second names. Before the first step.
+	// Looks at the files as they are, and gives a second name to those that an earlier run has moved. Before the first step.
 	void Begin (bool bReplay);
-	// Whether the operation may go on with Step. Waits while the VCS is at work; false once the operation has to stop.
+	// Whether the operation may go on with Step, a Move with its second name. Waits while the VCS is at work; false once the
+	// operation has to stop.
 	[[nodiscard]] bool Before (size_t Step);
 	// Step was done: its files are as it leaves them.
 	void After (size_t Step);

@@ -64,6 +64,8 @@ constexpr double kMaxPlanWaitSeconds = 1.0;
 // How long a refusal stands at least that goes by itself: somebody has to read why nothing happened.
 constexpr double kMinPassingSeconds = 2.0;
 constexpr double kPassingPollSeconds = 0.25;
+// How long an operation writes .meta files behind its last file before the line says so.
+constexpr double kMetasUntoldSeconds = 1.0;
 
 
 // What a worker does for a ticket. bFinished is set when its work is gone, run or dropped (a module barrier's drain), by the
@@ -251,6 +253,8 @@ struct Ticket_T
 	std::vector<uint64> OpTickets;
 	std::set<uint64> EndedOps;     // those of them that were told of
 	std::vector<bool> FileSteps;   // of the operation that runs: which of its steps are a file that a person counts
+	std::vector<bool> MetaSteps;   // and which, behind the last of those, write a .meta
+	uint64 TellsMetasFrom = 0u;    // a timestamp, once the last of those files is done; 0: it is not
 	uint32 FilesBefore = 0u;       // of the operations before it
 	bool bGivenUp = false;         // an operation of it was planned over changing files, or stopped halfway
 	bool bAsksPerson = false;      // it stopped because of the version control system: its first problem says it all
@@ -1894,11 +1898,20 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		ticket->Outcome.State = AssetCommandState_E::Running;
 		ticket->Written.clear();
 		ticket->FileSteps.clear();
+		ticket->MetaSteps.assign(Op.Steps.size(), false);
+		ticket->TellsMetasFrom = 0u;
 		for (const SAssetOpStep& step : Op.Steps)
 		{
 			ForEachWritten(step, [ticket] (const FString& MountPath) { ticket->Written.insert(MountPath); });
 			const bool bFolder = step.Kind == EAssetOpStep::MakeFolder || step.Kind == EAssetOpStep::RemoveEmptyFolder;
-			ticket->FileSteps.push_back(!bFolder && !GetMetaSource(step.ToPath.IsEmpty() ? step.Path : step.ToPath));
+			const bool bMeta = GetMetaSource(step.ToPath.IsEmpty() ? step.Path : step.ToPath).has_value();
+			if (!bFolder && !bMeta)
+			{
+				std::ranges::fill(ticket->MetaSteps, false);
+			}
+			ticket->MetaSteps[ticket->FileSteps.size()] =
+				bMeta && (step.Kind == EAssetOpStep::WriteFile || step.Kind == EAssetOpStep::CopyFile);
+			ticket->FileSteps.push_back(!bFolder && !bMeta);
 		}
 		if (ticket->Command.Kind != AssetCommandKind_E::Save || ticket->Move != nullptr)
 		{
@@ -3370,18 +3383,47 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 
 	[[nodiscard]] uint32 CountFilesDone (const Ticket_T& Ticket) const
 	{
+		const std::optional<uint32> done = CountDone(Ticket, Ticket.FileSteps);
+		return done.has_value() ? Ticket.FilesBefore + *done : Ticket.Outcome.FilesDone;
+	}
+
+	// Of the steps that Which names, those that are done of the operation that runs for Ticket. Empty: none runs.
+	[[nodiscard]] std::optional<uint32> CountDone (const Ticket_T& Ticket, const std::vector<bool>& Which) const
+	{
 		if (Desc.Repairs == nullptr || Ticket.FileSteps.empty())
 		{
-			return Ticket.Outcome.FilesDone;
+			return std::nullopt;
 		}
 		const RunningOp_D running = Desc.Repairs->GetRunningOp();
 		if (std::ranges::find(Ticket.OpTickets, running.Ticket) == Ticket.OpTickets.end())
 		{
-			return Ticket.Outcome.FilesDone;
+			return std::nullopt;
 		}
-		const size_t steps = std::min<size_t>(running.StepsDone, Ticket.FileSteps.size());
-		const auto begin = Ticket.FileSteps.begin();
-		return Ticket.FilesBefore + static_cast<uint32>(std::count(begin, begin + static_cast<ptrdiff_t>(steps), true));
+		const size_t steps = std::min<size_t>(running.StepsDone, Which.size());
+		return static_cast<uint32>(std::count(Which.begin(), Which.begin() + static_cast<ptrdiff_t>(steps), true));
+	}
+
+	// An operation writes the .meta files that change behind its last file. Thousands of them take as long as the files did, and
+	// the count of those stands still meanwhile.
+	void NoteLastFile (Ticket_T& Ticket) const
+	{
+		if (Ticket.TellsMetasFrom == 0u && std::ranges::find(Ticket.MetaSteps, true) != Ticket.MetaSteps.end()
+			&& CountDone(Ticket, Ticket.FileSteps) == static_cast<uint32>(std::ranges::count(Ticket.FileSteps, true)))
+		{
+			Ticket.TellsMetasFrom = platform::MakeDeadline(kMetasUntoldSeconds);
+		}
+	}
+
+	[[nodiscard]] FString DescribeMetas (const Ticket_T& Ticket) const
+	{
+		if (Ticket.TellsMetasFrom == 0u || platform::ReadTimestamp() < Ticket.TellsMetasFrom)
+		{
+			return {};
+		}
+		const std::optional<uint32> done = CountDone(Ticket, Ticket.MetaSteps);
+		return done.has_value()
+			? FString::Format(", writing .meta files: {} of {}", *done, std::ranges::count(Ticket.MetaSteps, true))
+			: FString();
 	}
 
 	[[nodiscard]] AssetCommandStatus_D GetStatus () const
@@ -3412,7 +3454,8 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		if (head->Outcome.State == AssetCommandState_E::Running && head->Outcome.FilesTotal > 1u)
 		{
-			status.Text += FString::Format(": {} of {}", CountFilesDone(*head), head->Outcome.FilesTotal);
+			status.Text +=
+				FString::Format(": {} of {}{}", CountFilesDone(*head), head->Outcome.FilesTotal, DescribeMetas(*head));
 		}
 		if (waiting != 0u)
 		{
@@ -3443,6 +3486,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			{
 				continue;
 			}
+			NoteLastFile(ticket);
 			if (ticket.Planned != nullptr && ticket.Planned->bFinished.load(std::memory_order_acquire))
 			{
 				bMoved = true;

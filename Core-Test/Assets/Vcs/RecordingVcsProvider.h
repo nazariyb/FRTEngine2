@@ -154,6 +154,15 @@ public:
 
 	virtual assets::VcsLook_D Look () const override
 	{
+		std::function<void()> during;
+		{
+			const std::lock_guard lock(Mutex);
+			during = DuringLook;
+		}
+		if (during)
+		{
+			during();
+		}
 		const std::lock_guard lock(Mutex);
 		return Looks;
 	}
@@ -271,6 +280,13 @@ public:
 		AfterNextMove = std::move(After);
 	}
 
+	// Runs in every Look, on whichever thread that is, outside the provider's lock. The asset writer looks before each step.
+	void SetDuringLook (std::function<void()> During)
+	{
+		const std::lock_guard lock(Mutex);
+		DuringLook = std::move(During);
+	}
+
 	// Runs before each file of every Move that is watched, with the file's place in its batch, outside the provider's lock.
 	void SetBetweenMoves (std::function<void(size_t)> Between)
 	{
@@ -355,6 +371,7 @@ private:
 	std::function<void()> DuringNextCheckOut;
 	std::function<void()> AfterNextMove;
 	std::function<void(size_t)> BetweenMoves;
+	std::function<void()> DuringLook;
 	assets::VcsLook_D Looks;
 	std::function<void()> DuringNextDelete;
 	std::filesystem::path TrashFolder;

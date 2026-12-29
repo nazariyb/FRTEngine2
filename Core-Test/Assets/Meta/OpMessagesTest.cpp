@@ -5,9 +5,11 @@
 #include "BuildConfig.h"
 
 #if FRT_WITH_DEV_TOOLS
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <memory>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -240,6 +242,86 @@ TEST(OpMessagesTest, ARefusalGoesByItselfWhenGitHasDoneWhatItNames)
 		world.Run(MakeCommand(AssetCommandKind_E::Move, { OfAsset(3u, "/Project/Зброя/Rifle.frt") }));
 	EXPECT_NE(taken.State, AssetCommandState_E::Applied);
 	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(3))) << taken.Text.CStr();
+}
+
+// A folder of thousands of files takes a while, and the line counts each of them.
+TEST(OpMessagesTest, EachFileIsCountedAsItIsMoved)
+{
+	FileWorld_T world("Рахує");
+	world.WriteProject();
+	world.Open();
+	std::atomic<int32> begun = -1;   // the file that is about to move, and the last one that this thread has read the line for
+	std::atomic<int32> read = -1;
+	world.Tree.Vcs.SetBetweenMoves([&] (size_t File)
+	{
+		begun = static_cast<int32>(File);
+		EXPECT_TRUE(test::WaitUntil([&] { return read == begun; }, std::chrono::seconds(30)));
+	});
+	const uint64 ticket = world.Commands->Submit(MakeCommand(AssetCommandKind_E::Move, { OfPath(kFrom, kTo) }));
+	std::vector<FString> lines;
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		world.Pool.PumpCompletions();
+		world.Registry->Pump();
+		world.Commands->Pump();
+		if (const int32 file = begun; file != read)
+		{
+			lines.push_back(world.Commands->GetStatus().Text);
+			read = file;
+		}
+		return lines.size() == 6u;
+	}, std::chrono::seconds(60)));
+	EXPECT_EQ(world.Commands->WaitFor(ticket).State, AssetCommandState_E::Applied);
+	world.Tree.Vcs.SetBetweenMoves(nullptr);
+	ASSERT_EQ(lines.size(), 6u);
+	EXPECT_EQ(lines[0], "Renaming Зброя to Каміння: 0 of 3");
+	EXPECT_EQ(lines[2], "Renaming Зброя to Каміння: 1 of 3");
+	EXPECT_EQ(lines[4], "Renaming Зброя to Каміння: 2 of 3");
+}
+
+// Behind the last of them it writes their metas, each on the disk before the next one: as many files again, and as long.
+TEST(OpMessagesTest, WhatFollowsTheLastFileIsNamedWhenItTakesLong)
+{
+	FileWorld_T world("Метадані");
+	world.WriteProject();
+	world.Open();
+	const std::thread::id self = std::this_thread::get_id();
+	std::atomic<uint32> begun = 0u;   // the looks behind the last move, and those that this thread has let go
+	std::atomic<uint32> gone = 0u;
+	world.Tree.Vcs.SetBetweenMoves([] (size_t) {});   // so that GetMoves has each file
+	world.Tree.Vcs.SetDuringLook([&]
+	{
+		if (std::this_thread::get_id() != self && GetMoves(world).size() == 6u)
+		{
+			const uint32 look = ++begun;
+			EXPECT_TRUE(test::WaitUntil([&] { return gone >= look; }, std::chrono::seconds(30)));
+		}
+	});
+	const uint64 ticket = world.Commands->Submit(MakeCommand(AssetCommandKind_E::Move, { OfPath(kFrom, kTo) }));
+	const auto readUntil = [&] (auto&& IsOver)
+	{
+		EXPECT_TRUE(test::WaitUntil([&]
+		{
+			world.Pool.PumpCompletions();
+			world.Registry->Pump();
+			world.Commands->Pump();
+			return IsOver();
+		}, std::chrono::seconds(20)));
+		return world.Commands->GetStatus().Text;
+	};
+	EXPECT_EQ(readUntil([&] { return begun == 1u; }), "Renaming Зброя to Каміння: 3 of 3")
+		<< "a moment is not worth a word";
+	const FStringView metas = "writing";
+	EXPECT_EQ(
+		readUntil([&] { return world.Commands->GetStatus().Text.Find(metas) != FStringView::NotFound; }),
+		"Renaming Зброя to Каміння: 3 of 3, writing .meta files: 0 of 3");
+	gone = 1u;
+	EXPECT_EQ(readUntil([&] { return begun == 2u; }), "Renaming Зброя to Каміння: 3 of 3, writing .meta files: 1 of 3");
+	gone = 1000u;
+	EXPECT_EQ(world.Commands->WaitFor(ticket).State, AssetCommandState_E::Applied);
+	world.Tree.Vcs.SetDuringLook(nullptr);
+	world.Tree.Vcs.SetBetweenMoves(nullptr);
+	EXPECT_EQ(world.Commands->GetStatus().Text, "Renamed Зброя to Каміння.");
 }
 
 TEST(OpMessagesTest, WhatAStartFinishedIsSaidUntilTheNextCommandEnds)

@@ -25,7 +25,7 @@
  * step finds out. A step that copies from a kept file names it by its place in the owner root (GetKeptFilePath), so an undo
  * that was left unfinished is finished also where the project folder has been moved to since.
  *
- * Every file that an op moves has a second name there as well, `second-<step>`, before the first of them moves, and a copy
+ * Every file that an op moves has a second name there as well, `second-<step>`, before it moves, and a copy
  * has one once it is made: a command of the version control system that runs beside the op may take such a file away without
  * having it, and then it gets its place back from there (OpWatch.h). Only under a provider that tells of its system, git's,
  * and where the file system has second names: a file is never copied for it, and one that cannot have one moves all the same.

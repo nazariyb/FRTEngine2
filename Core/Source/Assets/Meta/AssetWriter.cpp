@@ -1141,6 +1141,8 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 	bool bNoteFailed = false;
 	watch.OnStep = [this, &Plan, &bNoteFailed] (size_t Step, bool bDone)
 	{
+		// A run of moves or trashings is one turn of the loop below, and may be thousands of files.
+		StepsDone.fetch_add(bDone ? 1u : ~0u, std::memory_order_relaxed);
 		FString error;
 		if (!bNoteFailed && !Journal.Note(Plan.Entry.Op.Id, Step, bDone, &error))
 		{

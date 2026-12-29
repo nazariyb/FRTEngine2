@@ -217,7 +217,10 @@ void OpWatch_T::Begin (bool bReplay)
 				// Moved by the earlier run; or with a new file under its old name, and then the step says what it is.
 				state = state.Source.has_value() ? State_D() : State_D { std::nullopt, target, true };
 			}
-			GiveSecondName(index);
+			if (state.bDone)
+			{
+				GiveSecondName(index);
+			}
 		}
 	}
 }
@@ -232,6 +235,10 @@ bool OpWatch_T::Before (size_t Step)
 	if (seen == nullptr)
 	{
 		return true;
+	}
+	if (Steps[Step].Step->Kind == EAssetOpStep::Move && !States[Step].bDone)
+	{
+		GiveSecondName(Step);   // before the look: the move follows that at once
 	}
 	const VcsLook_D look = seen->Provider->Look();
 	return (look.Activity == VcsActivity_E::Quiet && look.Stamp == seen->Stamp) || Settle(*seen, false);
