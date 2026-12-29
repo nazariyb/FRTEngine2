@@ -1916,6 +1916,29 @@ TEST_F(AssetToolRegistryTest, ExplainNamesTheRuleFileAndLineOfEveryValue)
 	EXPECT_EQ(RunOnProject({ "explain", FString::FromPath(Dir) }).ExitCode, 2);
 }
 
+// Whoever mistypes a path must not take the answer for one about a file that is there; who asks what a file would become
+// gets it all the same. (Fails when the path is explained like any other, with exit code 0.)
+TEST_F(AssetToolRegistryTest, ExplainSaysFirstThatNoFileIsThere)
+{
+	const test::SProcessResult text = RunOnProject({ "explain", "/Project/Textures/Каміння.png" });
+	EXPECT_EQ(text.ExitCode, 2) << text.Errors.CStr();
+	EXPECT_TRUE(
+		text.Output.StartsWith("no file is at /Project/Textures/Каміння.png: this is what the rules would make of one"))
+		<< text.Output.CStr();
+	EXPECT_TRUE(text.Output.Contains("importer  Texture")) << text.Output.CStr();
+	for (const bool bThere : { false, true })
+	{
+		const test::SProcessResult json =
+			RunOnProject({ "explain", bThere ? "/project/textures/КАМІНЬ.png" : "Content/Каміння.png", "--json" });
+		EXPECT_EQ(json.ExitCode, bThere ? 0 : 2) << json.Errors.CStr();
+		const std::vector<reflect::CDataTree> lines = ParseJsonLines(json.Output);
+		ASSERT_EQ(lines.size(), 1u) << json.Output.CStr();
+		EXPECT_EQ(lines[0].Find("exists").AsBool(), bThere) << json.Output.CStr();
+		EXPECT_EQ(JsonText(lines[0], "path"), bThere ? "/Project/Textures/Камінь.png" : "/Project/Каміння.png");
+	}
+	EXPECT_EQ(RunOnProject({ "explain", "/Project/Textures" }).ExitCode, 2) << "a folder is no file";
+}
+
 // status and scan exit with 1 on an error-severity problem (a malformed rule file's RULE001); list-rules --json is
 // Rules.cache's lines; dump --json has a record for every record line of the text dump, and --mount filters.
 TEST_F(AssetToolRegistryTest, StatusListRulesAndDumpReportWhatTheRegistryHolds)
