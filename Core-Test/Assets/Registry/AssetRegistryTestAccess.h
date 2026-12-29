@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 #include "Assets/AssetRegistry.h"
 #include "Assets/Registry/RegistryDelta.h"
 #include "Assets/Registry/RegistryStore.h"
@@ -41,5 +43,37 @@ struct SAssetRegistryTestAccess
 	{
 		Registry.QueueAnalyzedForTest(std::move(Delta), FString(Path), Type, RowType, std::move(Tree));
 	}
+};
+
+
+/**
+ * Shuts a registry down where its test ends, also where a failed ASSERT_ ends it: an open one would end the whole test program
+ * in its destructor. Declared after the registry and all that its listeners use. One that is shut down or gone stays so.
+ */
+class RegistryCloser_T
+{
+public:
+	explicit RegistryCloser_T (CAssetRegistry& InRegistry)
+		: Registry(&InRegistry)
+	{}
+
+	explicit RegistryCloser_T (const std::unique_ptr<CAssetRegistry>& InOwner)
+		: Owner(&InOwner)
+	{}
+
+	~RegistryCloser_T ()
+	{
+		if (CAssetRegistry* const registry = Owner != nullptr ? Owner->get() : Registry; registry != nullptr)
+		{
+			registry->ShutDown();
+		}
+	}
+
+	RegistryCloser_T (const RegistryCloser_T&) = delete;
+	RegistryCloser_T& operator= (const RegistryCloser_T&) = delete;
+
+private:
+	CAssetRegistry* Registry = nullptr;
+	const std::unique_ptr<CAssetRegistry>* Owner = nullptr;
 };
 }

@@ -29,6 +29,7 @@
 
 #include "../Discovery/DiscoveryTestUtils.h"
 #include "../Rules/RulesTestUtils.h"
+#include "AssetRegistryTestAccess.h"
 #include "Reflect/TypeRegistry.h"
 #include "RegistryTestFixture.h"
 #include "ToolRecordTestSupport.h"
@@ -742,6 +743,7 @@ TEST(RegistryMeta, AMovedFolderIsNeverWithoutItsAssets)
 	tree.WriteMeta("Набори/Зайвий.png", MetaText(GuidA));
 	jobs::CWorkerPool pool(MakePoolDesc());
 	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Mounts());
+	const RegistryCloser_T closer(registry);
 	std::vector<FString> guids;
 	for (uint32 i = 0u; i < kFolders; ++i)
 	{
@@ -971,6 +973,7 @@ TEST(RegistryMeta, ALinkLeftWhereAMovedFolderWasIsReported)
 	tree.WriteMeta("Каміння/Колір.png", MetaText(GuidA));
 	jobs::CWorkerPool pool(MakePoolDesc());
 	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Mounts());
+	const RegistryCloser_T closer(registry);
 	tree.Rename("Каміння", "Скелі");
 	const std::filesystem::path link = tree.Tree.ProjectContent() / FStringView("Каміння").ToPath();
 	ASSERT_TRUE(frt::test::discovery::MakeJunction(link, tree.Tree.ProjectContent() / FStringView("Скелі").ToPath()));
@@ -1001,6 +1004,7 @@ TEST(RegistryMeta, ALinkLeftWhereAMovedFolderWasIsReportedByAScanThatReadsAMetaA
 	desc.Pool = &pool;
 	desc.RetryDelayMs = 300u;
 	CAssetRegistry registry(std::move(desc));
+	const RegistryCloser_T closer(registry);
 	registry.Start();
 	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
 

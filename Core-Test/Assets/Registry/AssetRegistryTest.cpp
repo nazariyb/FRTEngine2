@@ -44,6 +44,7 @@
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/Snapshot.h"
 #include "Jobs/WorkerPool.h"
+#include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Process.h"
 #include "Platform/Timestamp.h"
@@ -979,16 +980,19 @@ TEST(AssetRegistry, ManyFoldersThatWaitForAScanGetFewAndTheTablesOfAFreshOne)
 	SOpen reader;
 	reader.bLoadSnapshots = false;
 	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Project(), reader);
+	const RegistryCloser_T closer(registry);
 
 	std::vector<FString> paths;
 	std::error_code ec;
 	std::filesystem::create_directories(tree.ProjectContent("Архів"), ec);
+	FString error;
 	for (uint32 i = 0u; i < kFolders; ++i)
 	{
-		std::filesystem::rename(
+		// Waits for who has a file in it open, as a virus scanner has one that was just written.
+		ASSERT_TRUE(platform::MoveFolderNoReplace(
 			tree.ProjectContent(FString::Format("Скани/Набір {}", i)),
-			tree.ProjectContent(FString::Format("Архів/Набір {}", i)), ec);
-		ASSERT_FALSE(ec) << i;
+			tree.ProjectContent(FString::Format("Архів/Набір {}", i)), &error))
+			<< i << ": " << error.CStr();
 		paths.push_back("/Project/" + fileOf("Скани", i));
 		paths.push_back("/Project/" + fileOf("Архів", i));
 	}
@@ -1059,6 +1063,7 @@ TEST(AssetRegistry, AWatcherSequenceEndsInTheDumpOfAFreshScan)
 	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Project(), writer);
 	uint32 notifications = 0u;
 	const SDelegateHandle handle = registry->OnAssetsChanged().Add([&] (const SAssetChangeSet&) { ++notifications; });
+	const RegistryCloser_T closer(registry);
 	const auto settle = [&] (const char* Step) { ASSERT_TRUE(registry->Flush(30.0)) << Step; };
 
 	tree.WriteProjectPng("Textures/Нова.png");   // create
@@ -1066,14 +1071,15 @@ TEST(AssetRegistry, AWatcherSequenceEndsInTheDumpOfAFreshScan)
 	EXPECT_EQ(TypeOf(registry->Live(), "/Project/Textures/Нова.png"), reflect::core_types::Get().Texture);
 	tree.WriteProjectPng("Textures/Камінь.png", 16u);   // modify
 	settle("modify");
-	std::error_code ec;
-	std::filesystem::rename(tree.ProjectContent("Textures/Трава.png"), tree.ProjectContent("Textures/Трава2.png"), ec);   // rename
-	ASSERT_FALSE(ec);
+	FString error;
+	ASSERT_TRUE(platform::MoveFileNoReplace(   // rename
+		tree.ProjectContent("Textures/Трава.png"), tree.ProjectContent("Textures/Трава2.png"), &error))
+		<< error.CStr();
 	settle("rename");
 	EXPECT_FALSE(registry->Live().FindByPath("/Project/Textures/Трава.png").has_value());
-	std::filesystem::rename(
-		tree.ProjectContent("Environment/Дерева"), tree.ProjectContent(FString::Format("{}/Дерева", Foliage)), ec);   // folder move
-	ASSERT_FALSE(ec);
+	ASSERT_TRUE(platform::MoveFolderNoReplace(   // folder move
+		tree.ProjectContent("Environment/Дерева"), tree.ProjectContent(FString::Format("{}/Дерева", Foliage)), &error))
+		<< error.CStr();
 	settle("folder move");
 	for (uint32 i = 0u; i < 300u; ++i)   // a VCS-sized burst
 	{
