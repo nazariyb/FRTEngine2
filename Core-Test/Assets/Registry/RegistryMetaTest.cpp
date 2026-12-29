@@ -660,6 +660,7 @@ TEST(RegistryMeta, TwoRecordsWithOneGuidAnswerForTheSmallestPathAndAMoveWithItsM
 	tree.WriteMeta("Textures/a.png", MetaText(GuidA));
 	jobs::CWorkerPool pool(MakePoolDesc());
 	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Mounts());
+	const RegistryCloser_T closer(registry);
 	EXPECT_EQ(PathOf(registry->Live(), GuidA), "/Project/Textures/a.png")
 		<< "the smallest folded path, not the first row";
 	EXPECT_EQ(GuidAt(registry->Live(), "/Project/Textures/B.png"), MakeGuid(GuidA)) << "both records are kept";
