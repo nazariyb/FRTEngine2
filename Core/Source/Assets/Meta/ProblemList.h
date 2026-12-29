@@ -140,11 +140,11 @@ struct SProblemEntry
 [[nodiscard]] FRT_CORE_API FString GetProblemText (const SProblemEntry& Entry);
 
 /**
- * The panel's options: every mount of Registry, the rule files' Validation: severities, what the source code names and which
- * pairs are half tracked, as CodeUses and StatusTable know it now, and each mount's provider as the lifecycle uses it (none
- * without a lifecycle, so no VCS is asked), which is asked only where there is no table. Without CodeUses code is not
- * checked. The smoke test validates with the same options and compares. Owner thread; the options point into Registry,
- * which must outlive their use, and hold what they took of the two tables.
+ * The panel's options: every mount of Registry, the rule files' Validation: severities, what the source code names, which of
+ * its files stay unreadable and which pairs are half tracked, as CodeUses and StatusTable know it now, and each mount's
+ * provider as the lifecycle uses it (none without a lifecycle, so no VCS is asked), which is asked only where there is no
+ * table. Without CodeUses code is not checked. The smoke test validates with the same options and compares. Owner thread; the
+ * options point into Registry, which must outlive their use, and hold what they took of the two tables.
  */
 [[nodiscard]] FRT_CORE_API SValidateOptions MakeProblemListOptions (
 	CAssetRegistry& Registry,
@@ -164,17 +164,22 @@ struct ProblemListInputs_D
 	uint64 VersionControl = 0u;   // VcsStatusTable_T's
 	uint64 Tools = 0u;            // CExternalTools::GetGeneration
 	int64 LastCook = 0;           // FindLastCookTime
+	uint64 Migrations = 0u;       // FindMigrationsState
 
 	[[nodiscard]] bool operator== (const ProblemListInputs_D&) const = default;
 };
 
 
-// As they are now, of what MakeProblemListOptions gets; LastCook is for the caller to look at, for it reads folders. Owner
-// thread.
+// As they are now, of what MakeProblemListOptions gets; LastCook and Migrations are for the caller to look at, for they are
+// asked of the disk. Owner thread.
 [[nodiscard]] FRT_CORE_API ProblemListInputs_D GetProblemListInputs (
 	CAssetRegistry& Registry,
 	const CodeUses_T* CodeUses,
 	const VcsStatusTable_T* StatusTable);
+
+// Which records of the migrations there are (GetMigrationsPath) in the repositories of Mounts, as a number that is another one
+// once a record was written, replaced or taken away. RunValidation reads them, and no scan does. Asks the disk: on a worker.
+[[nodiscard]] FRT_CORE_API uint64 FindMigrationsState (const CMountTable& Mounts);
 
 // RunValidation over View with Options, each problem with its asset and type, in RunValidation's order. Reads files and asks
 // the providers: on a worker.

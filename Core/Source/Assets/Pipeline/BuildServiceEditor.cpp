@@ -191,9 +191,16 @@ uint64 CBuildService::Rebuild (SAssetId64 Id)
 RebuildResult_D CBuildService::GetRebuildResult (uint64 Ticket) const
 {
 	const auto rebuild = Impl->Rebuilds.find(Ticket);
-	return rebuild != Impl->Rebuilds.end() && rebuild->second.Result.bDone
-		? rebuild->second.Result
-		: RebuildResult_D {};
+	if (rebuild == Impl->Rebuilds.end())
+	{
+		return RebuildResult_D { .bUnknown = true };
+	}
+	if (!rebuild->second.Result.bDone)
+	{
+		return {};
+	}
+	rebuild->second.bRead = true;
+	return rebuild->second.Result;
 }
 
 bool CBuildService::SImpl::StartRebuildStep (uint64 Ticket, FString& OutWhy)
@@ -229,6 +236,33 @@ bool CBuildService::SImpl::StartRebuildStep (uint64 Ticket, FString& OutWhy)
 		return false;
 	}
 	SStepPlan& p = plan.Run->Plan;
+	if (p.Translator != nullptr)
+	{
+		// A model is rebuilt with all of its parts at once: one import serves them, unless what it reads has changed since it
+		// was planned. The registry's revision alone does not say so: another file's save moves it, and so does the analysis
+		// that follows each export of a tool. What an import reads is what its recorded entry names, if that was current when
+		// the import was planned, and is now.
+		const SBuildStateEntry* const current =
+			JudgeUpstream(SUpstreamInputName { p.RecordId, true, FStringView() }, 0u);
+		for (const auto& [other, request] : Rebuilds)
+		{
+			if (request.Translate == nullptr || request.Translate->Plan.StepText != p.StepText
+				|| request.Translate->Plan.ToolSettings != p.ToolSettings)
+			{
+				continue;
+			}
+			const SStepPlan& open = request.Translate->Plan;
+			const bool bReadsTheSame = request.bTranslateCurrent && current != nullptr
+				&& current->StaticKey == open.Previous->StaticKey && current->Inputs == open.Previous->Inputs;
+			if (open.Stamp == p.Stamp || bReadsTheSame)
+			{
+				rebuild.TranslateOf = other;
+				return true;
+			}
+		}
+		rebuild.Translate = plan.Run;
+		rebuild.bTranslateCurrent = current != nullptr;
+	}
 	if (const auto state = Assets.find(rebuild.Id); p.Translator == nullptr && state != Assets.end())
 	{
 		p.bBypass = state->second.bBypass;
@@ -244,12 +278,29 @@ bool CBuildService::SImpl::StartRebuildStep (uint64 Ticket, FString& OutWhy)
 	const FString stepKey = p.Translator != nullptr ? MakeTranslateKey(p.RecordId) : MakeStoreKey(p.Id);
 	p.SchedulerKey = FString::Format("R:{}:{}", Ticket, stepKey);
 	rebuild.Request = RequestStep(
-		plan.Run, EBuildPriority::Visible,
-		[this, Ticket, run = plan.Run] (const SBuildOutcome& Outcome) { CommitRebuildStep(Ticket, *run, Outcome); });
+		plan.Run, EBuildPriority::Visible, [this, Ticket, run = plan.Run] (const SBuildOutcome& Outcome)
+	{
+		// Before a commit starts another run, which is none of those who wait for this one.
+		Rebuilds.at(Ticket).Translate.reset();
+		std::vector<uint64> sharing;
+		for (auto& [other, request] : Rebuilds)
+		{
+			if (request.TranslateOf == Ticket)
+			{
+				request.TranslateOf = 0u;
+				sharing.push_back(other);
+			}
+		}
+		CommitRebuildStep(Ticket, *run, Outcome, false);
+		for (const uint64 other : sharing)
+		{
+			CommitRebuildStep(other, *run, Outcome, true);
+		}
+	});
 	return true;
 }
 
-void CBuildService::SImpl::CommitRebuildStep (uint64 Ticket, SStepRun& Run, const SBuildOutcome& Outcome)
+void CBuildService::SImpl::CommitRebuildStep (uint64 Ticket, SStepRun& Run, const SBuildOutcome& Outcome, bool bShared)
 {
 	CommitUpstreamRuns();
 	RebuildRequest_D& rebuild = Rebuilds.at(Ticket);
@@ -266,7 +317,7 @@ void CBuildService::SImpl::CommitRebuildStep (uint64 Ticket, SStepRun& Run, cons
 	{
 		SStepOutcome& out = Run.Outcome;
 		Counters.Builds += plan.Translator == nullptr ? out.BuildCount : 0u;
-		rebuild.Milliseconds += out.BuildMilliseconds;
+		rebuild.Milliseconds += bShared ? 0.0 : out.BuildMilliseconds;
 		if (Outcome.Outcome == EBuildOutcome::Failed)
 		{
 			// An upstream it could not read is rebuilt, and the step runs again for it, as an asset's own request does.
@@ -287,11 +338,12 @@ void CBuildService::SImpl::CommitRebuildStep (uint64 Ticket, SStepRun& Run, cons
 		}
 		else
 		{
-			if (out.bIdentical)
+			// Of a shared run the first commit did it.
+			if (!bShared && out.bIdentical)
 			{
 				PlanAnew(plan.Translator != nullptr ? MakeTranslateKey(plan.RecordId) : MakeStoreKey(plan.Id), true);
 			}
-			else
+			else if (!bShared)
 			{
 				ReplaceOutput(plan);
 			}
@@ -345,11 +397,24 @@ void CBuildService::SImpl::FinishRebuild (uint64 Ticket, std::span<const Failure
 	log::Info(
 		log::Assets, "rebuild of {}: {}, {} ms", assetMountPath,
 		result.bIdentical ? "identical" : bFailed ? "failed" : "stored anew", result.Milliseconds);
-	// The askers read a result soon; what an old ticket found is forgotten.
-	constexpr size_t kKeptResults = 64u;
-	for (auto it = Rebuilds.begin(); it != Rebuilds.end() && Rebuilds.size() > kKeptResults;)
+	// What was read is forgotten soon. Any number of rebuilds may end before somebody looks for the first of them, so that one
+	// which nobody has read goes only when so many are left that nobody can be waiting for them.
+	constexpr size_t kKeptRead = 64u;
+	constexpr size_t kKeptUnread = 1024u;
+	for (const bool bRead : { true, false })
 	{
-		it = it->second.Result.bDone && it->first != Ticket ? Rebuilds.erase(it) : std::next(it);
+		const auto isDone = [bRead] (const auto& Entry)
+		{
+			return Entry.second.Result.bDone && Entry.second.bRead == bRead;
+		};
+		const size_t kept = bRead ? kKeptRead : kKeptUnread;
+		size_t count = static_cast<size_t>(std::count_if(Rebuilds.begin(), Rebuilds.end(), isDone));
+		for (auto it = Rebuilds.begin(); it != Rebuilds.end() && count > kept;)
+		{
+			const bool bForgotten = isDone(*it) && it->first != Ticket;
+			it = bForgotten ? Rebuilds.erase(it) : std::next(it);
+			count -= bForgotten ? 1u : 0u;
+		}
 	}
 }
 

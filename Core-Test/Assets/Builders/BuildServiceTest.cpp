@@ -2843,6 +2843,7 @@ TEST_F(BuildServiceTest, ARebuildThatCannotRunOrCompareSaysSo)
 	EXPECT_EQ(service.Rebuild(SAssetId64 { 0x1234u }), 0u);
 	EXPECT_FALSE(service.GetRebuildResult(0u).bDone);
 	EXPECT_FALSE(service.GetRebuildResult(77u).bDone);
+	EXPECT_TRUE(service.GetRebuildResult(77u).bUnknown);
 
 	const RebuildResult_D inMemory = RebuildNow(service, IdOf("/Project/Data/C.counting.yml"));
 	EXPECT_FALSE(inMemory.bIdentical);
@@ -2863,6 +2864,41 @@ TEST_F(BuildServiceTest, ARebuildThatCannotRunOrCompareSaysSo)
 	ASSERT_EQ(cancelled.Problems.size(), 1u);
 	EXPECT_EQ(cancelled.Problems[0].Message, FString("cancelled"));
 	EXPECT_EQ(service.Rebuild(a), 0u);
+}
+
+// Who asked for a rebuild may read its result after many others have ended: none is forgotten before that.
+// Fails when: the results are counted without regard to who has read them.
+TEST_F(BuildServiceTest, TheResultOfARebuildIsKeptUntilItWasRead)
+{
+	WriteContent("Data/A.counting", "alpha");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	ASSERT_EQ(service.EnsureNow(a), EEnsureResult::Ready);
+	std::vector<uint64> tickets;
+	for (uint32 i = 0u; i < 200u; ++i)
+	{
+		tickets.push_back(service.Rebuild(a));
+		ASSERT_NE(tickets.back(), 0u);
+	}
+	ASSERT_TRUE(PumpUntilIdle(service));
+	EXPECT_EQ(
+		std::ranges::count_if(tickets, [&] (uint64 Ticket) { return service.GetRebuildResult(Ticket).bIdentical; }),
+		static_cast<ptrdiff_t>(tickets.size()));
+
+	// Once read it goes soon, and so does one that nobody reads when more than a thousand of them are left.
+	EXPECT_TRUE(RebuildNow(service, a).bIdentical);
+	EXPECT_TRUE(service.GetRebuildResult(tickets.front()).bUnknown);
+	EXPECT_TRUE(service.GetRebuildResult(tickets.back()).bDone);
+	const uint64 unread = service.Rebuild(a);
+	EXPECT_FALSE(service.GetRebuildResult(unread).bUnknown) << "it is not done yet";
+	for (uint32 i = 0u; i < 1024u; ++i)
+	{
+		(void)service.Rebuild(a);
+	}
+	ASSERT_TRUE(PumpUntilIdle(service));
+	EXPECT_TRUE(service.GetRebuildResult(unread).bUnknown);
+	EXPECT_TRUE(service.GetRebuildResult(unread + 1u).bDone);
 }
 
 // Decision 27. What a builder reported is listed with its asset, code, field and severity, the errors first, from the failure

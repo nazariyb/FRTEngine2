@@ -689,11 +689,12 @@ std::vector<std::pair<FString, FString>> OrderSubAssetRenames (std::vector<std::
 	{
 		// From a label to the one whose id it wants, which has to give that id up before, and so on to the last of them.
 		std::vector<FString> chain;
+		std::set<FString> inChain;
 		std::optional<FString> aside;
 		for (auto next = olderOf.find(start.first); next != olderOf.end() && !done.contains(next->first);
 			next = olderOf.find(next->second))
 		{
-			if (std::find(chain.begin(), chain.end(), next->first) != chain.end())
+			if (!inChain.insert(next->first).second)
 			{
 				// A swap, or a longer circle: one of its sub-assets steps aside, so that the last can take its id.
 				if (next->first != next->second)

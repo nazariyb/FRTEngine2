@@ -6,9 +6,13 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
+#include <string_view>
+#include <thread>
 #include <vector>
 
 #include "Assets/Meta/MigrationsTestUtils.h"
@@ -17,9 +21,13 @@
 #include "TestCommon.h"
 #include "TestProcess.h"
 
+#include "Assets/AssetRegistry.h"
+#include "Assets/Meta/CodeUses.h"
+#include "Assets/Meta/ProblemList.h"
 #include "BuildConfig.h"
 #include "Containers/String.h"
 #include "EnginePaths.h"
+#include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
@@ -270,6 +278,73 @@ TEST_F(CodeCommandletsTest_T, ASourceFileThatCannotBeReadIsNamed)
 	EXPECT_EQ(CountLines(text.Output, "0 stale, 1 not read"), 1u) << text.Output.CStr();
 	EXPECT_EQ(validate.ExitCode, 0) << "a warning";
 }
+
+#if FRT_WITH_DEV_TOOLS
+// The editor's list is made of the same function: a file in UTF-16 is the same line in both, and two files are two.
+TEST_F(CodeCommandletsTest_T, FilesThatNobodyCanReadAreTheSameLinesInTheEditorsList)
+{
+	const std::filesystem::path folder = Tree->Tree.ProjectDir() / "Source";
+	const std::u16string_view text = u"\uFEFFauto a = FRT_ASSET(\"/Project/Нема.bin\");\n";
+	test::rules::MakeDirectories(folder);
+	for (const FStringView name : { FStringView("Гра.cpp"), FStringView("Інша.cpp") })
+	{
+		ASSERT_TRUE(platform::WriteFileBytes(
+			folder / name.ToPath(),
+			std::span(reinterpret_cast<const uint8*>(text.data()), text.size() * sizeof(char16_t))));
+	}
+	const test::SProcessResult validate = Run({ "validate", "--json" });
+
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	assets::SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const assets::CMountTable>(Tree->Resolve());
+	desc.Pool = &pool;
+	desc.bLoadSnapshots = false;
+	desc.bSnapshotAtShutDown = false;
+	assets::CAssetRegistry registry(desc);
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	std::vector<FString> lines;
+	{
+		assets::CodeUses_T uses(registry, pool);
+		const auto list = [&]
+		{
+			(void)pool.PumpCompletions();
+			registry.Pump();
+			uses.Pump();
+			lines.clear();
+			if (uses.GetSnapshot() == nullptr)
+			{
+				return false;
+			}
+			for (const assets::SProblemEntry& entry :
+				assets::ListAssetProblems(registry.Live(), assets::MakeProblemListOptions(registry, &uses, nullptr)))
+			{
+				const SDiagnostic& problem = entry.Problem;
+				if (problem.Message.StartsWith("cannot be read"))
+				{
+					lines.push_back(FString::Format(
+						"\"severity\":\"warning\",\"subject\":\"{}\",\"file\":\"{}\",\"line\":0,\"column\":0,\"field\":\"{}\","
+						"\"message\":\"{}\"",
+						problem.Subject, problem.File, problem.FieldPath, problem.Message));
+				}
+			}
+			return !lines.empty();
+		};
+		const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+		while (!list() && std::chrono::steady_clock::now() < end)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+	}
+	registry.ShutDown();
+	EXPECT_EQ(lines.size(), 2u);
+	EXPECT_EQ(CountLines(validate.Output, "cannot be read"), 2u) << validate.Output.CStr();
+	for (const FString& line : lines)
+	{
+		EXPECT_EQ(CountLines(validate.Output, line), 1u) << line.CStr() << "\n" << validate.Output.CStr();
+	}
+}
+#endif
 
 TEST_F(CodeCommandletsTest_T, ValidateAndFixReportTheUsesAndTheCookStopsOnADeadOne)
 {
