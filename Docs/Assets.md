@@ -4263,9 +4263,10 @@ earlier run of the same comparison gave 17 % and 4 %), and every later one about
 ## First start with the asset commands
 
 Two builder rows moved with the asset commands, those of `Material` and `Model`: a part that was renamed in the DCC
-application now builds under its new label. So the first start builds every material and every model once more, from the
-intermediates and textures that the cache has: no file is translated, imported or decoded again. The materials and models
-are what they were. The registry's snapshot and journal keep their formats. The time of that start was not measured.
+application now builds under its new label. So each material and each model is built once more when it is next used, by
+the first start those that it loads and the others later or by a cook, from the intermediates and textures that the
+cache has: no file is translated, imported or decoded again for it. The materials and models are what they were. The
+registry's snapshot and journal keep their formats. The time of that start was not measured.
 
 ## Version control (M4, `Assets/Vcs/`)
 
