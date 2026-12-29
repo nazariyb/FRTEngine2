@@ -1381,7 +1381,11 @@ void ReadUnfinished (const WriterSet_D& Set, std::span<const FString> Whys, Writ
 		}
 		FString error;
 		const std::optional<SOpJournalEntry> entry = Set.Writers[root]->GetUnfinished(&error);
-		if (entry.has_value())
+		if (const FString waits = entry.has_value() ? Set.Writers[root]->GetWhyItWaits() : FString(); !waits.IsEmpty())
+		{
+			Out.Unfinished[root] = Unfinished_D { entry->Op.Id, FString(), DescribeWaitingOpInPanel(entry->Op, waits) };
+		}
+		else if (entry.has_value())
 		{
 			Out.Unfinished[root] =
 				Unfinished_D { entry->Op.Id, entry->Op.Verb, root < Whys.size() ? Whys[root] : FString() };
@@ -1725,8 +1729,16 @@ struct QueuedRun_D
 		else
 		{
 			out.State = AssetOpState_E::Unfinished;
-			out.Problems.push_back(MakeOpProblem(
-				ESeverity::Error, FString::Format("'{}' could not be finished: {}", rolled.Entry.Op.Verb, whys[Root])));
+			if (rolled.Report.bAsksPerson)
+			{
+				out.Problems = ListStoppedOp(rolled.Report);
+			}
+			else
+			{
+				out.Problems.push_back(MakeOpProblem(
+					ESeverity::Error,
+					FString::Format("'{}' could not be finished: {}", rolled.Entry.Op.Verb, whys[Root])));
+			}
 		}
 		AddTouched(rolled.Entry.Op, rolled.Report, out.Set.Touched);
 		out.Op.Op = std::move(rolled.Entry.Op);

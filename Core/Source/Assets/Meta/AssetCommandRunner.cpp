@@ -55,6 +55,8 @@ constexpr FStringView kClosing = "the project is closing";
 constexpr FStringView kUnsaved = "it has unsaved changes: save them first, or revert them";
 // How somebody goes on with an operation that cannot.
 constexpr FStringView kWayOut = "\"Retry\" or \"Abandon\" in the Asset problems panel";
+constexpr FStringView kWaysOn =
+	"\"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" leaves everything as it is";
 // How many rebuilds a command has the build service know of at a time.
 constexpr size_t kMaxRebuildsAtOnce = 32u;
 // How long a plan waits for the files that the registry still reads: whoever asked sees nothing before it is made.
@@ -237,6 +239,7 @@ struct Ticket_T
 	std::vector<bool> FileSteps;   // of the operation that runs: which of its steps are a file that a person counts
 	uint32 FilesBefore = 0u;       // of the operations before it
 	bool bGivenUp = false;         // an operation of it was planned over changing files, or stopped halfway
+	bool bAsksPerson = false;      // it stopped because of the version control system: its first problem says it all
 	std::vector<SAssetOp> Inverses;
 	FString Remark;           // said after its success
 	bool bHasEntry = false;   // in the history
@@ -2279,8 +2282,13 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		Ticket.bGivenUp = Ticket.bGivenUp || Outcome.State != AssetOpState_E::Refused;
 		std::vector<SDiagnostic>& problems = Ticket.Outcome.Problems;
 		const bool bHasError = std::ranges::any_of(Outcome.Problems, IsError);
+		Ticket.bAsksPerson = Outcome.State == AssetOpState_E::Unfinished && Outcome.Report.bAsksPerson;
 		for (const SDiagnostic& problem : Outcome.Problems)
 		{
+			if (Ticket.bAsksPerson && problem.Severity == ESeverity::Info)
+			{
+				continue;   // the ways on, with those of a console: the remark has them for an editor
+			}
 			// A file that somebody saved meanwhile is no error to the writer, but the command has not done its work.
 			problems.push_back(problem);
 			problems.back().Severity = bHasError ? problem.Severity : ESeverity::Error;
@@ -2296,7 +2304,9 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		if (Outcome.State == AssetOpState_E::Unfinished)
 		{
-			Ticket.Remark = FString::Format(". It stopped halfway: choose {}", kWayOut);
+			Ticket.Remark = Ticket.bAsksPerson
+				? FString::Format(". {}", kWaysOn)
+				: FString::Format(". It stopped halfway: choose {}", kWayOut);
 		}
 	}
 
@@ -3151,7 +3161,9 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			return;
 		}
 		outcome.State = Ticket.bGivenUp ? AssetCommandState_E::NotApplied : AssetCommandState_E::Refused;
-		outcome.Text = FString::Format("{}: {}", DescribeFailure(Ticket), DescribeProblem(outcome.Problems.front()));
+		outcome.Text = Ticket.bAsksPerson
+			? outcome.Problems.front().Message
+			: FString::Format("{}: {}", DescribeFailure(Ticket), DescribeProblem(outcome.Problems.front()));
 		if (Ticket.Command.Kind == AssetCommandKind_E::Save && outcome.FilesTotal > 1u)
 		{
 			outcome.Text += FString::Format(" ({} of {} files)", errors, outcome.FilesTotal);

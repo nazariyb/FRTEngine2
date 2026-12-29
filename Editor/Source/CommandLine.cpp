@@ -136,6 +136,10 @@ void CommandLine_T::ShowDetails (const assets::AssetCommands_T& Commands) const
 	dialog.Text = Status.Text;
 	for (const SDiagnostic& problem : Commands.GetOutcome(Status.Ticket).Problems)
 	{
+		if (problem.Subject.IsEmpty() && Status.Text.View().StartsWith(problem.Message))
+		{
+			continue;   // it is about no file, and the text has it
+		}
 		assets::PlanChoice_D& line = dialog.Lines.emplace_back();
 		line.Subject = problem.Subject;
 		line.Refusal = problem.Message;

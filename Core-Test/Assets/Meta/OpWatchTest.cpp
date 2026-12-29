@@ -3,6 +3,7 @@
 // OpBesideGitTest.cpp has the same with the real git, which does what it does.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -353,7 +354,15 @@ TEST_F(OpWatchTest_T, FilesThatWereTakenAwayStopTheOperationWhereItIs)
 	EXPECT_TRUE(Report.bAsksPerson);
 	EXPECT_FALSE(Report.bRefusedByVcs);
 	EXPECT_EQ(Report.StepsRun, 4u);
-	EXPECT_NE(Report.WhyUnfinished.Find("Git changed files"), FStringView::NotFound) << Report.WhyUnfinished.CStr();
+	EXPECT_EQ(
+		Report.WhyUnfinished,
+		"Git changed files while they were being moved. 1 of 8 files is in BulkA, 1 that Git had removed was put back, 7 are "
+		"in Git's stash");
+	EXPECT_EQ(Report.PutBack, std::vector<FString> { "/Project/BulkA/3.txt" });
+	ASSERT_EQ(Report.PutAway.size(), 7u);
+	EXPECT_TRUE(std::ranges::contains(Report.PutAway, FString("/Project/BulkA/0.txt")));
+	EXPECT_TRUE(std::ranges::contains(Report.PutAway, FString("/Project/Bulk/7.txt"))) << "it had not moved yet";
+	EXPECT_TRUE(Report.Gone.empty());
 
 	// Nobody but a person goes on with it: no start, and no later operation.
 	Provider.OnFile = nullptr;
@@ -695,6 +704,17 @@ TEST_F(OpWatchTest_T, AFilePutInThePlaceOfALostOneIsNotWrittenOver)
 	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
 	EXPECT_STREQ(Tree->Read(GetPath("BulkA", 2u)).CStr(), "чужий");
 	EXPECT_TRUE(Report.bAsksPerson);
+}
+
+TEST_F(OpWatchTest_T, AMoveThatFailsNamesTheFileAsAPersonKnowsIt)
+{
+	const HeldFile_T held(Tree->Abs(GetPath("Bulk", 5u)));
+	const SVcsResult result = Run(MakeMoves());
+	EXPECT_NE(result.Error, EVcsError::None);
+	EXPECT_NE(result.Message.Find("'/Project/Bulk/5.txt'"), FStringView::NotFound) << result.Message.CStr();
+	EXPECT_EQ(result.Message.Find(FString::FromPath(Tree->Tree.ProjectDir())), FStringView::NotFound)
+		<< result.Message.CStr();
+	EXPECT_STREQ(Where().CStr(), "OOOOOOOO");
 }
 
 TEST_F(OpWatchTest_T, SecondNamesGoWithTheUndoOfTheOperation)

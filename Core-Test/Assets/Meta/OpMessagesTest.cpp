@@ -1,0 +1,126 @@
+// What a person reads of an operation that did not simply go well: in the line of the commands, in its details, and in the
+// Asset problems panel. In plain words, with numbers, with mount paths and no path of the disk, and with what to do now.
+#include <gtest/gtest.h>
+
+#include "BuildConfig.h"
+
+#if FRT_WITH_DEV_TOOLS
+#include <filesystem>
+#include <vector>
+
+#include "Assets/Vcs/RecordingVcsProvider.h"
+#include "FileCommandsTestUtils.h"
+#include "TestCommon.h"
+
+#include "Assets/Meta/ProblemList.h"
+#include "Platform/FileSystem.h"
+
+using namespace frt;
+using namespace frt::assets;
+using namespace frt::test::files;
+
+
+namespace
+{
+constexpr FStringView kFrom = "/Project/Зброя";   // three assets and their metas
+constexpr FStringView kTo = "/Project/Каміння";
+
+// The Moves that the provider was given, one file each: where it was and where it went.
+std::vector<test::CRecordingVcsProvider::SCall> GetMoves (const FileWorld_T& World)
+{
+	std::vector<test::CRecordingVcsProvider::SCall> moves = World.Tree.Vcs.GetCalls();
+	std::erase_if(moves, [] (const test::CRecordingVcsProvider::SCall& Call) { return Call.Name != "Move"; });
+	return moves;
+}
+
+uint32 CountFilesIn (const FileWorld_T& World, FStringView Folder)
+{
+	uint32 count = 0u;
+	for (const auto& [path, bytes] : World.Capture())
+	{
+		count += path.View().StartsWith(Folder) && !path.View().EndsWith('/') ? 1u : 0u;
+	}
+	return count;
+}
+
+// A command of the version control system that has taken away the file that moved first, when the fourth is about to go.
+void TakeTheFirstAway (FileWorld_T& World)
+{
+	World.Tree.Vcs.ClearCalls();
+	World.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 1u, 60000u });
+	World.Tree.Vcs.SetBetweenMoves([&World] (size_t File)
+	{
+		if (File == 3u)
+		{
+			platform::RemoveFile(GetMoves(World).front().Files[1].ToPath());
+			World.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 2u, 60000u });
+		}
+	});
+}
+}
+
+
+TEST(OpMessagesTest, WhatTheVersionControlSystemStoppedSaysWhereTheFilesAreAndWhatToDo)
+{
+	FileWorld_T world("Слова");
+	world.WriteProject();
+	world.Open();
+	TakeTheFirstAway(world);
+	const AssetCommandOutcome_D outcome = world.Run(MakeCommand(AssetCommandKind_E::Move, { OfPath(kFrom, kTo) }));
+	world.Tree.Vcs.SetBetweenMoves(nullptr);
+	EXPECT_EQ(outcome.State, AssetCommandState_E::NotApplied);
+	EXPECT_EQ(
+		outcome.Text,
+		"Recording changed files while they were being moved. 3 of 6 files are in Каміння, 1 that Recording had removed was "
+		"put back. \"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" leaves everything as it "
+		"is");
+	EXPECT_EQ(world.Commands->GetStatus().Text, outcome.Text);
+	EXPECT_EQ(CountFilesIn(world, kTo), 3u);
+	EXPECT_EQ(CountFilesIn(world, kFrom), 3u);
+
+	ASSERT_EQ(outcome.Problems.size(), 2u) << FileWorld_T::Describe(outcome).CStr();
+	EXPECT_TRUE(outcome.Problems[1].Subject.View().StartsWith(kTo)) << outcome.Problems[1].Subject.CStr();
+	EXPECT_EQ(outcome.Problems[1].Message, "it had been removed, and was put back");
+
+	const std::vector<SProblemEntry> lines = ListUnfinishedOperations(*world.Registry->GetRepairs());
+	ASSERT_EQ(lines.size(), 1u);
+	EXPECT_EQ(
+		lines[0].Problem.Message,
+		"Recording changed files of a move. The move of /Project/Зброя to /Project/Каміння (6 files) is not finished: "
+		"Recording changed files while they were being moved. 3 of 6 files are in Каміння, 1 that Recording had removed was "
+		"put back. \"Retry\" goes on with what is there now, \"Abandon\" leaves everything as it is");
+
+	SAssetCommand retry = MakeCommand(AssetCommandKind_E::RetryOperation, { OfPath(lines[0].Problem.Subject) });
+	const AssetCommandOutcome_D retried = world.Run(std::move(retry));
+	EXPECT_EQ(retried.State, AssetCommandState_E::Applied) << FileWorld_T::Describe(retried).CStr();
+	EXPECT_EQ(CountFilesIn(world, kTo), 6u);
+	EXPECT_EQ(CountFilesIn(world, kFrom), 0u);
+	EXPECT_TRUE(ListUnfinishedOperations(*world.Registry->GetRepairs()).empty());
+}
+
+TEST(OpMessagesTest, ARetryThatIsStoppedAgainSaysTheSame)
+{
+	FileWorld_T world("Знову");
+	world.WriteProject();
+	world.Open();
+	TakeTheFirstAway(world);
+	(void)world.Run(MakeCommand(AssetCommandKind_E::Move, { OfPath(kFrom, kTo) }));
+	world.Tree.Vcs.ClearCalls();
+	world.Tree.Vcs.SetBetweenMoves([&world] (size_t File)
+	{
+		if (File == 1u)
+		{
+			platform::RemoveFile(GetMoves(world).front().Files[1].ToPath());
+			world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 3u, 60000u });
+		}
+	});
+	const AssetCommandOutcome_D retried =
+		world.Run(MakeCommand(AssetCommandKind_E::RetryOperation, { OfPath("/Project") }));
+	EXPECT_EQ(retried.State, AssetCommandState_E::NotApplied);
+	EXPECT_EQ(
+		retried.Text,
+		"Recording changed files while they were being moved. 4 of 6 files are in Каміння, 1 that Recording had removed was "
+		"put back. \"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" leaves everything as it "
+		"is");
+}
+#endif

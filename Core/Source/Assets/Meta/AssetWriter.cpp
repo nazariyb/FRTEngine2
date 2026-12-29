@@ -353,6 +353,16 @@ private:
 };
 
 
+// What a provider says of Path, which it knows as the disk does, with the name that a person knows.
+void NameByMountPath (FString& Message, const std::filesystem::path& Path, const FString& MountPath)
+{
+	if (const FString disk = Path.empty() ? FString() : ToDisplayText(FString::FromPath(Path));
+		!disk.IsEmpty() && Message.Contains(disk))
+	{
+		Message = Message.Replace(disk, ToDisplayText(MountPath));
+	}
+}
+
 template <typename T>
 void AddToBatch (std::vector<SProviderBatch<T>>& Batches, IVcsProvider* Provider, T Item)
 {
@@ -1003,10 +1013,12 @@ SVcsResult CAssetWriter::CheckNothingStops (const SPlan& Plan, FStringView Verb)
 		FString error;
 		if (!held.empty() && Exists(held) && !platform::CanOpenForDelete(held, &error))
 		{
+			const FString& path = bMove || bTrash ? step.Path : GetWriteTarget(step);
+			error = ToDisplayText(error);
+			NameByMountPath(error, held, path);
 			return Failure(FString::Format(
 				"cannot {} '{}': another program holds it, or it may not be changed ({})",
-				bMove ? "move" : bTrash ? "delete" : "write",
-				ToDisplayText(bMove || bTrash ? step.Path : GetWriteTarget(step)), ToDisplayText(error)));
+				bMove ? "move" : bTrash ? "delete" : "write", ToDisplayText(path), error));
 		}
 		if (bTrash && Exists(held))
 		{
@@ -1071,6 +1083,13 @@ SVcsResult CAssetWriter::CheckOutPlanned (const SPlan& Plan, SAssetWriteReport& 
 		if (result.Error != EVcsError::None)
 		{
 			Report.bRefusedByVcs = true;
+			for (const FString& path : Plan.CheckOut)
+			{
+				std::filesystem::path absolute;
+				IVcsProvider* provider = nullptr;
+				NameByMountPath(
+					result.Message, Resolve(path, absolute, provider) ? absolute : std::filesystem::path(), path);
+			}
 			return result;
 		}
 	}
@@ -1166,6 +1185,11 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 		}
 		if (result.Error != EVcsError::None)
 		{
+			for (size_t step = index; step < end; ++step)
+			{
+				NameByMountPath(result.Message, Plan.Steps[step].From, steps[step].Path);
+				NameByMountPath(result.Message, Plan.Steps[step].To, steps[step].ToPath);
+			}
 			return result;
 		}
 		if (!bMovesOrTrashes && done != AssetStepResult_E::Skipped)
@@ -1217,10 +1241,30 @@ SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayW
 	{
 		return Failure("this process ends");   // nobody has touched its files: the next one goes on
 	}
-	const FString why = watch.GetStop() == WatchStop_E::Changed
-		? FString::Format("{} changed files while they were being moved", name)
-		: FString::Format("{} is changing files, and has not come to an end", name);
-	if ((bReplay || Report.bChangedDisk) && (bMayWait || watch.GetStop() == WatchStop_E::Changed))
+	VcsStop_D stop;
+	stop.Vcs = FString(name);
+	stop.bChanged = watch.GetStop() == WatchStop_E::Changed;
+	stop.Done = watch.FindDone();
+	if (stop.bChanged)
+	{
+		std::vector<size_t> putAway = watch.GetPutAway();
+		std::vector<size_t> gone = watch.GetGone();
+		watch.AddTakenSources(putAway, gone);
+		const auto list = [&] (const std::vector<size_t>& Steps, std::vector<FString>& Out)
+		{
+			for (const size_t step : Steps)
+			{
+				const SAssetOpStep& taken = Plan.Entry.Op.Steps[step];
+				Out.push_back(watch.IsDone(step) && !taken.ToPath.IsEmpty() ? taken.ToPath : taken.Path);
+			}
+			return Out.size();
+		};
+		stop.PutBack = list(watch.GetPutBack(), Report.PutBack);
+		stop.PutAway = list(putAway, Report.PutAway);
+		stop.Gone = list(gone, Report.Gone);
+	}
+	const FString why = DescribeStoppedOp(Plan.Entry.Op, stop);
+	if ((bReplay || Report.bChangedDisk) && (bMayWait || stop.bChanged))
 	{
 		Report.bAsksPerson = true;
 		FString error;
@@ -1495,6 +1539,7 @@ SVcsResult CAssetWriter::ExecuteMovesOrTrashes (
 			++Report.StepsRun;
 		}
 	}
+
 	Report.bRefusedByVcs = Report.bRefusedByVcs || (refusal.Error != EVcsError::None && !bStopped);
 	return refusal;
 }

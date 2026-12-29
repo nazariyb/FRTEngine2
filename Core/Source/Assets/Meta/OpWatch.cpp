@@ -530,6 +530,43 @@ void OpWatch_T::BringBack (const std::vector<size_t>& Lost)
 	}
 }
 
+std::vector<bool> OpWatch_T::FindDone () const
+{
+	std::vector<bool> done(Steps.size(), false);
+	for (size_t index = 0u; index < Steps.size(); ++index)
+	{
+		done[index] = States[index].bDone
+			&& (!MakesFile(*Steps[index].Step) || Steps[index].Provider == nullptr
+				|| StatFile(GetTarget(index)).has_value());
+	}
+	return done;
+}
+
+void OpWatch_T::AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<size_t>& InOutGone) const
+{
+	for (const Seen_D& seen : Providers)
+	{
+		std::vector<size_t> taken;
+		std::vector<FString> files;
+		for (size_t index = 0u; index < Steps.size(); ++index)
+		{
+			if (Steps[index].Provider == seen.Provider && !States[index].bDone && States[index].Source.has_value()
+				&& !StatFile(Steps[index].From).has_value())
+			{
+				taken.push_back(index);
+				files.push_back(FString::FromPath(Steps[index].From));
+			}
+		}
+		std::vector<bool> held;
+		(void)seen.Provider->FindPutAway(files, Since, held);   // that it does not say was told of with those that were moved
+		held.resize(files.size(), false);
+		for (size_t at = 0u; at < taken.size(); ++at)
+		{
+			(held[at] ? InOutPutAway : InOutGone).push_back(taken[at]);
+		}
+	}
+}
+
 // The file that Step had moved or made, at the place where it wanted it, never over another one.
 bool OpWatch_T::GiveBack (size_t Step)
 {

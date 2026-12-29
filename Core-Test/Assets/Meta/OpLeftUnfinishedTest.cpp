@@ -347,3 +347,87 @@ TEST(OpSummaryTest, AnOperationIsNamedByWhatAPersonKnows)
 		EXPECT_EQ(DescribeOpAsCommand(op), one.Command);
 	}
 }
+
+TEST(OpSummaryTest, WhereTheFilesOfAStoppedOperationAreIsSaidInNumbers)
+{
+	std::vector<SAssetOpStep> moves { PathStep(EAssetOpStep::MakeFolder, "/Project/B") };
+	std::vector<SAssetOpStep> trashes;
+	for (const FStringView name : { "1", "2", "3", "4" })
+	{
+		const FString from = FString::Format("/Project/A/{}.png", name);
+		moves.push_back(FileStep(EAssetOpStep::Move, from, "x", FString::Format("/Project/B/{}.png", name)));
+		trashes.push_back(FileStep(EAssetOpStep::Trash, from, "x"));
+	}
+	moves.push_back(PathStep(EAssetOpStep::RemoveEmptyFolder, "/Project/A"));
+	const SAssetOp move = MakeOp(moves);
+	const SAssetOp rename = MakeOp({
+		FileStep(EAssetOpStep::Move, "/Project/Rock.png", "x", "/Project/Stone.png"),
+		FileStep(EAssetOpStep::Move, "/Project/Rock.png.meta", "x", "/Project/Stone.png.meta")
+	});
+	const SAssetOp trash = MakeOp(trashes);
+	const SAssetOp write = MakeOp({ WriteStep("/Project/x.frt", "x"), WriteStep("/Project/x.frt.meta", "x") });
+	const struct
+	{
+		const SAssetOp& Op;
+		VcsStop_D Stop;
+		FStringView Said;
+	} cases[] = {
+		{
+			move,
+			{ "Git", true, { true, true, true, true, false, false }, 2u, 0u, 0u },
+			"Git changed files while they were being moved. 3 of 4 files are in B, 2 that Git had removed were put back"
+		},
+		{
+			move,
+			{ "Git", true, { true, true, false, false, false, false }, 1u, 2u, 1u },
+			"Git changed files while they were being moved. 1 of 4 files is in B, 1 that Git had removed was put back, 2 are "
+			"in Git's stash, 1 is gone"
+		},
+		{
+			move,
+			{ "Git", true, { true, false, false, false, false, false }, 0u, 0u, 3u },
+			"Git changed files while they were being moved. 0 of 4 files are in B, 3 are gone"
+		},
+		{
+			rename,
+			{ "Git", true, { true, false }, 0u, 0u, 0u },
+			"Git changed files while they were being moved. 1 of 2 files is moved"
+		},
+		{
+			trash,
+			{ "Git", true, { true, true, false, false }, 0u, 1u, 0u },
+			"Git changed files while they were being deleted. 2 of 4 files are deleted, 1 is in Git's stash"
+		},
+		{
+			write,
+			{ "Git", true, { true, false }, 0u, 0u, 0u },
+			"Git changed files while they were being written. 1 of 2 files is written"
+		},
+		{
+			move,
+			{ "Git", false, { true, true, false, false, false, false }, 0u, 0u, 0u },
+			"Git is changing files, and has not come to an end. 1 of 4 files is in B"
+		},
+		{ move, { "Git", false, {}, 0u, 0u, 0u }, "Git is changing files, and has not come to an end" },
+	};
+	for (const auto& one : cases)
+	{
+		EXPECT_EQ(DescribeStoppedOp(one.Op, one.Stop), one.Said);
+	}
+
+	// Beside "Retry" and "Abandon" the panel has room for so many characters at the width that it opens with.
+	constexpr uint32 kRoom = 29u;
+	const std::pair<FString, FStringView> rows[] = {
+		{ DescribeStoppedOp(move, cases[0].Stop), "Git changed files of a move" },
+		{ DescribeStoppedOp(move, cases[6].Stop), "Git got in the way of a move" },
+		{ "the files that it had moved are back at their old place", "Files of a move are back" },
+		{ "files that it had moved are gone", "Files of a move are gone" },
+	};
+	for (const auto& [why, row] : rows)
+	{
+		const FString text = DescribeWaitingOpInPanel(move, why);
+		EXPECT_EQ(text.View().SplitFirst(". ").Left, row);
+		EXPECT_LE(row.Len(), kRoom);
+		EXPECT_TRUE(text.View().Contains(why)) << text.CStr();
+	}
+}

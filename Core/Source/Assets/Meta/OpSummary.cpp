@@ -1,6 +1,7 @@
 #include "Assets/Meta/OpSummary.h"
 
 #include <optional>
+#include <utility>
 
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Registry/RegistryTypes.h"
@@ -23,11 +24,20 @@ enum class OpSummaryKind_E : uint8
 struct OpSummary_D
 {
 	OpSummaryKind_E Kind = OpSummaryKind_E::Other;
-	FString From;         // the one asset or folder, or the folder that several things are in
-	FString To;           // of a move: what From becomes, or the folder that they go to
-	size_t Things = 0u;   // 1: From and To are its own paths
+	FString From;           // the one asset or folder, or the folder that several things are in
+	FString To;             // of a move: what From becomes, or the folder that they go to
+	size_t Things = 0u;     // 1: From and To are its own paths
+	bool bFolder = false;   // and it is a folder
 	size_t Files = 0u;
 };
+
+
+// What a journal keeps of why an op stopped: the words by which a row finds a shorter sentence for it.
+constexpr FStringLiteral kChangedFiles = " changed files while they were being ";
+constexpr FStringLiteral kStillChanging = " is changing files, and has not come to an end";
+constexpr FStringLiteral kWaysOn =
+	"\"Retry\" in the Asset problems panel, or \"assets fix --retry\", goes on with what is there "
+	"now; \"Abandon\", or \"assets fix --abandon\", leaves everything as it is";
 
 
 // The last folder that both are in; Path itself where Folder is empty.
@@ -111,6 +121,7 @@ struct OpSummary_D
 	if (emptied.contains(from) && (!bMove || bSameNames))
 	{
 		out.Things = 1u;   // the folder, which goes as a whole
+		out.bFolder = true;
 		while (emptied.contains(GetMountPathParent(from)) && (!bMove || GetMountPathLeaf(from) == GetMountPathLeaf(to)))
 		{
 			from = FString(GetMountPathParent(from));
@@ -129,6 +140,23 @@ struct OpSummary_D
 [[nodiscard]] FString CountFiles (size_t Files)
 {
 	return Files == 1u ? FString("1 file") : FString::Format("{} files", Files);
+}
+
+[[nodiscard]] FString DescribeOpAtStart (const SAssetOp& Op)
+{
+	return FString::Format("T{}", DescribeOp(Op).View().RightChop(1u));
+}
+
+// Whether a file of Step is one of those that OpSummary_D::Files counts.
+[[nodiscard]] bool IsCounted (OpSummaryKind_E Kind, EAssetOpStep Step)
+{
+	switch (Kind)
+	{
+		case OpSummaryKind_E::Move: return Step == EAssetOpStep::Move;
+		case OpSummaryKind_E::Delete: return Step == EAssetOpStep::Trash;
+		case OpSummaryKind_E::Other: break;
+	}
+	return Step != EAssetOpStep::MakeFolder && Step != EAssetOpStep::RemoveEmptyFolder;
 }
 }
 
@@ -173,11 +201,87 @@ FString DescribeOpAsCommand (const SAssetOp& Op)
 
 FString DescribeWaitingOp (const SAssetOp& Op, FStringView Why)
 {
-	FString what = DescribeOp(Op);
-	what = FString::Format("T{}", what.View().RightChop(1u));
+	return FString::Format("{} is not finished: {}. {}", DescribeOpAtStart(Op), Why, kWaysOn);
+}
+
+FString DescribeWaitingOpInPanel (const SAssetOp& Op, FStringView Why)
+{
+	const OpSummaryKind_E kind = Summarize(Op).Kind;
+	const FStringView what = kind == OpSummaryKind_E::Move ? "a move"
+		: kind == OpSummaryKind_E::Delete ? "a deletion"
+		: "an operation";
+	const FString row = Why.Contains(kChangedFiles)
+			? FString::Format("{} changed files of {}", Why.SplitFirst(kChangedFiles).Left, what)
+		: Why.Contains(kStillChanging)
+			? FString::Format("{} got in the way of {}", Why.SplitFirst(kStillChanging).Left, what)
+		: FString::Format("Files of {} are {}", what, Why.EndsWith(" gone") ? "gone" : "back");
 	return FString::Format(
-		"{} is not finished: {}. \"Retry\" in the Asset problems panel, or \"assets fix --retry\", goes on with what is there "
-		"now; \"Abandon\", or \"assets fix --abandon\", leaves everything as it is",
-		what, Why);
+		"{}. {} is not finished: {}. \"Retry\" goes on with what is there now, \"Abandon\" leaves everything as it is",
+		row, DescribeOpAtStart(Op), Why);
+}
+
+FString DescribeStoppedOp (const SAssetOp& Op, const VcsStop_D& Stop)
+{
+	const OpSummary_D summary = Summarize(Op);
+	size_t done = 0u;
+	for (size_t step = 0u; step < Op.Steps.size() && step < Stop.Done.size(); ++step)
+	{
+		done += Stop.Done[step] && IsCounted(summary.Kind, Op.Steps[step].Kind) ? 1u : 0u;
+	}
+	const FStringView verb = summary.Kind == OpSummaryKind_E::Move ? "moved"
+		: summary.Kind == OpSummaryKind_E::Delete ? "deleted"
+		: "written";
+	const auto are = [] (size_t Count, FStringView One, FStringView Several) { return Count == 1u ? One : Several; };
+	FString text = Stop.bChanged ? FString::Format("{}{}{}", Stop.Vcs, kChangedFiles, verb) : Stop.Vcs + kStillChanging;
+	if (done + Stop.PutBack + Stop.PutAway + Stop.Gone == 0u)
+	{
+		return text;   // nothing has happened to a file
+	}
+	text.AppendFormat(
+		". {} of {} {} {}", done, CountFiles(summary.Files), are(done, "is", "are"),
+		summary.Kind == OpSummaryKind_E::Move && (summary.bFolder || summary.Things > 1u)
+			? FString::Format("in {}", unicode::ToDisplayText(GetMountPathLeaf(summary.To)))
+			: FString(verb));
+	if (Stop.PutBack != 0u)
+	{
+		text.AppendFormat(
+			", {} that {} had removed {} put back", Stop.PutBack, Stop.Vcs, are(Stop.PutBack, "was", "were"));
+	}
+	if (Stop.PutAway != 0u)
+	{
+		text.AppendFormat(", {} {} in {}'s stash", Stop.PutAway, are(Stop.PutAway, "is", "are"), Stop.Vcs);
+	}
+	if (Stop.Gone != 0u)
+	{
+		text.AppendFormat(", {} {} gone", Stop.Gone, are(Stop.Gone, "is", "are"));
+	}
+	return text;
+}
+
+std::vector<SDiagnostic> ListStoppedOp (const SAssetWriteReport& Report)
+{
+	std::vector<SDiagnostic> problems;
+	const auto add = [&problems] (ESeverity Severity, FString Message, const FString& Subject = {})
+	{
+		SDiagnostic& problem = problems.emplace_back();
+		problem.Severity = Severity;
+		problem.Subject = Subject;
+		problem.Message = std::move(Message);
+	};
+	add(ESeverity::Error, Report.WhyUnfinished);
+	add(ESeverity::Info, FString(kWaysOn));
+	const std::pair<const std::vector<FString>&, FStringView> lists[] = {
+		{ Report.PutBack, "it had been removed, and was put back" },
+		{ Report.PutAway, "it is in the stash" },
+		{ Report.Gone, "it is gone" }
+	};
+	for (const auto& [files, what] : lists)
+	{
+		for (const FString& file : files)
+		{
+			add(ESeverity::Warning, FString(what), file);
+		}
+	}
+	return problems;
 }
 }

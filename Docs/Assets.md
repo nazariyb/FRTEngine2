@@ -3487,7 +3487,10 @@ a crash the next start finishes the operation; each step can run twice without h
   stash. So the operation looks at git before each file. While git is at work it waits, for half a minute at most. If its
   files are as it left them afterwards, it goes on without a word: most often it was only the `git status` of a code
   editor. If git has changed them, it stops where it is. It moves nothing back, and nothing goes on with it by itself:
-  "Retry" goes on with what is there then, "Abandon" ends it. No file is lost: one that git deleted without having it
+  "Retry" goes on with what is there then, "Abandon" ends it. The line of the commands says in numbers what is where ("Git
+  changed files while they were being moved. 149 of 400 files are in RockX, 5 that Git had removed were put back"), "Details"
+  has the names of the files that git took, and the row in the Asset problems panel begins with a sentence that fits a narrow
+  panel ("Git changed files of a move"). No file is lost: one that git deleted without having it
   gets its place back from a second name that every moved file has in `Local/Assets/Undo/<operation>/`, and what is in the
   stash comes back with `git stash pop`. If git was at work within the last second before an operation, or during it, the
   operation waits at its end until git has been quiet for a second. What this cannot cover: a disk without second names

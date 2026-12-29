@@ -244,6 +244,8 @@ struct UnfinishedOp_D
 	// SubmitRetry's and SubmitAbandon's. Invalid where the log cannot be read: a newer engine's, which stays, or a damaged one,
 	// which only SubmitAbandon ends.
 	SGuid Id;
+	// Empty where the log cannot be read; Why has the reason. An op that waits for a person (CAssetWriter::GetWhyItWaits) has none either, since
+	// Why says all of it then, the sentence for a narrow row first (DescribeWaitingOpInPanel).
 	FString Verb;
 	FString Why;
 	uint64 Ticket = 0u;   // SubmitOp's; 0: a repair, or an earlier process's

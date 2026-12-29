@@ -11,6 +11,7 @@
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/AssetCommandPlanners.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/OpSummary.h"
 #include "Assets/Meta/OpUndo.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Platform/FileSystem.h"
@@ -159,6 +160,11 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op, bool bKeepsUn
 			// Done all the same: the files are right and stay, and the person adds them.
 			result.Problems.push_back(MakeNotAddedProblem(*Writer.GetMounts(), result.Op.Verb, result.Report));
 		}
+		return result;
+	}
+	if (result.Report.bLeftUnfinished && result.Report.bAsksPerson)
+	{
+		result.Problems = ListStoppedOp(result.Report);
 		return result;
 	}
 	const FStringView subject = result.Op.Steps.empty() ? FStringView() : GetSubjectAsset(result.Op.Steps.front().Path);

@@ -91,6 +91,10 @@ public:
 	[[nodiscard]] const std::vector<size_t>& GetPutBack () const noexcept { return PutBack; }
 	[[nodiscard]] const std::vector<size_t>& GetPutAway () const noexcept { return PutAway; }
 	[[nodiscard]] const std::vector<size_t>& GetGone () const noexcept { return Gone; }
+	// The steps whose work is there now.
+	[[nodiscard]] std::vector<bool> FindDone () const;
+	// Adds to the two the steps that were not done yet and whose file is not there any more.
+	void AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<size_t>& InOutGone) const;
 
 private:
 	struct State_D
