@@ -2889,6 +2889,12 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		{
 			return;
 		}
+		// While an operation writes, a scan would find a part of it: files gone from where they were, and what came for them
+		// not looked for yet. The operation asks for all its folders at its end, and the scans are put in order then.
+		if (Repairs != nullptr && Repairs->GetRunningOp().Ticket != 0u)
+		{
+			return;
+		}
 		for (uint32 index = 0u; index < MountQueues.size(); ++index)
 		{
 			SMountQueue& queue = MountQueues[index];

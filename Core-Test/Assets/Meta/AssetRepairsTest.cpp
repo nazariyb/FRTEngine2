@@ -4028,6 +4028,57 @@ TEST(AssetRepairs, AnOpThatMovesManyFilesLeavesNoRevisionWithoutThem)
 	}
 }
 
+/**
+ * What the file watcher tells of an operation that still writes: a scan of a folder that a part of the files left. It waits for
+ * the operation, which asks for the folders where they went, and those come first.
+ */
+TEST(AssetRepairs, AScanWaitsForTheOpThatMovesFilesOutOfItsFolder)
+{
+	CRepairTree tree("Під час переміщення");
+	WritePair(tree, "А/a.png", GuidA);
+	WritePair(tree, "А/b.png", GuidB, 5u);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	const uint64 before = rig.Registry->GetRevision();
+	std::atomic<bool> bMoved = false;
+	std::atomic<bool> bGo = false;
+	rig.Vcs.SetAfterNextMove([&bMoved, &bGo]
+	{
+		bMoved = true;
+		for (uint32 i = 0u; !bGo && i < 30'000u; ++i)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	});
+	Told_T told;
+	(void)rig.Repairs().SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+	{
+		SAssetOp first = MakePairMove(tree, "/Project/А/a.png", "/Project/Б/a.png");
+		SAssetOp second = MakePairMove(tree, "/Project/А/b.png", "/Project/Б/b.png");
+		std::move(second.Steps.begin(), second.Steps.end(), std::back_inserter(first.Steps));
+		return MakeQueueOp("move", std::move(first.Steps));
+	}));
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		(void)rig.Repairs().WaitForOps(0.01);
+		return bMoved.load();
+	}));
+	const FString left[] = { "/Project/А" };
+	EXPECT_FALSE(rig.Registry->ScanPathsSynchronous(left, 0.5)) << "the operation still writes";
+	EXPECT_EQ(rig.GuidAt("/Project/А/a.png"), MakeGuid(GuidA));
+	EXPECT_EQ(rig.GuidAt("/Project/А/b.png"), MakeGuid(GuidB));
+	bGo = true;
+	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
+	ASSERT_EQ(told.Outcomes.size(), 1u);
+	ASSERT_EQ(told.Outcomes[0].State, AssetOpState_E::Applied) << told.Describe().CStr();
+	rig.Settle();
+	EXPECT_EQ(rig.GuidAt("/Project/Б/a.png"), MakeGuid(GuidA));
+	EXPECT_EQ(rig.GuidAt("/Project/Б/b.png"), MakeGuid(GuidB));
+	const std::vector<FString> guids = { GuidA, GuidB };
+	ExpectNoGap(*rig.Registry, before, guids);
+}
+
 // The same of an operation that stopped halfway, when the next one finishes it first.
 TEST(AssetRepairs, AnOpThatFinishesAnotherLeavesNoRevisionWithoutItsFiles)
 {
