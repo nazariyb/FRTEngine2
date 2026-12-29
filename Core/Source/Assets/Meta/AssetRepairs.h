@@ -160,8 +160,11 @@ struct SAssetRepairsStats
 // What became of an operation that was queued (CAssetRepairs::SubmitOp).
 enum class AssetOpState_E : uint8
 {
-	Applied,      // done; Report.Results say of each step whether it ran
-	Refused,      // its plan or start was refused, and Problems say why; an earlier run may have written a part (Inverses)
+	Applied,   // done; Report.Results say of each step whether it ran
+	// Its plan or its start was refused, or its run failed before it changed a file, and Problems say why. A part may be
+	// written all the same: by an earlier run (Inverses), or by an undo that had stopped halfway, was asked for again and
+	// stopped again: that one is still in the journal, and Inverses are empty.
+	Refused,
 	NotApplied,   // a file was not as planned, each time that it was planned: some of it is written where Inverses say so
 	Unfinished,   // it stopped halfway and is left in the journal. Its end is told once more, when somebody finishes it
 	Abandoned     // it was ended where it stood (SubmitAbandon)
