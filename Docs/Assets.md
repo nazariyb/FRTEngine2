@@ -1477,8 +1477,9 @@ less, because a package holds less.
   `BuildState.log` and `BuildJournal.log`; read-only, guest and scripted runs keep their additions in memory.
 - **Crashed and failed builds** (decision 54). Every build step appends `B <step>` (with its StaticKey) before it runs and
   `E <step> <result>` after it, so a `B` with no `E` at start-up marks the step crashed: `Ensure` answers Failed with an
-  error naming it until a Retry (`IBuildProvider::Retry`: the Loaded assets window's Retry, `assets build --retry`) or a
-  source change. A guest or read-only run (and `assets status`) reading the journal while the owner is alive (its
+  error naming it until a Retry or a source change. A Retry (`IBuildProvider::Retry`) is "Retry build" in the Content
+  Browser's menu and in the Asset problems panel, the Loaded assets window's Retry, or `assets build --retry`.
+  A guest or read-only run (and `assets status`) reading the journal while the owner is alive (its
   `Owner.lock` names a running process) counts only the `B` lines from before the owner started: a later one without its
   `E` is a step still running there. A failed step writes nothing to the DDC and keeps the last good output and
   locations in service, except the rebuild after a failed read (M9c decision 52, O-MC-1's fix A): when that rebuild
@@ -2810,7 +2811,7 @@ configuration, as every importer does (M12's link check is to keep them out of R
   checked again; a result that changed meanwhile is discarded and the step runs again, and a second discard in a row
   fails it with "the source kept changing while the tool ran".
 - **A request that ended two processes** fails the step with both processes' last lines; the step is then refused for
-  the session, with no process started, until a Retry (`assets build --retry`, the Loaded assets window) or a key change
+  the session, with no process started, until a Retry (in the editor "Retry build", at the problem) or a key change
   (a source edit). It is not recorded in `BuildState`, so the next host start tries once more. A refusal counts in
   `CrashedRefusals`. A tool that cannot start (`IMP010`) fails the step, and `BuildState` does not keep that failure:
   once the tool starts again (a setting changed, the next start) the step exports.
@@ -2935,8 +2936,8 @@ configuration, as every importer does (M12's link check is to keep them out of R
   again. The judgement is the build service's that committed the export (in AssetTool, the service of the resolution,
   which the cook's first target uses): the services of a cook's later targets and of `--verify`'s two cooks, made after
   it, do not carry it, so there such a `.blend` without labels fails as one still waiting for them, and one that kept
-  an earlier export's labels is built from those. A Retry of the `.blend` (`assets build --retry`, the Loaded assets
-  window's Retry) drops the judgement and asks for its Translate step once more: a build of it that is still current
+  an earlier export's labels is built from those. A Retry of the `.blend` ("Crashed and failed builds" lists the ways to
+  ask for one) drops the judgement and asks for its Translate step once more: a build of it that is still current
   (its `BuildState` entry, or a DDC hit) answers without Blender and writes the labels again; otherwise it exports.
 - **A broken meta** (§4.6: a broken meta blocks the import until it is fixed). A `.blend` whose labels are pending, with
   no sub-assets kept, whose meta gave its record's GUID and is broken, with no last good copy (`IsImportBlockedByMeta`:
