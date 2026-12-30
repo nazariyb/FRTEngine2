@@ -3872,7 +3872,7 @@ end. A cook in a terminal is noticed within some seconds.
 | `PATH001`, `PATH002` | `Rename to <name>`, a free one that every platform takes |
 | `IMP010` | "Set Blender location...", once for all files that need it |
 | a failed build | "Retry build", also of a part of a model alone |
-| an operation that did not end | "Retry" or "Abandon" |
+| an operation that did not end | "Retry" or "Abandon". It has one row, which also names the files that wait for it to get their `.meta` or their repair |
 | `META001`-`META009`, `VCS002` | the lifecycle's own repairs: create a meta, restore the verified copy, relink an orphan, rename a meta to its source's case, give a copy a new GUID (with its whole set), keep A alias B, try again what the VCS refused; for a lost meta "create it again" with its GUID or, after a meta swap, a new GUID |
 | `VCS003` | "Check out", which adds the half that is not tracked. Under Git nothing is staged from the editor: the command that adds it is offered to be copied |
 

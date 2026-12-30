@@ -181,8 +181,9 @@ struct ProblemListInputs_D
 // once a record was written, replaced or taken away. RunValidation reads them, and no scan does. Asks the disk: on a worker.
 [[nodiscard]] FRT_CORE_API uint64 FindMigrationsState (const CMountTable& Mounts);
 
-// RunValidation over View with Options, each problem with its asset and type, in RunValidation's order. Reads files and asks
-// the providers: on a worker.
+// RunValidation over View with Options, each problem with its asset and type, in RunValidation's order. Without the files that
+// only wait for an unfinished operation: its own line stands for them all (ListUnfinishedOperations). Reads files and asks the
+// providers: on a worker.
 [[nodiscard]] FRT_CORE_API std::vector<SProblemEntry> ListAssetProblems (
 	const CRegistryView& View,
 	const SValidateOptions& Options);
@@ -349,8 +350,11 @@ struct LastCook_D
 	const CRegistryView& View,
 	const std::filesystem::path& LocalFolder);
 
-// An entry for each operation that Repairs could not finish (GetUnfinishedOps). Owner thread.
-[[nodiscard]] FRT_CORE_API std::vector<SProblemEntry> ListUnfinishedOperations (const CAssetRepairs& Repairs);
+// An entry for each operation that Repairs could not finish (GetUnfinishedOps), with the files of View whose repairs have to
+// wait for it (null: they are not named). Owner thread.
+[[nodiscard]] FRT_CORE_API std::vector<SProblemEntry> ListUnfinishedOperations (
+	const CAssetRepairs& Repairs,
+	const CRegistryView* View = nullptr);
 
 
 // ---------------- External tools ----------------

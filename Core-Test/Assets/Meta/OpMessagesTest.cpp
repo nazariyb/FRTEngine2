@@ -433,6 +433,24 @@ TEST(OpMessagesTest, WhatAnOperationThatWaitsHeldUpIsDoneWhenItIsOver)
 		world.Settle();   // what was refused in one run is said by the next
 		EXPECT_TRUE(isHeldUp());
 		EXPECT_FALSE(platform::Stat(meta).has_value());
+
+		// The list has one row for it all: the operation's own, which names who waits.
+		const std::shared_ptr<const CRegistryView> view = world.Registry->Acquire();
+		const auto list = [&world, &view]
+		{
+			return ListAssetProblems(*view, MakeProblemListOptions(*world.Registry, nullptr, nullptr));
+		};
+		EXPECT_TRUE(std::ranges::none_of(
+			list(), [] (const SProblemEntry& Entry) { return Entry.Problem.Subject.Contains("Нова.png"); }));
+		const CAssetRepairs& repairs = *world.Registry->GetRepairs();
+		const std::vector<SProblemEntry> operations = ListUnfinishedOperations(repairs, view.get());
+		const std::vector<SProblemEntry> plain = ListUnfinishedOperations(repairs);
+		ASSERT_EQ(operations.size(), 1u);
+		ASSERT_EQ(plain.size(), 1u);
+		EXPECT_EQ(
+			operations[0].Problem.Message,
+			plain[0].Problem.Message
+				+ ". 2 files get their .meta or their repair when it is over: Rifle.frt, Нова.png");
 		const AssetCommandOutcome_D second =
 			world.Run(MakeCommand(AssetCommandKind_E::Move, { OfPath("/Project/Дерево.png", "/Project/Дуб.png") }));
 		EXPECT_TRUE(second.Text.View().StartsWith(

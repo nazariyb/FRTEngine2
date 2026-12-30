@@ -231,6 +231,13 @@ void DescribeAction (
 	});
 }
 
+// Whether Problem is of a file that a repair could not be made for, since an operation is unfinished that has to be over first
+// (CAssetWriter::Run says so).
+[[nodiscard]] bool HasToWaitForOperation (const SDiagnostic& Problem)
+{
+	return Problem.Code == 0u && Problem.Message.View().Contains(" has to be finished or abandoned first");
+}
+
 // Why this process does not write Mount; empty: it does.
 [[nodiscard]] FString ExplainNotWritten (const SProblemFixContext& Context, const SMount* Mount)
 {
@@ -1380,6 +1387,7 @@ std::vector<SProblemEntry> ListAssetProblems (const CRegistryView& View, const S
 {
 	std::vector<SDiagnostic> problems;
 	RunValidation(View, Options, problems);
+	std::erase_if(problems, HasToWaitForOperation);
 	std::vector<SProblemEntry> entries;
 	entries.reserve(problems.size());
 #if FRT_WITH_DEV_TOOLS
@@ -1801,7 +1809,43 @@ LastCook_D ReadLastCook (const CRegistryView& View, const std::filesystem::path&
 	return cook;
 }
 
-std::vector<SProblemEntry> ListUnfinishedOperations (const CAssetRepairs& Repairs)
+
+namespace
+{
+// ". 5 files get their .meta or its repair when it is over: a.png, b.png, c.png and 2 more"; empty: nothing waits.
+[[nodiscard]] FString DescribeWaitingFiles (const CRegistryView& View, bool bOfEngine)
+{
+	constexpr size_t kMaxNamed = 3u;
+	std::vector<FStringView> files;
+	View.ForEachProblem([&] (FStringView Subject, EProblemSource, const SDiagnostic& Problem)
+	{
+		if (HasToWaitForOperation(Problem) && Subject.StartsWith("/Engine/") == bOfEngine)
+		{
+			files.push_back(Subject);
+		}
+	});
+	if (files.empty())
+	{
+		return {};
+	}
+	std::ranges::sort(files, LessPortableThenBytes);
+	FString text = files.size() == 1u
+		? FString(". 1 file gets its .meta or its repair when it is over: ")
+		: FString::Format(". {} files get their .meta or their repair when it is over: ", files.size());
+	for (size_t i = 0u; i < std::min(files.size(), kMaxNamed); ++i)
+	{
+		text.Append(i == 0u ? "" : ", ").Append(unicode::ToDisplayText(GetMountPathLeaf(files[i])));
+	}
+	if (files.size() > kMaxNamed)
+	{
+		text.AppendFormat(" and {} more", files.size() - kMaxNamed);
+	}
+	return text;
+}
+}
+
+
+std::vector<SProblemEntry> ListUnfinishedOperations (const CAssetRepairs& Repairs, const CRegistryView* View)
 {
 	std::vector<SProblemEntry> entries;
 	for (const UnfinishedOp_D& op : Repairs.GetUnfinishedOps())
@@ -1813,6 +1857,10 @@ std::vector<SProblemEntry> ListUnfinishedOperations (const CAssetRepairs& Repair
 			? op.Why
 			: FString::Format(
 				"'{}' could not be finished, and nothing else is written until it is: {}", op.Verb, op.Why);
+		if (View != nullptr)
+		{
+			entry.Problem.Message += DescribeWaitingFiles(*View, op.Root == "/Engine");
+		}
 		entry.Asset = op.Root;
 		entry.bFolder = true;
 		entry.Origin = ProblemOrigin_E::Operation;
