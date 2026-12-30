@@ -6,6 +6,7 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaVerbs.h"
 #include "Assets/Meta/MigrateInput.h"
 #include "Assets/Meta/MigrateMaterials.h"
@@ -340,12 +341,15 @@ bool ReadMigrations (const std::filesystem::path& Root, SMigrationsFile& Out, SD
 				"{} cannot be read: {}", unicode::ToDisplayText(FString::FromPath(path)),
 				error.IsEmpty() ? FStringView("a directory") : error.View()));
 	}
+	const FStringView text(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()));
 	reflect::CDataTree tree;
 	SDiagnostic parseError;
-	if (!reflect::ParseYaml(
-		FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())), tree,
-		&parseError))
+	if (!reflect::ParseYaml(text, tree, &parseError))
 	{
+		if (const uint32 conflict = FindConflictLine(text); conflict != 0u)
+		{
+			return Refuse(OutError, FString::Format("{} {}", MigrationsFile, DescribeConflict(conflict)), conflict, 1u);
+		}
 		return Refuse(
 			OutError, FString::Format("{} is not YAML: {}", MigrationsFile, parseError.Message), parseError.Line,
 			parseError.Column);

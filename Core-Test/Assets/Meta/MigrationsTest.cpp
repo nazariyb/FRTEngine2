@@ -1031,6 +1031,26 @@ TEST_F(MigrationsTest, AStepThatIsRecordedDuringTheCheckOutStaysRecorded)
 	}
 }
 
+// A ledger that a merge left with both its versions says so and where, not what the parser makes of the first line of them.
+TEST_F(MigrationsTest, ALedgerWithMergeConflictsSaysWhereTheyAre)
+{
+	CRulesTree tree("Злиття");
+	const std::filesystem::path root = tree.Tree.ProjectDir();
+	test::rules::WriteFile(
+		GetMigrationsPath(root),
+		"FormatVersion: 1\nApplied:\n<<<<<<< HEAD\n  - metas\n=======\n  - documents\n>>>>>>> гілка\n");
+	SMigrationsFile file;
+	SDiagnostic error;
+	EXPECT_FALSE(ReadMigrations(root, file, &error));
+	EXPECT_EQ(error.Message, "Schemas/Migrations.yml has merge conflicts (line 3)");
+	EXPECT_EQ(error.Line, 3u);
+	const std::optional<SDiagnostic> gap = FindMigrationGap(root, "/Project", false);
+	ASSERT_TRUE(gap.has_value());
+	EXPECT_EQ(
+		gap->Message,
+		"Schemas/Migrations.yml has merge conflicts (line 3): run FRT.bat assets migrate --all after fixing it");
+}
+
 // A recorded step this engine marks unavailable (a newer engine's, or an M7 step before C7's availability commit) is not
 // behind, is never run, and stays in the file when another step records itself.
 TEST_F(MigrationsTest, ARecordedStepThisEngineMarksUnavailableIsKeptAndIsNotBehind)
