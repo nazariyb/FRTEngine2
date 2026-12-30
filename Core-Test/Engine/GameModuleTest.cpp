@@ -1275,6 +1275,21 @@ TEST(GameModule, ALookForANewerBuildWaitsForNoDriveAndEndsWithItsModule)
 	EXPECT_FALSE(module->TakeNewerBuild());
 
 	EXPECT_FALSE(module->Load("Core-TestGameThatIsNotBuiltEither", directory));
+	// Nor does a look that no worker has begun open the files of a build that is released: the next Load copies them.
+	std::atomic<uint32> looks = 0u;
+	module->SetBeforeBuildLookForTest([&looks] { ++looks; });
+	ASSERT_TRUE(hold());
+	module->LookForNewerBuild();
+	module->Unload();
+	bFree = true;
+	ASSERT_TRUE(test::WaitUntil(isIdle));
+	EXPECT_EQ(looks, 0u);
+	EXPECT_FALSE(module->Load("Core-TestGameThatIsNotBuiltEither", directory));
+	module->LookForNewerBuild();
+	ASSERT_TRUE(test::WaitUntil(isIdle));
+	EXPECT_EQ(looks, 1u);
+	EXPECT_FALSE(module->TakeNewerBuild());
+
 	ASSERT_TRUE(hold());
 	module->LookForNewerBuild();
 	module.reset();
