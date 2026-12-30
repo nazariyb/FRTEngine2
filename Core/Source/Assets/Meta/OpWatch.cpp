@@ -165,8 +165,12 @@ void OpWatch_T::GiveSecondName (size_t Step)
 	}
 }
 
-FString OpWatch_T::PutBackOfEarlierRun ()
+FString OpWatch_T::PutBackOfEarlierRun (const std::vector<bool>& Done)
 {
+	for (size_t index = 0u; index < std::min(Steps.size(), Done.size()); ++index)
+	{
+		States[index].bBack = Steps[index].Step->Kind == EAssetOpStep::Move && !Done[index];
+	}
 	std::vector<size_t> lost;
 	for (size_t index = 0u; index < Steps.size(); ++index)
 	{
@@ -286,7 +290,13 @@ void OpWatch_T::After (size_t Step)
 
 void OpWatch_T::AfterBack (size_t Step)
 {
-	States[Step] = { StatFile(Steps[Step].From), std::nullopt, false };
+	State_D& state = States[Step];
+	std::optional<platform::SFileStat> stat = StatFile(Steps[Step].From);
+	State_D back;
+	// Taken away since: it was there a moment ago.
+	back.Source = stat.has_value() ? stat : state.Target.has_value() ? state.Target : platform::SFileStat();
+	back.bBack = true;
+	state = std::move(back);
 	if (OnStep)
 	{
 		OnStep(Step, false);
@@ -494,8 +504,17 @@ void OpWatch_T::PutBackLost (const Seen_D& Seen)
 		{
 			const WatchedStep_D& step = Steps[index];
 			const State_D& state = States[index];
-			if (step.Provider != Seen.Provider || !state.bDone || state.bWrittenOver)
+			if (step.Provider != Seen.Provider || !(state.bDone || state.bBack) || state.bWrittenOver)
 			{
+				continue;
+			}
+			if (state.bBack)
+			{
+				// It may be in none of the lists of a command that looked at its old place too early and at its new one too late.
+				if (!StatFile(step.From).has_value() && !StatFile(step.To).has_value())
+				{
+					lost.push_back(index);
+				}
 				continue;
 			}
 			if (step.Step->Kind == EAssetOpStep::MakeFolder)
@@ -572,6 +591,22 @@ void OpWatch_T::BringBack (const std::vector<size_t>& Lost)
 	}
 }
 
+bool OpWatch_T::MayMissFiles () const
+{
+	if (bLooked)
+	{
+		return false;
+	}
+	for (size_t index = 0u; index < Steps.size(); ++index)
+	{
+		if (States[index].bBack || (States[index].bDone && MakesFile(*Steps[index].Step)))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 std::vector<bool> OpWatch_T::FindDone () const
 {
 	std::vector<bool> done(Steps.size(), false);
@@ -592,8 +627,8 @@ void OpWatch_T::AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<
 		std::vector<FString> files;
 		for (size_t index = 0u; index < Steps.size(); ++index)
 		{
-			if (Steps[index].Provider == seen.Provider && !States[index].bDone && States[index].Source.has_value()
-				&& !StatFile(Steps[index].From).has_value())
+			if (Steps[index].Provider == seen.Provider && !States[index].bDone && !States[index].bBack
+				&& States[index].Source.has_value() && !StatFile(Steps[index].From).has_value())
 			{
 				taken.push_back(index);
 				files.push_back(FString::FromPath(Steps[index].From));
@@ -609,11 +644,12 @@ void OpWatch_T::AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<
 	}
 }
 
-// The file that Step had moved or made, at the place where it wanted it, never over another one.
+// The file that Step had moved or made, at the place where it wanted it, or where it had gone back to, never over another one.
 bool OpWatch_T::GiveBack (size_t Step)
 {
 	const SAssetOpStep& step = *Steps[Step].Step;
-	const std::filesystem::path& target = GetTarget(Step);
+	State_D& state = States[Step];
+	const std::filesystem::path& target = state.bBack ? Steps[Step].From : GetTarget(Step);
 	platform::MakeFolder(target.parent_path());
 	FString error;
 	const bool bBack = step.Kind == EAssetOpStep::WriteFile
@@ -623,12 +659,12 @@ bool OpWatch_T::GiveBack (size_t Step)
 	{
 		log::Error(
 			log::Assets, "'{}' is gone, and could not be put back: {}",
-			unicode::ToDisplayText(step.Kind == EAssetOpStep::WriteFile ? step.Path : step.ToPath),
+			unicode::ToDisplayText(step.Kind == EAssetOpStep::WriteFile || state.bBack ? step.Path : step.ToPath),
 			unicode::ToDisplayText(error));
 		return false;
 	}
-	States[Step].bDone = true;
-	States[Step].Target = StatFile(target);
+	state.bDone = !state.bBack;
+	(state.bBack ? state.Source : state.Target) = StatFile(target);
 	return true;
 }
 }

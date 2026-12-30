@@ -866,6 +866,75 @@ TEST_F(OpWatchTest_T, SecondNamesGoWithTheUndoOfTheOperation)
 	EXPECT_FALSE(platform::Stat(GetFolder(plain)).has_value());
 }
 
+// A file on its way back is in no list of a command that looked at its old place before and at its new one after.
+TEST_F(OpWatchTest_T, AFileOnItsWayBackThatACommandTakesGetsItsOldPlace)
+{
+	for (const bool bWaits : { true, false })
+	{
+		SCOPED_TRACE(bWaits);
+		SetBack();
+		Provider.PatienceMs = bWaits ? 20000u : 60u;
+		uint32 seen = 0u;
+		Provider.OnReady = [&] (size_t File)
+		{
+			if (File == 4u && ++seen == 2u)   // 5 is back, 4 follows
+			{
+				if (bWaits)
+				{
+					Take("Bulk", 5u, false);
+				}
+				Provider.Write(bWaits ? VcsActivity_E::Quiet : VcsActivity_E::Rewriting);
+			}
+		};
+		EXPECT_NE(RunWithTheSeventhHeld().Error, EVcsError::None);
+		EXPECT_EQ(seen, 2u);
+		EXPECT_TRUE(Report.bAsksPerson);
+		EXPECT_STREQ(Where().CStr(), "NNNNOOOO");
+		if (bWaits)
+		{
+			EXPECT_EQ(Report.PutBack, std::vector<FString> { "/Project/Bulk/5.txt" });
+		}
+		else
+		{
+			Take("Bulk", 5u, false);   // the command goes on when nobody looks any more
+			Provider.Write(VcsActivity_E::Quiet);
+		}
+		SOpJournalEntry left;
+		SAssetWriteReport ended;
+		FString error;
+		Provider.PatienceMs = 20000u;
+		EXPECT_TRUE(Tree->Writer->Abandon(left, ended, &error)) << error.CStr();
+		EXPECT_STREQ(Where().CStr(), "NNNNOOOO");
+	}
+}
+
+TEST_F(OpWatchTest_T, WhatWentBackIsLookedForOnceMore)
+{
+	for (const bool bHas : { false, true })
+	{
+		SCOPED_TRACE(bHas);
+		SetBack();
+		bool bPlayed = false;
+		bool bMoved = false;
+		Provider.WrittenAt = PlayedProvider_T::Clock_T::now();
+		Provider.OnLook = [&]
+		{
+			bMoved = bMoved || Where() == "NNNNNNOO";
+			if (bMoved && !bPlayed && Where() == "OOOOOOOO")
+			{
+				bPlayed = true;
+				Provider.Play(VcsActivity_E::Rewriting, 2u, [&] { Take("Bulk", 3u, bHas); });
+			}
+		};
+		const SVcsResult result = RunWithTheSeventhHeld();
+		EXPECT_NE(result.Error, EVcsError::None);
+		EXPECT_TRUE(bPlayed);
+		EXPECT_STREQ(Where().CStr(), bHas ? "OOO-OOOO" : "OOOOOOOO");
+		EXPECT_EQ(result.Message.Find("Git changed files") != FStringView::NotFound, bHas) << result.Message.CStr();
+		EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value()) << "nothing of it is left to finish";
+	}
+}
+
 TEST_F(OpWatchTest_T, AFileThatStaysHeldEndsTheMoveWhateverIsWrittenMeanwhile)
 {
 	uint32 tries = 0u;

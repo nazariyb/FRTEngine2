@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -64,7 +65,8 @@ public:
 
 	// What an earlier run of the operation had moved, has a second name, and is nowhere any more: puts it back where it had
 	// been moved to, if the VCS does not have it. Waits until the VCS is at rest. Not empty: why one of them is still gone.
-	[[nodiscard]] FString PutBackOfEarlierRun ();
+	// Done, where given, by step: what is not done there was at its old place, and gets that one.
+	[[nodiscard]] FString PutBackOfEarlierRun (const std::vector<bool>& Done = {});
 	// Looks at the files as they are, and gives a second name to those that an earlier run has moved. Before the first step.
 	void Begin (bool bReplay);
 	// Whether the operation may go on with Step, a Move with its second name. Waits while the VCS is at work; false once the
@@ -74,6 +76,8 @@ public:
 	void After (size_t Step);
 	// The file of the Move Step is at its old place again.
 	void AfterBack (size_t Step);
+	// Whether a Move is at its old place again: then Finish() is asked behind the last one that went back, too.
+	[[nodiscard]] bool HasGoneBack () const { return std::ranges::any_of(States, &State_D::bBack); }
 	// Step's file could not be moved or deleted.
 	[[nodiscard]] VcsFailure_E OnFailure (size_t Step);
 	// What Step has made is taken away again by the operation itself.
@@ -90,6 +94,8 @@ public:
 	// Once stopped: every file that the operation has done was looked for behind the last write of the only VCS that it is
 	// about, and is there or with the VCS. What goes later goes because somebody wants it.
 	[[nodiscard]] bool HasLooked () const noexcept { return bLooked; }
+	// Once stopped: a file that the operation had moved or made may be nowhere but in the undo folder.
+	[[nodiscard]] bool MayMissFiles () const;
 
 	// Steps by what became of their files, as the last look found them.
 	[[nodiscard]] const std::vector<size_t>& GetPutBack () const noexcept { return PutBack; }
@@ -106,6 +112,7 @@ private:
 		std::optional<platform::SFileStat> Source;   // of a file that is still to go
 		std::optional<platform::SFileStat> Target;   // of one that the step has made or moved
 		bool bDone = false;
+		bool bBack = false;          // of a Move: it was done, and the file is at its old place again
 		bool bWrittenOver = false;   // the file that a Move brought is by now what a later step made of it
 		uint32 Retries = 0u;         // after a failure beside a command
 	};

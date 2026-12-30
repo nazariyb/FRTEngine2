@@ -1260,6 +1260,7 @@ SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayW
 		return Failure("this process ends");   // nobody has touched its files: the next one goes on
 	}
 	Report.bStoppedByVcs = true;
+	Report.bChangedDisk = Report.bChangedDisk || watch.MayMissFiles();   // so that the undo folder stays
 	VcsStop_D stop;
 	stop.Vcs = FString(name);
 	stop.bChanged = watch.GetStop() == WatchStop_E::Changed;
@@ -1297,7 +1298,7 @@ SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayW
 	return Failure(why);
 }
 
-FString CAssetWriter::PutBackLost (const SAssetOp& Op, uint32 LongestWaitMs) const
+FString CAssetWriter::PutBackLost (const SAssetOp& Op, const std::vector<bool>& Done, uint32 LongestWaitMs) const
 {
 	std::vector<WatchedStep_D> watched;
 	for (const SAssetOpStep& step : Op.Steps)
@@ -1311,7 +1312,7 @@ FString CAssetWriter::PutBackLost (const SAssetOp& Op, uint32 LongestWaitMs) con
 		}
 		watched.push_back(std::move(one));
 	}
-	return OpWatch_T(std::move(watched), GetUndoFolder(Desc.OwnerRoot, Op.Id), LongestWaitMs).PutBackOfEarlierRun();
+	return OpWatch_T(std::move(watched), GetUndoFolder(Desc.OwnerRoot, Op.Id), LongestWaitMs).PutBackOfEarlierRun(Done);
 }
 
 
@@ -1543,6 +1544,10 @@ SVcsResult CAssetWriter::ExecuteMovesOrTrashes (
 		refusal = bMoves
 			? provider.MoveWatched(moves[batch].Items, watch)
 			: provider.DeleteWatched(trashes[batch].Items, watch);
+	}
+	if (refusal.Error != EVcsError::None && Plan.Watch->GetStop() == WatchStop_E::No && Plan.Watch->HasGoneBack())
+	{
+		(void)Plan.Watch->Finish();   // a command may take a file on its way back as well: then it has stopped now
 	}
 	const bool bStopped = Plan.Watch->GetStop() != WatchStop_E::No;
 	for (const size_t at : pending)
@@ -2172,7 +2177,8 @@ bool CAssetWriter::FinishLogged (
 	{
 		// What a command of the VCS took away behind the back of a process that has ended since is no reason to stop. What was
 		// there when the op stopped for a person is that person's to take away: every op that wants to write comes here.
-		if (const FString lost = contents.bLooked ? FString() : PutBackLost(entry.Op, LongestWaitMs); !lost.IsEmpty())
+		if (const FString lost = contents.bLooked ? FString() : PutBackLost(entry.Op, contents.Done, LongestWaitMs);
+			!lost.IsEmpty())
 		{
 			log::Warning(log::Assets, "The unfinished operation '{}': {}.", entry.Op.Verb, lost);
 		}
@@ -2262,7 +2268,7 @@ bool CAssetWriter::Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutRepo
 	}
 	// While the journal has the op: a later start empties the folder that they are in.
 	if (FString why = contents.Unfinished.has_value() && !contents.bLooked
-		? PutBackLost(contents.Unfinished->Op, ~0u)
+		? PutBackLost(contents.Unfinished->Op, contents.Done, ~0u)
 		: FString();
 		!why.IsEmpty())
 	{

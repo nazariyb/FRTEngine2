@@ -96,8 +96,9 @@
  *   later Run finishes it by itself, only RollForward and Abandon, when a person asks for them.
  * No file is lost to it: what the op had moved, and the VCS took away without having it, is put back at its new place from
  * the second name that it has in the op's undo folder (OpUndo.h). That is looked at when the op stops, and behind its last
- * step when the VCS has written anything since a second before the first one; later only for an op that stopped or ended
- * while the VCS was at work. What goes from an op that waits for a person, that person took away, and it stays away.
+ * step, or the last one that went back, when the VCS has written anything since a second before the first one; later
+ * only for an op that stopped or ended while the VCS was at work. What goes from an op that waits for a person, that person
+ * took away, and it stays away.
  * Another file in the place of the op's is a save, where no command was seen that puts files away. A move
  * that fails beside such a command is tried again, twice at most; one that fails for any other reason goes back, as ever.
  *
@@ -294,9 +295,9 @@ private:
 	[[nodiscard]] FString DescribeUndone (const SAssetOp& Op, const std::vector<bool>& Done) const;
 	[[nodiscard]] SVcsResult Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& Report, uint32 LongestWaitMs = ~0u);
 	[[nodiscard]] SVcsResult StopForVcs (const SPlan& Plan, bool bReplay, bool bMayWait, SAssetWriteReport& Report);
-	// Of an unfinished op that is not gone on with: puts back what it had moved and the VCS took away without having it. Not
-	// empty: why a file of it is still gone.
-	[[nodiscard]] FString PutBackLost (const SAssetOp& Op, uint32 LongestWaitMs) const;
+	// Of an unfinished op that is not gone on with: puts back what it had moved and the VCS took away without having it. Done:
+	// as the log has it, by step. Not empty: why a file of it is still gone.
+	[[nodiscard]] FString PutBackLost (const SAssetOp& Op, const std::vector<bool>& Done, uint32 LongestWaitMs) const;
 	[[nodiscard]] SVcsResult ExecuteMovesOrTrashes (
 		SPlan& Plan,
 		size_t Begin,
