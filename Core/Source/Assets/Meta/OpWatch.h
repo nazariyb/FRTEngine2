@@ -51,6 +51,10 @@ enum class WatchStop_E : uint8
 };
 
 
+// The second name of the file of the operation's step Step.
+[[nodiscard]] std::filesystem::path GetSecondNamePath (const std::filesystem::path& UndoFolder, size_t Step);
+
+
 class OpWatch_T
 {
 public:
@@ -141,7 +145,11 @@ private:
 	void GiveSecondName (size_t Step);
 	[[nodiscard]] bool CanGiveSecondNames ();
 	[[nodiscard]] const std::filesystem::path& GetTarget (size_t Step) const;
-	[[nodiscard]] std::filesystem::path GetSecondName (size_t Step) const;
+
+	[[nodiscard]] std::filesystem::path GetSecondName (size_t Step) const
+	{
+		return GetSecondNamePath(UndoFolder, Step);
+	}
 
 	std::vector<WatchedStep_D> Steps;
 	std::vector<State_D> States;   // beside Steps

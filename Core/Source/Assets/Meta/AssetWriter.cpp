@@ -1298,7 +1298,7 @@ SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayW
 	return Failure(why);
 }
 
-FString CAssetWriter::PutBackLost (const SAssetOp& Op, const std::vector<bool>& Done, uint32 LongestWaitMs) const
+FString CAssetWriter::PutBackLost (const SAssetOp& Op, const std::vector<bool>& Done) const
 {
 	std::vector<WatchedStep_D> watched;
 	for (const SAssetOpStep& step : Op.Steps)
@@ -1312,7 +1312,7 @@ FString CAssetWriter::PutBackLost (const SAssetOp& Op, const std::vector<bool>& 
 		}
 		watched.push_back(std::move(one));
 	}
-	return OpWatch_T(std::move(watched), GetUndoFolder(Desc.OwnerRoot, Op.Id), LongestWaitMs).PutBackOfEarlierRun(Done);
+	return OpWatch_T(std::move(watched), GetUndoFolder(Desc.OwnerRoot, Op.Id)).PutBackOfEarlierRun(Done);
 }
 
 
@@ -2061,8 +2061,9 @@ bool CAssetWriter::FinishByItself (
 
 /**
  * Of the steps of Op that were done, by Done, one that is undone now, in words: what it took away is back, or what it made is
- * gone. Empty for none. A file that somebody has written into since, or made under a name that the op has left, is neither:
- * the op's work is still there.
+ * gone. Before all others one whose file is nowhere but in the undo folder, also where nothing was noted: whoever ends the op
+ * has to know that. Empty for none. A file that somebody has written into since, or made under a name that the op has left, is
+ * neither: the op's work is still there.
  */
 FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool>& Done) const
 {
@@ -2071,6 +2072,19 @@ FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool
 	{
 		return Hash.IsValid() && hashes.Compare(Path, Hash) == FileContent_E::Same;
 	};
+	const std::filesystem::path undoFolder = GetUndoFolder(Desc.OwnerRoot, Op.Id);
+	for (size_t index = 0u; index < Op.Steps.size() && HasFolder(undoFolder); ++index)
+	{
+		const SAssetOpStep& step = Op.Steps[index];
+		std::filesystem::path path;
+		std::filesystem::path to;
+		IVcsProvider* provider = nullptr;
+		if (step.Kind == EAssetOpStep::Move && Resolve(step.Path, path, provider) && Resolve(step.ToPath, to, provider)
+			&& !Exists(to) && !Exists(path) && Exists(GetSecondNamePath(undoFolder, index)))
+		{
+			return "files that it had moved are gone, and \"Retry\" brings back those that are nowhere else";
+		}
+	}
 	for (size_t index = 0u; index < Op.Steps.size() && index < Done.size(); ++index)
 	{
 		const SAssetOpStep& step = Op.Steps[index];
@@ -2175,13 +2189,8 @@ bool CAssetWriter::FinishLogged (
 	}
 	if (!bAsked)
 	{
-		// What a command of the VCS took away behind the back of a process that has ended since is no reason to stop. What was
-		// there when the op stopped for a person is that person's to take away: every op that wants to write comes here.
-		if (const FString lost = contents.bLooked ? FString() : PutBackLost(entry.Op, contents.Done, LongestWaitMs);
-			!lost.IsEmpty())
-		{
-			log::Warning(log::Assets, "The unfinished operation '{}': {}.", entry.Op.Verb, lost);
-		}
+		// What is gone is not put back here. A command of the VCS may have taken it, or a person who has tidied up, and nobody
+		// can tell the one from the other: every start and every op that wants to write comes here, and would bring it back.
 		FString why = !contents.Held.IsEmpty() ? contents.Held : DescribeUndone(entry.Op, contents.Done);
 		if (!why.IsEmpty())
 		{
@@ -2266,9 +2275,10 @@ bool CAssetWriter::Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutRepo
 		return fail(FString::Format(
 			"an operation in '{}' is unfinished, and only the holder of the writer lock ends it", journal));
 	}
-	// While the journal has the op: a later start empties the folder that they are in.
-	if (FString why = contents.Unfinished.has_value() && !contents.bLooked
-		? PutBackLost(contents.Unfinished->Op, contents.Done, ~0u)
+	// While the journal has the op: a later start empties the folder that they are in. Only of an op that stopped while the VCS
+	// was at work, which may have taken more since than the person was told. Of any other one the person knows what is gone.
+	if (FString why = contents.Unfinished.has_value() && !contents.Held.IsEmpty() && !contents.bLooked
+		? PutBackLost(contents.Unfinished->Op, contents.Done)
 		: FString();
 		!why.IsEmpty())
 	{

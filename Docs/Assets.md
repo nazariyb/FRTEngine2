@@ -3469,9 +3469,11 @@ a crash the next start finishes the operation; each step can run twice without h
   (a file that was moved is back at its old place, one that was deleted is there again, one that was written holds what it
   held before, or a new file is gone), somebody has put the tree back in the meantime, by `git reset --hard`,
   `git clean` or a switch of branches, and finishing the operation would undo that. So the operation waits for a person:
-  "Retry" and "Abandon" in the Asset problems panel, or `assets fix --retry` and `assets fix --abandon`. A file that was only
-  saved since is no such sign. The notes are not flushed, so a power cut may lose the last ones: then the operation is
-  finished, as is one of an engine that notes nothing.
+  "Retry" and "Abandon" in the Asset problems panel, or `assets fix --retry` and `assets fix --abandon`. A moved file that is
+  gone may still have its second name in `Local/Assets/Undo/<operation>/` (below). No start and no later operation puts it
+  back from there, since you may have deleted it yourself; "Retry" does, unless git has it in a stash. "Abandon" leaves it
+  away, and the second name goes too. A file that was only saved since is no such sign. The notes are not flushed, so a
+  power cut may lose the last ones: then the operation is finished, as is one of an engine that notes nothing.
 - **What a step expects.** A write or a copy says what its target holds (nothing, or bytes of a hash), a move or a
   deletion which bytes the file has. What is different is left as it is. When that shows before the first write, the
   whole operation is planned again. At the very moment when a file is replaced it still has to be the one whose

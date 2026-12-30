@@ -214,7 +214,7 @@ FString DescribeWaitingOpInPanel (const SAssetOp& Op, FStringView Why)
 			? FString::Format("{} changed files of {}", Why.SplitFirst(kChangedFiles).Left, what)
 		: Why.Contains(kStillChanging)
 			? FString::Format("{} got in the way of {}", Why.SplitFirst(kStillChanging).Left, what)
-		: FString::Format("Files of {} are {}", what, Why.EndsWith(" gone") ? "gone" : "back");
+		: FString::Format("Files of {} are {}", what, Why.Contains(" are gone") ? "gone" : "back");
 	return FString::Format(
 		"{}. {} is not finished: {}. \"Retry\" goes on with what is there now, \"Abandon\" leaves everything as it is",
 		row, DescribeOpAtStart(Op), Why);

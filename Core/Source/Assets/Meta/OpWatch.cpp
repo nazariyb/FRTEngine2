@@ -71,6 +71,12 @@ constexpr uint32 kQuietMs = 1000u;   // of rest: git shows nothing for some 30 m
 }
 
 
+std::filesystem::path GetSecondNamePath (const std::filesystem::path& UndoFolder, size_t Step)
+{
+	return UndoFolder / FString::Format("second-{}", Step).ToPath();
+}
+
+
 OpWatch_T::OpWatch_T (std::vector<WatchedStep_D> InSteps, std::filesystem::path InUndoFolder, uint32 InLongestWaitMs)
 	: Steps(std::move(InSteps))
 	, States(Steps.size())
@@ -115,11 +121,6 @@ const std::filesystem::path& OpWatch_T::GetTarget (size_t Step) const
 {
 	const EAssetOpStep kind = Steps[Step].Step->Kind;
 	return kind == EAssetOpStep::Move || kind == EAssetOpStep::CopyFile ? Steps[Step].To : Steps[Step].From;
-}
-
-std::filesystem::path OpWatch_T::GetSecondName (size_t Step) const
-{
-	return UndoFolder / FString::Format("second-{}", Step).ToPath();
 }
 
 // Asked with an empty file, so that no file is ever copied.

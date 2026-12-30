@@ -648,6 +648,9 @@ TEST_F(OpWatchTest_T, WhatARetryHasMovedIsLookedForAgainWhenItsProcessEnds)
 	SAssetWriteReport started;
 	EXPECT_FALSE(restarted->FinishByItself(started, &error));
 	EXPECT_TRUE(started.bAsksPerson);
+	EXPECT_STREQ(Where().CStr(), "---NN-OO") << "a start changes nothing";
+	SOpJournalEntry left;
+	EXPECT_TRUE(restarted->Abandon(left, started, &error)) << error.CStr();
 	EXPECT_STREQ(Where().CStr(), "---NNNOO");
 }
 
@@ -864,6 +867,54 @@ TEST_F(OpWatchTest_T, SecondNamesGoWithTheUndoOfTheOperation)
 	const SAssetOp plain = MakeMoves();
 	EXPECT_TRUE(RunAssetOp(*Tree->Writer, plain, true).IsOk());
 	EXPECT_FALSE(platform::Stat(GetFolder(plain)).has_value());
+}
+
+// `git clean -fd` after a crash, or the new folder renamed in the Explorer: the person wants them away.
+TEST_F(OpWatchTest_T, WhatAPersonRemovedAfterACrashComesBackOnlyWhenAsked)
+{
+	for (const bool bNotes : { true, false })
+	{
+		for (const bool bRetry : { false, true })
+		{
+			SCOPED_TRACE(FString::Format("notes {}, retry {}", bNotes, bRetry).CStr());
+			SetBack();
+			Tree->Writer = Tree->MakeWriter(true, &Provider);
+			Tree->Writer->SetStopAfterStepForTest(4u);
+			EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+			ASSERT_STREQ(Where().CStr(), "NNNNOOOO");
+			const std::optional<SOpJournalEntry> entry = Tree->Writer->GetUnfinished();
+			ASSERT_TRUE(entry.has_value());
+			const std::filesystem::path journal = Tree->Writer->GetJournalPath();
+			Tree->Writer = Tree->MakeWriter(true, &Provider);
+			if (!bNotes)   // a power cut took them
+			{
+				ASSERT_TRUE(platform::WriteFileBytes(journal, EncodeOpJournalBegin(*entry)));
+			}
+			for (uint32 file = 0u; file < 4u; ++file)
+			{
+				Take("BulkA", file, false);
+			}
+
+			const FStringView why =
+				"files that it had moved are gone, and \"Retry\" brings back those that are nowhere else";
+			SAssetWriteReport started;
+			FString error;
+			EXPECT_EQ(Tree->Writer->GetWhyItWaits(), why);
+			EXPECT_FALSE(Tree->Writer->FinishByItself(started, &error));
+			EXPECT_TRUE(started.bAsksPerson);
+			EXPECT_EQ(error, why);
+			SAssetWriteReport later;
+			EXPECT_NE(Tree->Writer->Run(MakeOp({ WriteStep("/Project/n.txt", "n") }), later).Error, EVcsError::None);
+			EXPECT_STREQ(Where().CStr(), "----OOOO") << "neither a start nor a later operation brings them back";
+
+			SOpJournalEntry left;
+			EXPECT_TRUE(
+				bRetry ? Tree->Writer->RollForward(started, &error) : Tree->Writer->Abandon(left, started, &error))
+				<< error.CStr();
+			EXPECT_STREQ(Where().CStr(), bRetry ? "NNNNNNNN" : "----OOOO");
+			EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
+		}
+	}
 }
 
 // A file on its way back is in no list of a command that looked at its old place before and at its new one after.
