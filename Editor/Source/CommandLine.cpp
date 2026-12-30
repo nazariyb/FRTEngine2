@@ -46,9 +46,14 @@ void DrawCutText (const FString& Text, const ImVec4& Color, float Width)
 		ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), min, max, max.x, Text.CStr(), nullptr, &size);
 	}
 	ImGui::PopStyleColor();
-	if (size.x > Width)
+	if (size.x > Width && ImGui::BeginItemTooltip())
 	{
-		ImGui::SetItemTooltip("%s", Text.CStr());
+		// Wide enough to read, and never wider than the window: ImGui moves a tooltip into it, but cuts one that is too wide.
+		const float most = ImGui::GetMainViewport()->WorkSize.x - 2.0f * ImGui::GetStyle().WindowPadding.x;
+		ImGui::PushTextWrapPos(std::min(40.0f * ImGui::GetFontSize(), most));
+		ImGui::TextUnformatted(Text.CStr());
+		ImGui::PopTextWrapPos();
+		ImGui::EndTooltip();
 	}
 }
 }

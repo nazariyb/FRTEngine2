@@ -2,7 +2,7 @@
 // - what went well is said for kSeconds; what is at work as long as it takes; what was refused, and what the start finished for
 //   an editor that had been interrupted, until it is dismissed or the next command ends;
 // - "Details" shows every reason, "x" takes the line away, and while the editor waits for the commands "Close now" is there;
-// - the line keeps to its width, however long its text is.
+// - the line keeps to its width, however long its text is, and its tooltip, which has all of it, to the window.
 #include <gtest/gtest.h>
 
 #include "BuildConfig.h"
@@ -52,6 +52,7 @@ struct LineWorld_T
 		Dismiss = ImGui::GetID(ui::kClearText);
 		Close = ImGui::GetID("Close now");
 		ImGui::PopID();
+		TextAt = ImGui::GetCursorScreenPos();
 		ImGui::BeginGroup();
 		Line.Draw(World.Commands.get(), Width);
 		ImGui::EndGroup();
@@ -80,6 +81,7 @@ struct LineWorld_T
 	bool bClosedNow = false;
 	float Width = 800.0f;
 	float Drawn = 0.0f;
+	ImVec2 TextAt;
 	ImGuiID Details = 0;
 	ImGuiID Dismiss = 0;
 	ImGuiID Close = 0;
@@ -272,6 +274,46 @@ TEST(CommandLineTest, ItKeepsToItsWidth)
 	world.Frames.Run([&world] { world.Draw(); }, 2u);
 	EXPECT_LE(world.Drawn, 250.5f);
 	EXPECT_GT(world.Drawn, 200.0f) << "it uses the room that it has";
+}
+
+// What the line has no room for is read in its tooltip, so that wraps, and ends at the edge of the window with any scale of the
+// text. (Fails for one line as wide as the text is.)
+TEST(CommandLineTest, TheTooltipOfWhatIsCutStaysInTheWindow)
+{
+	for (const float scale : { 1.0f, 1.5f, 2.0f })
+	{
+		SCOPED_TRACE(scale);
+		LineWorld_T world("Підказка");
+		ImGui::GetStyle().FontScaleMain = scale;
+		FString text = "Preparing: Move";
+		for (uint32 i = 0u; i < 40u; ++i)
+		{
+			text += FString::Format(" /Project/Дуже/Довга/Дорога/Файл_{}.png", i);
+		}
+		world.Line.SetPreparing(text);
+		ASSERT_EQ(world.At(1.0), text);
+		world.Width = 250.0f;
+		const auto draw = [&world] { world.Draw(); };
+		world.Frames.Run(draw, 2u);
+		ImGui::GetIO().AddMousePosEvent(world.TextAt.x + 100.0f, world.TextAt.y + 5.0f);
+		world.Frames.Run(draw, 120u);
+		const ImGuiWindow* tooltip = nullptr;
+		for (const ImGuiWindow* const window : ImGui::GetCurrentContext()->Windows)
+		{
+			if (window->Active && !window->Hidden && (window->Flags & ImGuiWindowFlags_Tooltip) != 0)
+			{
+				tooltip = window;
+			}
+		}
+		ASSERT_NE(tooltip, nullptr);
+		const ImVec2 display = ImGui::GetIO().DisplaySize;
+		EXPECT_GE(tooltip->Pos.x, 0.0f);
+		EXPECT_GE(tooltip->Pos.y, 0.0f);
+		EXPECT_LE(tooltip->Pos.x + tooltip->Size.x, display.x);
+		EXPECT_LE(tooltip->Pos.y + tooltip->Size.y, display.y);
+		EXPECT_LE(tooltip->ContentSize.x, tooltip->Size.x) << "nothing of it is cut";
+		EXPECT_GT(tooltip->ContentSize.y, 3.0f * ImGui::GetTextLineHeight());
+	}
 }
 
 // The file is named in the text already. A second line that says the same looks like a second reason.

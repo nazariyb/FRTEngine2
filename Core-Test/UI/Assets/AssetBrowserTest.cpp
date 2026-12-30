@@ -664,6 +664,89 @@ TEST(AssetBrowserTest, AfterADeletionTheNextOneIsSelected)
 	EXPECT_EQ(world.SelectedNames(), (Names_T { names[0] })) << "nothing is behind the last one";
 }
 
+// Only what this deletion takes away leaves the selection to its neighbour. What was refused, or given up in its dialog, may
+// go much later, by somebody else's hand.
+TEST(AssetBrowserTest, ADeletionThatDoesNotHappenSelectsNothingLater)
+{
+	FRT_TEST_MEMORY_POOL();
+	const auto change = [] (BrowserWorld_T& World, FStringView Folder, bool bGone)
+	{
+		SRegistryDelta delta;
+		if (bGone)
+		{
+			delta.FolderRemoves.emplace_back(Folder);
+		}
+		else
+		{
+			delta.FolderUpserts.push_back({ .MountPath = FString(Folder) });
+		}
+		World.Store.Commit(std::move(delta));
+	};
+	enum class End_E : uint8
+	{
+		Refused,
+		Cancelled,
+		Done,
+	};
+	for (const End_E end : { End_E::Refused, End_E::Cancelled, End_E::Done })
+	{
+		SCOPED_TRACE(static_cast<int>(end));
+		BrowserWorld_T world;
+		constexpr const char* kEmpty = "/Project/Models/Порожня";
+		change(world, kEmpty, false);
+		world.GoTo(kModels);
+		world.Run(3u);
+		world.ClickOn(world.TileAt(kEmpty));
+		world.bHoldCommands = true;
+		world.bCancelDialogs = end == End_E::Cancelled;
+		// Its dialog, which stands there for a while.
+		const std::function<void()> content = world.DrawContent;
+		bool bOpen = end != End_E::Refused;
+		world.DrawContent = [&]
+		{
+			content();
+			if (bOpen)
+			{
+				ImGui::OpenPopup("asks", ImGuiPopupFlags_NoReopen);
+			}
+			if (ImGui::BeginPopupModal("asks"))
+			{
+				if (!bOpen)
+				{
+					ImGui::CloseCurrentPopup();
+				}
+				ImGui::EndPopup();
+			}
+		};
+		world.Do(BrowserAction_E::Delete);
+		world.Run(200u);
+		bOpen = false;
+		world.Run(3u);
+		if (end == End_E::Done)
+		{
+			world.Run(200u);   // and it is at work
+			world.Finish();
+			world.Run(30u);
+			EXPECT_EQ(world.SelectedNames().size(), 1u);
+			EXPECT_NE(world.SelectedNames(), (Names_T { kEmpty })) << "its neighbour";
+			continue;
+		}
+		if (end == End_E::Refused)
+		{
+			world.Finish(true);
+			world.Run(3u);
+		}
+		else
+		{
+			world.Run(200u);
+		}
+		EXPECT_EQ(world.SelectedNames(), (Names_T { kEmpty }));
+		change(world, kEmpty, true);
+		world.Run(200u);
+		EXPECT_EQ(world.SelectedNames(), Names_T {});
+	}
+}
+
 TEST(AssetBrowserTest, ADragMovesAndWithCtrlItCopies)
 {
 	FRT_TEST_MEMORY_POOL();

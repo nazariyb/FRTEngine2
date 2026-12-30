@@ -666,6 +666,8 @@ void AssetBrowser_T::DoFor (
 					Trails = {};
 					TrailedSelection = ~0ull;
 					AfterDeleted = Pane.FindNeighbour(Deleted);
+					DeletedAfter = LastTicket;
+					DeletedSince = ImGui::GetTime();
 				}
 				Run(std::move(*command), Host);
 			}
@@ -824,6 +826,11 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 			bAtWork = true;
 			return false;
 		}
+		// They stay, and when somebody else deletes them later, nothing is selected in their place.
+		if (outcome.State != Applied && Watch.Ticket > DeletedAfter)
+		{
+			Deleted.clear();
+		}
 		// A plan that was made says nothing. Of a command that was at work when the browser refused something, only what
 		// went wrong is worth more than the reason of that.
 		bNews = bNews || (!outcome.Text.IsEmpty() && (Watch.Ticket > Notice.After || outcome.State != Applied));
@@ -859,6 +866,12 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 	for (AwaitedPath_D& awaited : Awaited)
 	{
 		awaited.Since = bAtWork || bAsked ? now : awaited.Since;
+	}
+	// Nobody answered yes, or what was deleted is there again.
+	DeletedSince = bAtWork || bAsked ? now : DeletedSince;
+	if (now - DeletedSince > kMadePatience)
+	{
+		Deleted.clear();
 	}
 	// What the browser itself said leaves the line to the commands that came after it.
 	if (bNews)
