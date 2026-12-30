@@ -470,6 +470,7 @@ struct CAssetWriter::SPlan
 	TStringMapIgnoreCase<size_t> Written;   // by the mount path of a write's or a copy's target: its step
 	TStringMapIgnoreCase<size_t> MovedBy;   // by a Move's ToPath: its step
 	FileHashes_T Hashes;
+	bool bAsked = false;                              // of a replay: by a person
 	bool bLooked = false;                             // of a replay: what is missing of it now, somebody took away (SOpJournalContents)
 	std::vector<bool> Done;                           // of a replay: SOpJournalContents
 	std::vector<std::filesystem::path> MadeFolders;   // Execute: removed again when the op is given up
@@ -1167,7 +1168,8 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 		watched.push_back({ &steps[step], Plan.Steps[step].From, Plan.Steps[step].To, Plan.Steps[step].Provider });
 	}
 	OpWatch_T watch(
-		std::move(watched), GetUndoFolder(Desc.OwnerRoot, Plan.Entry.Op.Id), Desc.bEndsWaits, LongestWaitMs);
+		std::move(watched), GetUndoFolder(Desc.OwnerRoot, Plan.Entry.Op.Id),
+		bReplay ? Journal.GetPath() : std::filesystem::path(), Desc.bEndsWaits, LongestWaitMs);
 	Plan.Watch = &watch;
 	bool bNoteFailed = false;
 	watch.OnStep = [this, &Plan, &bNoteFailed] (size_t Step, bool bDone)
@@ -1188,7 +1190,7 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 		Report.bStoppedByVcs = watch.WasCutShort();
 		return Failure(std::move(why));
 	}
-	watch.Begin(bReplay);
+	watch.Begin(bReplay, Plan.Done);
 	const auto stopForVcs = [&] { return StopForVcs(Plan, bReplay, LongestWaitMs == ~0u, Report); };
 	size_t index = 0u;
 	while (index < count)
@@ -1367,7 +1369,7 @@ void CAssetWriter::HoldAgain (const SAssetOp& Op, const FString& Reason, bool bL
 {
 	SOpJournalContents contents;
 	(void)ReadOpJournal(Journal.GetPath(), contents);   // with what that run has done
-	OpWatch_T watch(ListWatched(Op), GetUndoFolder(Desc.OwnerRoot, Op.Id), Desc.bEndsWaits);
+	OpWatch_T watch(ListWatched(Op), GetUndoFolder(Desc.OwnerRoot, Op.Id), Journal.GetPath(), Desc.bEndsWaits);
 	watch.FindLost(contents.Done);
 	OutReport.bAsksPerson = true;
 	if (watch.WasCutShort())
@@ -1416,7 +1418,7 @@ std::vector<WatchedStep_D> CAssetWriter::ListWatched (const SAssetOp& Op) const
 FString CAssetWriter::PutBackAtEnd (const SOpJournalContents& Contents, SAssetWriteReport& OutReport) const
 {
 	const SAssetOp& op = Contents.Unfinished->Op;
-	OpWatch_T watch(ListWatched(op), GetUndoFolder(Desc.OwnerRoot, op.Id), Desc.bEndsWaits);
+	OpWatch_T watch(ListWatched(op), GetUndoFolder(Desc.OwnerRoot, op.Id), Journal.GetPath(), Desc.bEndsWaits);
 	// What was looked for was all there or with the VCS, and what is missing since somebody has taken away.
 	FString why = watch.PutBackAtEnd(Contents.Done, Contents.bLooked);
 	OutReport.WaitedMs = watch.GetWaitedMs();
@@ -1879,7 +1881,9 @@ SVcsResult CAssetWriter::ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, S
 		{
 			return unreadable();
 		}
-		if (held == FileContent_E::Same)
+		// One that has come back is this copy, also when somebody had saved it since: its second name has what he saved.
+		if (held == FileContent_E::Same
+			|| (Exists(planned.To) && std::ranges::contains(Plan.Watch->GetPutBack(), Index)))
 		{
 			platform::RemoveFile(temp);
 			Report.Results[planned.Origin] = AssetStepResult_E::AlreadySo;
@@ -2002,7 +2006,10 @@ SVcsResult CAssetWriter::ExecuteFolder (SPlan& Plan, size_t Index, bool bReplay,
 			return {};
 		}
 		const bool bFile = Exists(planned.From);
-		if (bFile || !HasFolder(planned.From.parent_path()))
+		// One that it had made goes with the folder around it where nothing else is in that, by `git clean -d` for one.
+		const bool bAgain = Plan.bAsked && !Plan.bLooked && Index < Plan.Done.size() && Plan.Done[Index]
+			&& Plan.Watch->IsWatched(Index);
+		if (bFile || (!bAgain && !HasFolder(planned.From.parent_path())))
 		{
 			Skip(
 				Report, planned.Origin, Plan.Entry.Op.Verb, step.Path,
@@ -2254,6 +2261,16 @@ bool CAssetWriter::FinishByItself (
 namespace
 {
 constexpr FStringView kBothBringBack = ", and \"Retry\" and \"Abandon\" both bring back those that are nowhere else";
+
+// Whether files have second names there (GetSecondNamePath). Only beside a VCS that tells of its commands they get any.
+[[nodiscard]] bool HasSecondNames (const std::filesystem::path& UndoFolder)
+{
+	bool bHas = false;
+	platform::EnumerateDirectory(
+		UndoFolder,
+		[&bHas] (const platform::SDirectoryEntry& Entry) { bHas = bHas || Entry.Name.StartsWith("second-"); });
+	return bHas;
+}
 }
 
 
@@ -2326,7 +2343,11 @@ FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool
 				const std::filesystem::path& target = bTwo ? to : path;
 				if (!Exists(target))
 				{
-					return "files that it had written are gone";
+					// Written bytes are in the journal, and copied ones have a name in the undo folder or none.
+					const bool bComesBack = bTwo
+						? Exists(GetSecondNamePath(undoFolder, index))
+						: provider->Look().Stamp != 0u || HasSecondNames(undoFolder);
+					return "files that it had written are gone" + (bComesBack ? kBothBringBack : FStringView());
 				}
 				const hash::SContentHash written = bTwo ? step.Hash : hash::HashContent(step.Bytes);
 				if (step.Prior == EAssetOpPrior::Holds && step.PriorHash != written && holds(target, step.PriorHash))
@@ -2359,7 +2380,7 @@ FString CAssetWriter::LookInStash (
 	{
 		return Why;
 	}
-	OpWatch_T watch(ListWatched(Op), GetUndoFolder(Desc.OwnerRoot, Op.Id), Desc.bEndsWaits);
+	OpWatch_T watch(ListWatched(Op), GetUndoFolder(Desc.OwnerRoot, Op.Id), Journal.GetPath(), Desc.bEndsWaits);
 	const auto began = std::chrono::steady_clock::now();
 	watch.FindLost(Done, LongestWaitMs);
 	OutReport.WaitedMs = static_cast<uint32>(
@@ -2550,7 +2571,8 @@ bool CAssetWriter::FinishLogged (
 	}
 	else
 	{
-		OpWatch_T watch(ListWatched(entry.Op), GetUndoFolder(Desc.OwnerRoot, entry.Op.Id), Desc.bEndsWaits);
+		OpWatch_T watch(
+			ListWatched(entry.Op), GetUndoFolder(Desc.OwnerRoot, entry.Op.Id), Journal.GetPath(), Desc.bEndsWaits);
 		watch.FindLost(contents.Done);
 		if (watch.WasCutShort())
 		{
@@ -2576,6 +2598,7 @@ bool CAssetWriter::FinishLogged (
 	SPlan plan;
 	SVcsResult result = Prepare(entry.Op, true, plan, OutReport);
 	plan.Entry.AddFiles = entry.AddFiles;
+	plan.bAsked = bAsked;
 	plan.bLooked = contents.bLooked;
 	plan.Done = contents.Done;
 	if (result.Error == EVcsError::None)

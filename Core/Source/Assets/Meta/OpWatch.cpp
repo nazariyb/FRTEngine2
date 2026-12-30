@@ -142,6 +142,7 @@ std::filesystem::path GetSecondNamePath (const std::filesystem::path& UndoFolder
 OpWatch_T::OpWatch_T (
 	std::vector<WatchedStep_D> InSteps,
 	std::filesystem::path InUndoFolder,
+	const std::filesystem::path& Journal,
 	const std::atomic<bool>* bInEndsWaits,
 	uint32 InLongestWaitMs)
 	: Steps(std::move(InSteps))
@@ -153,13 +154,15 @@ OpWatch_T::OpWatch_T (
 	, bEndsWaits(bInEndsWaits)
 	, LongestWaitMs(InLongestWaitMs)
 {
-	// An earlier run of the operation made the folder at its beginning.
-	if (const std::optional<platform::SFileStat> folder = platform::Stat(UndoFolder); folder.has_value())
+	// An earlier run of the operation made the folder at its beginning; one that only writes new files, the journal alone.
+	std::optional<platform::SFileStat> made = platform::Stat(UndoFolder);
+	made = made.has_value() ? made : platform::Stat(Journal);
+	if (made.has_value())
 	{
 		Since = std::min(
 			Since,
 			std::chrono::system_clock::time_point(
-				std::chrono::milliseconds(FileTimeToLifecycleMs(folder->CreationTime))));
+				std::chrono::milliseconds(FileTimeToLifecycleMs(made->CreationTime))));
 	}
 	Since -= std::chrono::seconds(2);
 	bMetasOnly = std::ranges::all_of(Steps, [] (const WatchedStep_D& Step) { return MakesMetaOnly(*Step.Step); });
@@ -296,14 +299,34 @@ void OpWatch_T::GiveSecondName (size_t Step)
 
 FString OpWatch_T::PutBackOfEarlierRun (const std::vector<bool>& Done)
 {
+	const auto isWrite = [this] (size_t Step)
+	{
+		return Steps[Step].Step->Kind != EAssetOpStep::Move && MakesFile(*Steps[Step].Step);
+	};
 	for (size_t index = 0u; index < std::min(Steps.size(), Done.size()); ++index)
 	{
 		States[index].bNoted = Done[index];
+		// Nothing is left of a copy without a second name: if a file had moved there before it, that one comes back.
+		if (Done[index] && !bMetasOnly && isWrite(index) && HasLastBytes(index))
+		{
+			States[index].bDone = true;
+			MarkWrittenOver(index);
+		}
 	}
 	const std::vector<size_t> missing = FindMissing();
-	return std::ranges::any_of(missing, [this] (size_t Step) { return HasLastBytes(Step); })
+	FString why = std::ranges::any_of(missing, [this] (size_t Step) { return HasLastBytes(Step); })
 		? BringBackAtRest(false)
 		: FString();
+	// That was for the search. The steps run anew: a file that one moves again is watched until another one writes over it.
+	for (size_t index = 0u; index < Steps.size(); ++index)
+	{
+		State_D& state = States[index];
+		state.bDone = state.bDone && !isWrite(index);
+		state.bBack = false;
+		state.bWrittenOver = false;
+		state.bStays = false;
+	}
+	return why;
 }
 
 FString OpWatch_T::PutBackAtEnd (const std::vector<bool>& Done, bool bLookedThen)
@@ -380,14 +403,10 @@ FString OpWatch_T::BringBackAtRest (bool bEnds)
 					"{} is still changing files: try again when it is done", seen.Provider->GetName());
 			}
 		}
-		std::vector<size_t> missing = FindMissing();
-		if (!bEnds)
-		{
-			std::erase_if(missing, [this] (size_t Step) { return !HasLastBytes(Step); });
-		}
+		const std::vector<size_t> missing = FindMissing();
 		for (const size_t step : missing)
 		{
-			States[step].bStays = States[step].bStays || !HasLastBytes(step);
+			States[step].bStays = States[step].bStays || !HasLastBytes(step) || (!bEnds && IsLeftToItsSteps(step));
 			if (bEnds)
 			{
 				JoinPair(step);
@@ -508,12 +527,26 @@ std::vector<size_t> OpWatch_T::FindMissing ()
 	return missing;
 }
 
-// Whether the file of Step can be made again. Where a VCS tells nothing of its commands, nobody but a person takes files away.
-bool OpWatch_T::HasLastBytes (size_t Step) const
+bool OpWatch_T::IsWatched (size_t Step) const
 {
 	const auto seen = std::ranges::find(Providers, Steps[Step].Provider, &Seen_D::Provider);
-	return seen != Providers.end() && seen->Stamp != 0u
-		&& (Steps[Step].Step->Kind == EAssetOpStep::WriteFile || !FindLastName(Step).empty());
+	return seen != Providers.end() && seen->Stamp != 0u;
+}
+
+// Whether the file of Step can be made again.
+bool OpWatch_T::HasLastBytes (size_t Step) const
+{
+	return IsWatched(Step) && (Steps[Step].Step->Kind == EAssetOpStep::WriteFile || !FindLastName(Step).empty());
+}
+
+// Of a file that is gone and was written over one that had moved: whether that one is at its old place as it was. An operation
+// that goes on moves it and writes it anew.
+bool OpWatch_T::IsLeftToItsSteps (size_t Step)
+{
+	const size_t moved = Steps[Step].Step->Kind != EAssetOpStep::Move ? FindMoveUnder(Step) : kNoStep;
+	const std::optional<platform::SFileStat> from =
+		moved != kNoStep ? StatFile(Steps[moved].From) : std::optional<platform::SFileStat>();
+	return from.has_value() && HasLastBytesAtOldPlace(moved, *from);
 }
 
 /**
@@ -576,7 +609,7 @@ std::filesystem::path OpWatch_T::FindKeptFile (const hash::SContentHash& Hash) c
 	return Hash.IsValid() && found != Kept->end() ? found->second : std::filesystem::path();
 }
 
-void OpWatch_T::Begin (bool bReplay)
+void OpWatch_T::Begin (bool bReplay, const std::vector<bool>& Done)
 {
 	for (size_t index = 0u; index < Steps.size(); ++index)
 	{
@@ -602,6 +635,19 @@ void OpWatch_T::Begin (bool bReplay)
 			if (state.bDone)
 			{
 				GiveSecondName(index);
+			}
+		}
+		else if (bReplay && MakesFile(*step.Step) && index < Done.size() && Done[index])
+		{
+			// Looked after from now on: a command may take it before the steps come to it.
+			if (std::optional<platform::SFileStat> target = StatFile(GetTarget(index)); target.has_value())
+			{
+				state = State_D { std::nullopt, std::move(target), true };
+				MarkWrittenOver(index);
+				if (step.Step->Kind == EAssetOpStep::CopyFile)
+				{
+					GiveSecondName(index);
+				}
 			}
 		}
 	}

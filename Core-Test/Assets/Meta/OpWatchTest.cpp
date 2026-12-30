@@ -390,6 +390,44 @@ protected:
 		return GetUndoFolder(Tree->Tree.ProjectDir(), Op.Id);
 	}
 
+	// An import of two files into a folder that was there, with a file of its own and a changed one, and a last step.
+	[[nodiscard]] static SAssetOp MakeImport ()
+	{
+		return MakeOp({
+			WriteStep(GetPath("Склад", 0u) + ".meta", "мета 0"), WriteStep(GetPath("Склад", 1u) + ".meta", "мета 1"),
+			CopyStep(GetPath("Bulk", 0u), GetPath("Склад", 0u), GetText(0u)),
+			CopyStep(GetPath("Bulk", 1u), GetPath("Склад", 1u), GetText(1u)),
+			WriteStep("/Project/Склад/n.txt", "новий"),
+			RewriteStep("/Project/Склад/a.txt", "нове", "старе"), WriteStep("/Project/z.txt", "останній")
+		});
+	}
+
+	static constexpr uint32 kImported = 6u;   // the steps of MakeImport before its last one
+
+	// The folder as it is before the import, all files at their old place, and a new process.
+	void PrepareImport ()
+	{
+		SetBack();
+		platform::RemoveTree(Tree->Abs("/Project/Склад"));
+		platform::RemoveFile(Tree->Abs("/Project/z.txt"));
+		EXPECT_TRUE(platform::MakeFolder(Tree->Abs("/Project/Склад")));
+		Tree->Write("/Project/Склад/a.txt", "старе");
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+	}
+
+	// How many of the files that the import makes in the folder are there as it made them.
+	[[nodiscard]] uint32 CountImported () const
+	{
+		uint32 count = 0u;
+		for (uint32 file = 0u; file < 2u; ++file)
+		{
+			count += Tree->Read(GetPath("Склад", file)) == GetText(file) ? 1u : 0u;
+			count += Tree->Read(GetPath("Склад", file) + ".meta") == FString::Format("мета {}", file) ? 1u : 0u;
+		}
+		count += Tree->Read("/Project/Склад/n.txt") == "новий" ? 1u : 0u;
+		return count + (Tree->Read("/Project/Склад/a.txt") == "нове" ? 1u : 0u);
+	}
+
 	std::unique_ptr<CWriterTree> Tree;
 	PlayedProvider_T Provider;
 	SAssetWriteReport Report;
@@ -1369,6 +1407,258 @@ TEST_F(OpWatchTest_T, WhatAPersonRemovedAfterACrashComesBackOnlyWhenAsked)
 			EXPECT_EQ(started.PutBack.size(), bRetry ? 0u : 4u);
 			EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
 		}
+	}
+}
+
+// The same for what an operation has copied and written. The sources may be gone by then, or be other ones.
+TEST_F(OpWatchTest_T, WhatAnInterruptedImportHadMadeComesBackWhenAPersonDecides)
+{
+	enum class Source_E : uint8
+	{
+		There,
+		Gone,
+		Saved
+	};
+	for (const bool bRetry : { true, false })
+	{
+		for (const bool bFolderToo : { true, false })
+		{
+			for (const Source_E source : { Source_E::There, Source_E::Gone, Source_E::Saved })
+			{
+				SCOPED_TRACE(
+					FString::Format("retry {}, folder too {}, source {}", bRetry, bFolderToo, static_cast<int>(source))
+						.CStr());
+				PrepareImport();
+				Tree->Writer->SetStopAfterStepForTest(kImported);
+				EXPECT_NE(Run(MakeImport()).Error, EVcsError::None);
+				ASSERT_EQ(CountImported(), kImported);
+				Tree->Writer = Tree->MakeWriter(true, &Provider);
+				EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/Склад")));
+				if (!bFolderToo)
+				{
+					EXPECT_TRUE(platform::MakeFolder(Tree->Abs("/Project/Склад")));
+				}
+				for (uint32 file = 0u; file < 2u && source != Source_E::There; ++file)
+				{
+					EXPECT_TRUE(platform::RemoveFile(Tree->Abs(GetPath("Bulk", file))));
+					if (source == Source_E::Saved)
+					{
+						Tree->Write(GetPath("Bulk", file), "збережено");
+					}
+				}
+
+				SAssetWriteReport started;
+				FString error;
+				EXPECT_FALSE(Tree->Writer->FinishByItself(started, &error));
+				EXPECT_EQ(
+					error,
+					"files that it had written are gone, and \"Retry\" and \"Abandon\" both bring back those that are "
+					"nowhere else");
+				EXPECT_EQ(Tree->MakeWriter(false)->GetWhyItWaits(), error);
+				EXPECT_EQ(CountImported(), 0u) << "a start brings nothing back";
+
+				SOpJournalEntry left;
+				EXPECT_TRUE(
+					bRetry ? Tree->Writer->RollForward(started, &error) : Tree->Writer->Abandon(left, started, &error))
+					<< error.CStr();
+				EXPECT_EQ(CountImported(), kImported);
+				EXPECT_EQ(Tree->Exists("/Project/z.txt"), bRetry);
+				EXPECT_TRUE(started.Whys.empty()) << started.Whys.front().CStr();
+				EXPECT_FALSE(started.bStale);
+				EXPECT_EQ(started.PutBack.size(), bRetry ? 0u : kImported);
+				EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
+			}
+		}
+	}
+}
+
+// A copy that nothing is left of is named, and its meta does not come back alone.
+TEST_F(OpWatchTest_T, AMetaDoesNotComeBackWithoutItsCopy)
+{
+	for (const bool bSource : { true, false })
+	{
+		SCOPED_TRACE(bSource);
+		PrepareImport();
+		Tree->Writer->SetStopAfterStepForTest(kImported);
+		const SAssetOp op = MakeImport();
+		EXPECT_NE(Run(op).Error, EVcsError::None);
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+		EXPECT_TRUE(platform::RemoveFile(GetFolder(op) / "second-3"));
+		EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/Склад")));
+		if (!bSource)
+		{
+			EXPECT_TRUE(platform::RemoveFile(Tree->Abs(GetPath("Bulk", 1u))));
+		}
+		SAssetWriteReport retried;
+		FString error;
+		EXPECT_TRUE(Tree->Writer->RollForward(retried, &error)) << error.CStr();
+		EXPECT_EQ(CountImported(), bSource ? kImported : kImported - 2u);
+		EXPECT_EQ(Tree->Exists(GetPath("Склад", 1u)), bSource);
+		EXPECT_EQ(Tree->Exists(GetPath("Склад", 1u) + ".meta"), bSource);
+		EXPECT_EQ(
+			std::ranges::contains(
+				retried.Whys,
+				"'/Project/Склад/1.txt' was left as it is: '/Project/Bulk/1.txt', which was to be copied, is gone or was "
+				"saved since"),
+			!bSource);
+	}
+}
+
+// Its second name is the same file, and has what somebody has written into it since: no reason to take its meta away.
+TEST_F(OpWatchTest_T, ACopyThatWasWrittenIntoSinceComesBackAsItWas)
+{
+	PrepareImport();
+	Tree->Writer->SetStopAfterStepForTest(kImported);
+	EXPECT_NE(Run(MakeImport()).Error, EVcsError::None);
+	Tree->Writer = Tree->MakeWriter(true, &Provider);
+	HeldFile_T(Tree->Abs(GetPath("Склад", 1u)), "збережено");
+	EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/Склад")));
+	SAssetWriteReport retried;
+	FString error;
+	EXPECT_TRUE(Tree->Writer->RollForward(retried, &error)) << error.CStr();
+	EXPECT_EQ(Tree->Read(GetPath("Склад", 1u)), "збережено");
+	EXPECT_EQ(Tree->Read(GetPath("Склад", 1u) + ".meta"), "мета 1");
+	EXPECT_EQ(CountImported(), kImported - 1u);
+	EXPECT_TRUE(retried.Whys.empty()) << retried.Whys.front().CStr();
+}
+
+// No process ended: nobody waited any longer for the command, which had listed the files before they came. Or it has them, and
+// then nothing comes back before a person has decided about the stash.
+TEST_F(OpWatchTest_T, AStashThatOutlastsAnImportTakesNothingOfItForGood)
+{
+	for (const bool bHas : { false, true })
+	{
+		SCOPED_TRACE(bHas);
+		PrepareImport();
+		Provider.PatienceMs = 60u;
+		Provider.OnLook = [&]
+		{
+			if (CountImported() == kImported && Provider.Activity == VcsActivity_E::Quiet)
+			{
+				Provider.Write(VcsActivity_E::Rewriting);
+			}
+		};
+		EXPECT_NE(Run(MakeImport()).Error, EVcsError::None);
+		EXPECT_TRUE(Report.bAsksPerson);
+		EXPECT_TRUE(Report.WhyUnfinished.StartsWith("Git is changing files, and has not come to an end"))
+			<< Report.WhyUnfinished.CStr();
+		ASSERT_EQ(CountImported(), kImported);
+		const std::filesystem::path folder = Tree->Abs("/Project/Склад");
+		for (const FStringView name : { "0.txt", "0.txt.meta", "1.txt", "1.txt.meta", "n.txt", "a.txt" })
+		{
+			if (bHas)
+			{
+				Provider.PutAway.insert(FString::FromPath(folder / name.ToPath()));
+			}
+		}
+		EXPECT_TRUE(platform::RemoveTree(folder));
+		EXPECT_TRUE(platform::RemoveFile(Tree->Abs(GetPath("Bulk", 0u))));
+		EXPECT_TRUE(platform::RemoveFile(Tree->Abs(GetPath("Bulk", 1u))));
+		Provider.OnLook = nullptr;
+		Provider.PatienceMs = 20000u;
+		Provider.Write(VcsActivity_E::Quiet);
+		SAssetWriteReport retried;
+		FString error;
+		if (bHas)
+		{
+			EXPECT_FALSE(Tree->Writer->RollForward(retried, &error));
+			EXPECT_EQ(error, "6 of 7 files are in Git's stash: take them out first (git stash pop), then retry");
+			EXPECT_EQ(CountImported(), 0u);
+			Provider.PutAway.clear();   // dropped, and the person asks for the files all the same
+		}
+		EXPECT_TRUE(Tree->Writer->RollForward(retried, &error)) << error.CStr();
+		EXPECT_EQ(CountImported(), kImported);
+		EXPECT_TRUE(Tree->Exists("/Project/z.txt"));
+		EXPECT_TRUE(retried.Whys.empty()) << retried.Whys.front().CStr();
+	}
+}
+
+// A retry that has brought files back is an operation like any other: what a command does to them then is seen.
+TEST_F(OpWatchTest_T, WhatARetryHasBroughtBackIsLookedAfterLikeTheRest)
+{
+	for (const bool bHas : { false, true })
+	{
+		SCOPED_TRACE(bHas);
+		PrepareImport();
+		Tree->Writer->SetStopAfterStepForTest(kImported);
+		EXPECT_NE(Run(MakeImport()).Error, EVcsError::None);
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+		EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/Склад")));
+		if (!bHas)
+		{
+			EXPECT_TRUE(platform::RemoveFile(Tree->Abs(GetPath("Bulk", 1u))));
+		}
+		bool bTaken = false;
+		Provider.OnLook = [&]
+		{
+			if (!bTaken && Tree->Writer->GetStepsDone() != 0u)   // of the first meta: the files that it takes are still to come
+			{
+				bTaken = true;
+				Provider.Play(VcsActivity_E::Rewriting, 2u, [&]
+				{
+					for (const FString& path : { GetPath("Склад", 1u), GetPath("Склад", 1u) + ".meta" })
+					{
+						EXPECT_TRUE(platform::RemoveFile(Tree->Abs(path)));
+						if (bHas)
+						{
+							Provider.PutAway.insert(FString::FromPath(Tree->Abs(path)));
+						}
+					}
+				});
+			}
+		};
+		SAssetWriteReport retried;
+		EXPECT_FALSE(Tree->Writer->RollForward(retried));
+		Provider.OnLook = nullptr;
+		EXPECT_TRUE(bTaken);
+		EXPECT_EQ(
+			retried.WhyUnfinished,
+			bHas
+				? "Git changed files while they were being written. 4 of 7 files are written, 6 that Git had removed were put "
+					"back, 2 are in Git's stash"
+				: "Git changed files while they were being written. 6 of 7 files are written, 6 that Git had removed were put "
+					"back");
+		EXPECT_EQ(CountImported(), bHas ? kImported - 2u : kImported) << "no file is there and in the stash";
+		if (bHas)
+		{
+			Provider.PutAway.clear();   // popped
+			Tree->Write(GetPath("Склад", 1u), GetText(1u));
+			Tree->Write(GetPath("Склад", 1u) + ".meta", "мета 1");
+		}
+		FString error;
+		EXPECT_TRUE(Tree->Writer->RollForward(retried, &error)) << error.CStr();
+		EXPECT_EQ(CountImported(), kImported);
+		EXPECT_TRUE(Tree->Exists("/Project/z.txt"));
+	}
+}
+
+// `git clean -fd` takes the folders that are empty now. The operation had made one of them, and there is nothing to bring back.
+TEST_F(OpWatchTest_T, AFolderThatTheOperationHadMadeIsMadeAgainWithTheOneThatItWasIn)
+{
+	for (const bool bAsked : { true, false })
+	{
+		SCOPED_TRACE(bAsked);
+		SetBack();
+		platform::RemoveTree(Tree->Abs("/Project/Ряд"));
+		ASSERT_TRUE(platform::MakeFolder(Tree->Abs("/Project/Ряд")));
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+		Tree->Writer->SetStopAfterStepForTest(1u);
+		EXPECT_NE(
+			Run(MakeOp({
+				PathStep(EAssetOpStep::MakeFolder, "/Project/Ряд/Нова"),
+				CopyStep(GetPath("Bulk", 0u), "/Project/Ряд/Нова/0.txt", GetText(0u))
+			})).Error,
+			EVcsError::None);
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+		EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/Ряд")));
+		SAssetWriteReport finished;
+		FString error;
+		EXPECT_TRUE(
+			bAsked ? Tree->Writer->RollForward(finished, &error) : Tree->Writer->FinishByItself(finished, &error))
+			<< error.CStr();
+		EXPECT_EQ(Tree->Read("/Project/Ряд/Нова/0.txt"), bAsked ? GetText(0u) : FString())
+			<< "a start cannot tell the command from a person who wants the folder no more";
+		EXPECT_EQ(finished.Whys.empty(), bAsked);
 	}
 }
 
@@ -2380,6 +2670,55 @@ TEST_F(OpWatchPairTest_T, ARetryWaitsForTheStashThoughTheCommittedFilesAreBack)
 	Finish(false, ended);
 	EXPECT_FALSE(Tree->Exists(kNewMeta)) << "the stash could not bring it back";
 	EXPECT_EQ(ended.PutAway, std::vector<FString> { FString(kNewMeta) });
+}
+
+// A retry of an operation that was done to the end but for its last word, with both files back at their old place: it moves them
+// anew, and a command takes the meta away before it is written.
+TEST_F(OpWatchPairTest_T, AMetaThatACommandTakesFromARetryComesBackToo)
+{
+	SetPairBack();
+	EndBefore(MakePairMove(), 3u);
+	ASSERT_EQ(Tree->Read(kNewMeta), kNewText);
+	EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/BulkA")));
+	Tree->Write(kFile, kPicture);
+	Tree->Write(kMeta, kOldText);
+	bool bTaken = false;
+	Provider.OnLook = [&]
+	{
+		if (!bTaken && Tree->Exists(kNewMeta) && Tree->Read(kNewMeta) == kOldText)
+		{
+			bTaken = true;
+			Provider.Play(
+				VcsActivity_E::Rewriting, 2u, [&] { EXPECT_TRUE(platform::RemoveFile(Tree->Abs(kNewMeta))); });
+		}
+	};
+	SAssetWriteReport retried;
+	EXPECT_FALSE(Tree->Writer->RollForward(retried));
+	Provider.OnLook = nullptr;
+	EXPECT_TRUE(bTaken);
+	EXPECT_EQ(retried.PutBack, std::vector<FString> { FString(kNewMeta) });
+	EXPECT_EQ(Tree->Read(kNewMeta), kOldText);
+	Finish(true, retried);
+	EXPECT_EQ(Tree->Read(kNewFile), kPicture);
+	EXPECT_EQ(Tree->Read(kNewMeta), kNewText);
+	EXPECT_FALSE(Tree->Exists(kFile));
+	EXPECT_FALSE(Tree->Exists(kMeta));
+}
+
+// A command put the meta back at its old place, and left the asset at the new one.
+TEST_F(OpWatchPairTest_T, AMetaThatIsBackWithoutItsAssetIsMovedAndWrittenAgain)
+{
+	SetPairBack();
+	EndBefore(MakePairMove(), 3u);
+	EXPECT_TRUE(platform::RemoveFile(Tree->Abs(kNewMeta)));
+	Tree->Write(kMeta, kOldText);
+	SAssetWriteReport retried;
+	FString error;
+	EXPECT_TRUE(Tree->Writer->RollForward(retried, &error)) << error.CStr();
+	EXPECT_TRUE(retried.Whys.empty()) << retried.Whys.front().CStr();
+	EXPECT_EQ(Tree->Read(kNewFile), kPicture);
+	EXPECT_EQ(Tree->Read(kNewMeta), kNewText);
+	EXPECT_FALSE(Tree->Exists(kMeta));
 }
 
 // Import settings that nobody had committed: what the operation wrote has them, and the meta at the old place has not.

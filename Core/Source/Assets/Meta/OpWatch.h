@@ -100,20 +100,22 @@ public:
 	// Set: called of a step that is done, and of a Move that is undone again.
 	std::function<void(size_t Step, bool bDone)> OnStep;
 
+	// Journal: the log that has the operation; empty for one that only begins now.
 	// LongestWaitMs: where nobody may wait for as long as a provider would (IVcsProvider::GetPatienceMs), for all waits together.
 	// bEndsWaits, set: from any thread, no wait goes on once it is true.
 	OpWatch_T (
 		std::vector<WatchedStep_D> InSteps,
 		std::filesystem::path InUndoFolder,
+		const std::filesystem::path& Journal,
 		const std::atomic<bool>* bInEndsWaits = nullptr,
 		uint32 InLongestWaitMs = ~0u);
 
 	OpWatch_T (const OpWatch_T&) = delete;
 	OpWatch_T& operator= (const OpWatch_T&) = delete;
 
-	// What an earlier run of the operation had moved, has a second name, and is nowhere any more: puts it back where it had
-	// been moved to, if the VCS does not have it. Done, by step, is what the journal has. Waits until the VCS is at rest. Not
-	// empty: why one of them is still gone.
+	// What an earlier run of the operation had moved, copied or written, and is nowhere any more: puts it back where it was, if
+	// the VCS does not have it and there is something to make it from. Done, by step, is what the journal has. Waits until the
+	// VCS is at rest. Not empty: why one of them is still gone.
 	[[nodiscard]] FString PutBackOfEarlierRun (const std::vector<bool>& Done);
 	// The same for an operation that ends where it stands: afterwards its undo folder may go. Done, by step, is what the journal
 	// has: a Move that is not done gets its old place, and what the operation has copied and written comes back too. bLooked:
@@ -124,8 +126,9 @@ public:
 	// Of an operation that stands still, by what the journal has of it (Done): fills the lists of the steps whose file is at none
 	// of its places, GetPutAway() where the VCS has it, and GetGone(). LongestMs: how long the VCS has for its answer.
 	void FindLost (const std::vector<bool>& Done, uint32 LongestMs = ~0u);
-	// Looks at the files as they are, and gives a second name to those that an earlier run has moved. Before the first step.
-	void Begin (bool bReplay);
+	// Looks at the files as they are, and gives a second name to those that an earlier run has moved or, by Done, has copied.
+	// Before the first step. Done: of a replay, by step, what the journal has.
+	void Begin (bool bReplay, const std::vector<bool>& Done);
 	// Whether the operation may go on with Step, a Move with its second name. Waits while the VCS is at work; false once the
 	// operation has to stop.
 	[[nodiscard]] bool Before (size_t Step);
@@ -153,6 +156,8 @@ public:
 	[[nodiscard]] bool IsOfNewMetasOnly () const noexcept { return bMetasOnly; }
 	[[nodiscard]] uint32 GetWaitedMs () const noexcept { return static_cast<uint32>(WaitedMs); }
 	[[nodiscard]] bool IsDone (size_t Step) const { return States[Step].bDone; }
+	// Whether the VCS of Step's file tells of its commands. Where it does not, nobody but a person takes files away.
+	[[nodiscard]] bool IsWatched (size_t Step) const;
 	// The provider that has the files of Step.
 	[[nodiscard]] const IVcsProvider* GetProvider (size_t Step) const { return Steps[Step].Provider; }
 	// The provider whose tree it is about, once stopped.
@@ -190,7 +195,7 @@ private:
 		std::optional<platform::SFileStat> Target;   // of one that the step has made or moved
 		bool bDone = false;
 		bool bBack = false;          // of a Move: it was done, and the file is at its old place again
-		bool bNoted = false;         // of a Move: an earlier run had done it
+		bool bNoted = false;         // an earlier run had done it
 		bool bReplaced = false;      // of a Move: MarkReplaced
 		bool bWrittenOver = false;   // the file that a Move brought is by now what a later step made of it
 		bool bStays = false;         // a missing file that nobody puts back
@@ -252,6 +257,7 @@ private:
 	[[nodiscard]] std::vector<size_t> FindMissing ();
 	[[nodiscard]] bool HasLastBytes (size_t Step) const;
 	[[nodiscard]] Place_E FindPlace (size_t Step);
+	[[nodiscard]] bool IsLeftToItsSteps (size_t Step);
 	// The Move that brought the file which the WriteFile or the CopyFile Step has written over; kNoStep: none.
 	[[nodiscard]] size_t FindMoveUnder (size_t Step) const;
 	// Where the file of the Move or the CopyFile Step is yet: its second name; else what the undo keeps of a file that is written

@@ -76,7 +76,8 @@
  *    because another one takes its identity over (a consolidation), when that one's write was left out. An asset and its
  *    meta that both still wait in one run of Moves or Trashes are left together. A create goes in with WriteFileNew and a copy
  *    with CopyFileNew, so a file that lands between the check and the write is kept too. No write creates a folder: one
- *    renamed or deleted since the plan is not brought back. Where a copy is left out, the meta that the op made for it
+ *    renamed or deleted since the plan is not brought back, but for one that the op itself had made, by a RollForward that a
+ *    person asked for (below). Where a copy is left out, the meta that the op made for it
  *    goes to the trash if it still holds the op's bytes. RemoveEmptyFolder leaves a folder that holds anything without a
  *    word. A first run that left out a step so fails stale: at once, with nothing written, when no file has changed
  *    before it; else the rest of it is written and finished, and its caller plans again from what is there now, so nothing
@@ -95,14 +96,15 @@
  * - it has changed them: the op stops where it is. It moves nothing back, since the files that are at their new places are
  *   not what the VCS counts on, one way or the other. The log says that it stopped so (COpJournal::Hold): no start and no
  *   later Run finishes it by itself, only RollForward and Abandon, when a person asks for them.
- * No file is lost to it: what the op had moved, and the VCS took away without having it, is put back at its new place from
- * the second name that it has in the op's undo folder (OpUndo.h), also where the VCS has put an older state of the file at
- * its old place, which stays there. The files are looked at when the op stops, and behind its last step, or the last one that
+ * No file is lost to it: what the op had moved or copied, and the VCS took away without having it, is put back at its new
+ * place from the second name that it has in the op's undo folder (OpUndo.h), and what it had written is written again. Also
+ * where the VCS has put an older state of the file at its old place, which stays there.
+ * The files are looked at when the op stops, and behind its last step, or the last one that
  * went back, when the VCS has written anything since a second before the first one. Another file in the place of the op's is a
  * save, where no command was seen that puts files away. A move that fails beside such a command is tried again, twice at most;
  * one that fails for any other reason goes back, as ever.
- * Later, files are put back only when a person asks: by RollForward and by Abandon, and not where the op had looked for its
- * files when it stopped, since what is gone then a person has taken away. No start and no other op does it.
+ * Later, files are put back only when a person asks: by RollForward, which then goes on, and by Abandon, and not where the op
+ * had looked for its files when it stopped, since what is gone then a person has taken away. No start and no other op does it.
  *
  * Edit [31]'s TakeOwnership(Root) (the Owner.lock, then RollForward, shared by CEngine and AssetTool) is F4's, which wires
  * the hosts; since Run settles the journal itself, it is what lets a host finish an op at start-up rather than at its

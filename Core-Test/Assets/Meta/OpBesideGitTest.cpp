@@ -31,6 +31,7 @@ using namespace frt::assets;
 using frt::test::meta::CWriterTree;
 using frt::test::meta::FileStep;
 using frt::test::meta::MakeOp;
+using frt::test::meta::WriteStep;
 
 
 namespace
@@ -424,6 +425,65 @@ TEST_F(OpBesideGitTest_T, AStashBesideAMoveLosesNoChangesToCommittedFiles)
 		EXPECT_EQ(count(), 0u) << "put back " << ended.PutBack.size() << ", in the stash " << ended.PutAway.size();
 	}
 	RecordProperty("atRisk", static_cast<int>(atRisk));
+}
+
+// Such an operation has no undo folder that would say when it began, and an older stash has nothing of it.
+TEST_F(OpBesideGitTest_T, AStashBehindAnInterruptedOperationThatOnlyWroteIsFound)
+{
+	constexpr std::chrono::milliseconds kLater(3100);   // git tells whole seconds, and two are granted to it
+	for (const bool bOlder : { false, true })
+	{
+		for (const bool bRetry : { true, false })
+		{
+			SCOPED_TRACE(FString::Format("older {}, retry {}", bOlder, bRetry).CStr());
+			RepositoryTree_T repository(Git, FString::Format("Записи {}{}", bOlder, bRetry));
+			CWriterTree& tree = repository.Tree;
+			const FStringView files[] = { "/Project/Нове.txt", "/Project/Ще одне.txt" };
+			if (bOlder)
+			{
+				tree.Write(files[0], "давніше");
+				ASSERT_EQ(repository.Run({ "stash", "push", "-q", "-u" }).ExitCode, 0);
+				std::this_thread::sleep_for(kLater);
+			}
+			tree.Writer->SetStopAfterStepForTest(1u);
+			SAssetWriteReport report;
+			(void)tree.Writer->Run(MakeOp({ WriteStep(files[0], "один"), WriteStep(files[1], "два") }), report);
+			ASSERT_TRUE(report.bLeftUnfinished);
+			tree.Writer = tree.MakeWriter(true, &repository.Provider);
+			if (bOlder)
+			{
+				ASSERT_TRUE(platform::RemoveFile(tree.Abs(files[0])));
+			}
+			else
+			{
+				ASSERT_EQ(repository.Run({ "stash", "push", "-q", "-u" }).ExitCode, 0);
+				ASSERT_FALSE(tree.Exists(files[0]));
+				std::this_thread::sleep_for(kLater);
+			}
+			SAssetWriteReport ended;
+			SOpJournalEntry left;
+			FString error;
+			if (bRetry)
+			{
+				EXPECT_EQ(tree.Writer->RollForward(ended, &error), bOlder);
+				EXPECT_EQ(
+					error,
+					bOlder ? "" : "1 of 2 files is in Git's stash: take it out first (git stash pop), then retry");
+			}
+			else
+			{
+				EXPECT_TRUE(tree.Writer->Abandon(left, ended, &error)) << error.CStr();
+				EXPECT_EQ(ended.PutAway.size(), bOlder ? 0u : 1u);
+			}
+			EXPECT_EQ(tree.Read(files[0]), bOlder ? "один" : "");
+			if (!bOlder)
+			{
+				const test::SProcessResult popped = repository.Run({ "stash", "pop", "-q" });
+				EXPECT_EQ(popped.ExitCode, 0) << popped.Errors.CStr();
+				EXPECT_EQ(tree.Read(files[0]), "один");
+			}
+		}
+	}
 }
 
 // Nobody has asked for the state of the submodule yet, so its git is not known when the move begins.
