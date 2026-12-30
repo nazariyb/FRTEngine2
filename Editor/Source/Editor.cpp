@@ -60,7 +60,7 @@ constexpr float PlayTint[3] = { 0.72f, 0.85f, 1.60f };
 // How long a notice stays in the toolbar.
 constexpr double NoticeSeconds = 8.0;
 // How often the game module's build is looked at: a few times a second is immediate to a
-// person, and a file's time costs next to nothing.
+// person, and a file's time costs a worker next to nothing.
 constexpr double GamePollSeconds = 0.25;
 
 bool HasAnyModifier (SFlags<input::EInputModifier> Modifiers)
@@ -767,12 +767,12 @@ bool CEditor::BuildEditWorld ()
 void CEditor::PollGameModule ()
 {
 	const double now = ImGui::GetTime();
-	if (now < NextGamePoll)
+	if (bPollGameNow || now >= NextGamePoll)
 	{
-		return;
+		NextGamePoll = now + GamePollSeconds;
+		Module.LookForNewerBuild(std::exchange(bPollGameNow, false));
 	}
-	NextGamePoll = now + GamePollSeconds;
-	if (Module.HasNewerBuild())
+	if (Module.TakeNewerBuild())
 	{
 		ReloadGame();
 	}

@@ -1193,6 +1193,98 @@ TEST(GameModule, TheEnginesShutDownUnloadsItsModuleThroughTheBarrier)
 	EXPECT_EQ(result.Output.Replace("\r\n", "\n"), expected) << result.Errors.CStr();
 }
 
+#if FRT_WITH_GAME_HOT_RELOAD
+/**
+ * A host that polls each few frames never waits for the drive: the pool's only worker is held, as by a volume that does not
+ * answer, and the look still returns, without an answer. Seen failing with a look on the calling thread, which is what the
+ * editor did before. What becomes of a look: dropped by a drain, it is asked for again; one that ends after the module is
+ * released, or after the module object itself is gone, tells nobody.
+ */
+TEST(GameModule, ALookForANewerBuildWaitsForNoDriveAndEndsWithItsModule)
+{
+	const std::filesystem::path directory = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Збірка {}", platform::GetCurrentProcessId()).ToPath();
+	std::filesystem::create_directories(directory);
+	constexpr FStringLiteral kNotBuilt = "Core-TestGameThatIsNotBuilt";
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	std::atomic<bool> bHeld = false;
+	std::atomic<bool> bFree = false;
+	const auto hold = [&]
+	{
+		bHeld = false;
+		bFree = false;
+		pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [&]
+		{
+			bHeld = true;
+			const auto deadline = std::chrono::steady_clock::now() + Watchdog;
+			while (!bFree && !jobs::CWorkerPool::IsCancelled() && std::chrono::steady_clock::now() < deadline)
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+		});
+		return test::WaitUntil([&] { return bHeld.load(); });
+	};
+	const auto isIdle = [&] { return pool.IsIdle(); };
+
+	std::optional<CGameModule> module(std::in_place, &pool);
+	module->SetQuiet(true);
+	module->LookForNewerBuild();
+	module->LookForNewerBuild(true);
+	EXPECT_FALSE(module->TakeNewerBuild());
+	EXPECT_EQ(pool.GetStats().Submitted, 0u) << "a host without a game asks nothing";
+
+	EXPECT_FALSE(module->Load(kNotBuilt, directory));
+	const std::filesystem::path build = module->GetBuildPath();
+	module->LookForNewerBuild();
+	ASSERT_TRUE(test::WaitUntil(isIdle));
+	EXPECT_FALSE(module->TakeNewerBuild()) << "there is no file";
+
+	ASSERT_TRUE(platform::WriteFileText(build, "a build"));
+	ASSERT_TRUE(hold());
+	module->LookForNewerBuild();
+	EXPECT_FALSE(module->TakeNewerBuild()) << "nobody has looked yet";
+	const uint64 submitted = pool.GetStats().Submitted;
+	module->LookForNewerBuild();
+	EXPECT_EQ(pool.GetStats().Submitted, submitted) << "one look at a time";
+	bFree = true;
+	EXPECT_TRUE(test::WaitUntil([&] { return module->TakeNewerBuild(); }));
+	EXPECT_FALSE(module->TakeNewerBuild()) << "told once";
+
+	// Asked for at once, whatever the workers do: here, and what was on its way is forgotten.
+	ASSERT_TRUE(test::WaitUntil(isIdle));
+	ASSERT_TRUE(hold());
+	module->LookForNewerBuild();
+	module->LookForNewerBuild(true);
+	EXPECT_TRUE(module->TakeNewerBuild());
+	bFree = true;
+	ASSERT_TRUE(test::WaitUntil(isIdle));
+	EXPECT_FALSE(module->TakeNewerBuild());
+
+	// A module barrier drops what no worker has begun.
+	ASSERT_TRUE(hold());
+	module->LookForNewerBuild();
+	pool.CancelAllAndDrain();
+	EXPECT_FALSE(module->TakeNewerBuild());
+	module->LookForNewerBuild();
+	EXPECT_TRUE(test::WaitUntil([&] { return module->TakeNewerBuild(); })) << "it was asked for again";
+
+	// What was found of a build that is released is no news of the next one.
+	module->LookForNewerBuild();
+	ASSERT_TRUE(test::WaitUntil(isIdle));
+	module->Unload();
+	EXPECT_FALSE(module->TakeNewerBuild());
+
+	EXPECT_FALSE(module->Load("Core-TestGameThatIsNotBuiltEither", directory));
+	ASSERT_TRUE(hold());
+	module->LookForNewerBuild();
+	module.reset();
+	bFree = true;
+	EXPECT_TRUE(test::WaitUntil(isIdle)) << "the task needs nothing of the module";
+	std::error_code ec;
+	std::filesystem::remove_all(directory, ec);
+}
+#endif
+
 // AssetTool loads the project's game module, as every host does (design §6.1): a module that loads is silent, a build
 // that is there but does not load (built for another engine) is one warning on stderr, and the run goes on. Two runs of
 // newguid, which needs no project, over scratch projects whose Binaries hold a copy of each test game.

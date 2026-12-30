@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <mutex>
 #include <system_error>
 
 #include "BuildConfig.h"
@@ -548,6 +549,7 @@ void CGameModule::NotifyLoaded ()
 
 void CGameModule::Unload ()
 {
+	ForgetBuildLook();
 #if !FRT_MONOLITHIC
 	if (Handle)
 	{
@@ -596,26 +598,103 @@ void CGameModule::Unload ()
 	SourceWriteTime = 0;
 }
 
-bool CGameModule::HasNewerBuild () const
+bool CGameModule::IsNewerBuild (const std::filesystem::path& Path, int64 LoadedWriteTime)
 {
 #if FRT_WITH_GAME_HOT_RELOAD
 	// Watched from the first Load on, loaded or not.
-	if (SourcePath.empty())
+	if (Path.empty())
 	{
 		return false;
 	}
-	const int64 writeTime = GetWriteTime(SourcePath);
+	const int64 writeTime = GetWriteTime(Path);
 	// No DLL at all (a clean, or a link that failed and deleted it) is nothing to reload yet.
-	if (writeTime == 0 || writeTime == SourceWriteTime)
+	if (writeTime == 0 || writeTime == LoadedWriteTime)
 	{
 		return false;
 	}
-	std::filesystem::path pdb = SourcePath;
+	std::filesystem::path pdb = Path;
 	pdb.replace_extension(".pdb");
-	return platform::IsFileWriteFinished(SourcePath) && platform::IsFileWriteFinished(pdb);
+	return platform::IsFileWriteFinished(Path) && platform::IsFileWriteFinished(pdb);
 #else
+	(void)Path;
+	(void)LoadedWriteTime;
 	return false;
 #endif
+}
+
+bool CGameModule::HasNewerBuild () const
+{
+	return IsNewerBuild(SourcePath, SourceWriteTime);
+}
+
+
+// Shared with the task that looks, which may outlive the module: it holds nothing else of it.
+struct CGameModule::BuildLook_T
+{
+	std::filesystem::path Path;
+	int64 LoadedWriteTime = 0;
+	// Held while the files are asked: IsFileWriteFinished opens the DLL for itself alone, and a copy of it would fail then.
+	std::mutex Mutex;
+	bool bForgotten = false;
+	std::atomic<bool> bDone = false;
+	bool bNewer = false;
+
+
+	void Run ()
+	{
+		const std::scoped_lock lock(Mutex);
+		if (!bForgotten)
+		{
+			bNewer = IsNewerBuild(Path, LoadedWriteTime);
+			bDone.store(true, std::memory_order_release);
+		}
+	}
+};
+
+
+void CGameModule::ForgetBuildLook ()
+{
+	if (BuildLook != nullptr)
+	{
+		{
+			const std::scoped_lock lock(BuildLook->Mutex);
+			BuildLook->bForgotten = true;
+		}
+		BuildLook.reset();
+	}
+}
+
+void CGameModule::LookForNewerBuild (bool bNow)
+{
+	bNow = bNow || Pool == nullptr;
+	// One that nobody holds any more and that did not end was dropped by a drain of the pool.
+	const bool bUnderWay =
+		BuildLook != nullptr && (BuildLook.use_count() > 1 || BuildLook->bDone.load(std::memory_order_acquire));
+	if (SourcePath.empty() || (bUnderWay && !bNow))
+	{
+		return;
+	}
+	ForgetBuildLook();
+	BuildLook = std::make_shared<BuildLook_T>();
+	BuildLook->Path = SourcePath;
+	BuildLook->LoadedWriteTime = SourceWriteTime;
+	if (bNow)
+	{
+		BuildLook->Run();
+		return;
+	}
+	Pool->Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [look = BuildLook] { look->Run(); });
+}
+
+bool CGameModule::TakeNewerBuild ()
+{
+	if (BuildLook == nullptr || !BuildLook->bDone.load(std::memory_order_acquire))
+	{
+		return false;
+	}
+	const bool bNewer = BuildLook->bNewer;
+	BuildLook.reset();
+	return bNewer;
 }
 
 void* CGameModule::FindSymbol (const char* SymbolName) const
