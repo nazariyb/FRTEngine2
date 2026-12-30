@@ -362,8 +362,8 @@ int32 RunMove (CCommandletContext& Context)
 	return RunFileCommand(Context, kVerb, run, command);
 }
 
-// duplicate <asset|folder>... [--to=<path>] [--dry-run]: beside each, under the next free name (Rifle_1), or to <path>, which is
-// read as move's target. With --to what is copied may lie in a mount that the run only reads.
+// duplicate <asset|folder>... [--to=<path>] [--together] [--dry-run]: beside each, under the next free name (Rifle_1), or to
+// <path>, which is read as move's target. With --to what is copied may lie in a mount that the run only reads.
 int32 RunDuplicate (CCommandletContext& Context)
 {
 	constexpr FStringLiteral kVerb = "duplicate";
@@ -378,6 +378,7 @@ int32 RunDuplicate (CCommandletContext& Context)
 	}
 	assets::SAssetCommand command;
 	command.Kind = assets::AssetCommandKind_E::Duplicate;
+	command.Options.bMoveTogether = Context.HasOption("together");
 	SRegistryRun run;
 	int32 result = Open(Context, kVerb, Context.Arguments.size(), !to.has_value(), run, command.Items);
 	if (result != ExitSuccess)

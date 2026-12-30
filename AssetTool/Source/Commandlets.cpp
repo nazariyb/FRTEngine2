@@ -38,7 +38,7 @@ constexpr FStringLiteral SizeOptions[] = { "target", "top", "ddc" };
 // ---------------- Moving, copying and deleting assets ----------------
 
 constexpr FStringLiteral kMoveOptions[] = { "together", "dry-run" };
-constexpr FStringLiteral kDuplicateOptions[] = { "to", "dry-run" };
+constexpr FStringLiteral kDuplicateOptions[] = { "to", "together", "dry-run" };
 constexpr FStringLiteral kDeleteOptions[] = { "dry-run" };
 
 // ---------------- Changing references ----------------
@@ -266,8 +266,9 @@ constexpr SCommandlet Commandlets[] = {
 	},
 	{
 		"duplicate", &RunDuplicate,
-		"duplicate <asset|folder>... [--to=<path>] [--dry-run]: copies with GUIDs of their own, beside each original under the next "
-		"free name or to <path>, read as move's <to>; what a copied folder's files say of one another they say of the copies",
+		"duplicate <asset|folder>... [--to=<path>] [--together] [--dry-run]: copies with GUIDs of their own, beside each "
+		"original under the next free name or to <path>, read as move's <to>; what a copied folder's files say of one another "
+		"they say of the copies; --together copies what they use by its path too, to another folder",
 		true, kDuplicateOptions, false, false, {}, {}, false, true
 	},
 	{

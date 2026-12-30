@@ -192,6 +192,42 @@ TEST_F(AssetCommandletsTest_T, DuplicateMakesACopyWithAGuidOfItsOwn)
 	EXPECT_EQ(after.size(), 12u);
 }
 
+// A model that is copied to another folder looks there for its picture: the verb names what it would not find, and --together
+// copies it along. (Fails when the option is not taken, or when the copy lies there alone and nothing says so.)
+TEST_F(AssetCommandletsTest_T, DuplicateTakesAlongWhatAModelNamesByItsPath)
+{
+	Tree->WriteProjectContent("Дані/Качка.gltf", R"({"asset":{"version":"2.0"},"images":[{"uri":"Барви/Перо.png"}]})");
+	Tree->WriteProjectContent("Дані/Качка.gltf.meta", "FormatVersion: 1\nGuid: 7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061\n");
+	Tree->WriteProjectContent("Дані/Барви/Перо.png", "перо");
+	Tree->WriteProjectContent("Дані/Барви/Перо.png.meta", "FormatVersion: 1\nGuid: 8f3b405c6d7e4f809b1c2d3e4f506172\n");
+	constexpr FStringLiteral kLeft = "left behind        /Project/Дані/Барви/Перо.png";
+	const std::map<FString, FString> before = ReadContent();
+
+	std::vector<FString> arguments = { "duplicate", "/Project/Дані/Качка.gltf", "--to=/Project/Став/", "--dry-run" };
+	const test::SProcessResult alone = Run(arguments);
+	EXPECT_EQ(alone.ExitCode, 0) << alone.Output.CStr() << alone.Errors.CStr();
+	EXPECT_TRUE(alone.Output.Contains(kLeft)) << alone.Output.CStr();
+	EXPECT_EQ(ReadContent(), before);
+
+	arguments.back() = "--together";
+	const test::SProcessResult together = Run(arguments);
+	EXPECT_EQ(together.ExitCode, 0) << together.Output.CStr() << together.Errors.CStr();
+	EXPECT_FALSE(together.Output.Contains("left behind")) << together.Output.CStr();
+	const std::map<FString, FString> after = ReadContent();
+	EXPECT_EQ(after.size(), before.size() + 4u);
+	for (const char* const path : { "Став/Качка.gltf", "Став/Барви/Перо.png" })
+	{
+		EXPECT_TRUE(after.contains(path) && after.contains(FString::Format("{}.meta", FStringView(path)))) << path;
+	}
+
+	// Beside the original the copy finds everything already.
+	const test::SProcessResult beside = Run({ "duplicate", "/Project/Дані/Качка.gltf", "--together" });
+	EXPECT_NE(beside.ExitCode, 0) << beside.Output.CStr();
+	EXPECT_TRUE((beside.Output + beside.Errors).Contains("can only be copied along to another folder"))
+		<< beside.Output.CStr() << beside.Errors.CStr();
+	EXPECT_EQ(ReadContent().size(), after.size());
+}
+
 // A picture is moved and that is not committed; then a commit comes in which somebody changed its meta, and git writes that meta
 // again at the old place. The picture keeps its GUID, and with it all that refers to it. (Fails when what is committed decides:
 // the picture gets another GUID, and the material points at nothing.)

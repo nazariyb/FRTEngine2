@@ -197,12 +197,13 @@ struct AssetCommandItem_D
 
 struct AssetCommandOptions_D
 {
-	FString DocumentType;              // Create: the `$type` of the document; empty: To is a folder's `Assets.yml`
-	FString RowType;                   // Create, of a table: its `$rowType`
-	uint64 Interaction = 0u;           // Edit: the drag it belongs to, all of whose edits are one undo step; 0: a single edit
-	bool bEndsInteraction = false;     // Edit: the drag is over; without path and value it only ends it
-	bool bSaveDirty = false;           // the unsaved documents that the command touches are saved first
-	bool bMoveTogether = false;        // Move: what uses the moved files by path, and what they use so, goes along
+	FString DocumentType;            // Create: the `$type` of the document; empty: To is a folder's `Assets.yml`
+	FString RowType;                 // Create, of a table: its `$rowType`
+	uint64 Interaction = 0u;         // Edit: the drag it belongs to, all of whose edits are one undo step; 0: a single edit
+	bool bEndsInteraction = false;   // Edit: the drag is over; without path and value it only ends it
+	bool bSaveDirty = false;         // the unsaved documents that the command touches are saved first
+	// Move: what uses the moved files by path, and what they use so, goes along. Duplicate: a copy of what they use so.
+	bool bMoveTogether = false;
 	bool bSkipUnwritable = false;      // ReplaceReferences: the referrers that cannot be rewritten stay as they are
 	bool bUpdateReferences = false;    // RenameRow: the referrers get the new key, instead of the row keeping its id
 	bool bHintsOnly = false;           // RefreshReferences: the `path` hints alone
