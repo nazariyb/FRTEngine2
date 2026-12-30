@@ -1150,6 +1150,23 @@ int64 GetProcessStartTime () noexcept
 	return startTime;
 }
 
+std::optional<int64> GetProcessStartTime (uint32 ProcessId) noexcept
+{
+	const CScopedHandle process(
+		ProcessId != 0u ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, ProcessId) : nullptr);
+	DWORD exitCode = 0u;
+	FILETIME creation = {};
+	FILETIME exit = {};
+	FILETIME kernel = {};
+	FILETIME user = {};
+	// One that has ended has its number still while somebody holds a handle of it.
+	const bool bRuns =
+		process.IsValid() && GetExitCodeProcess(process.Get(), &exitCode) != FALSE && exitCode == STILL_ACTIVE;
+	return bRuns && GetProcessTimes(process.Get(), &creation, &exit, &kernel, &user) != FALSE
+		? std::optional<int64>(windows::ToFileTime(creation))
+		: std::nullopt;
+}
+
 void ExitOnCrash (int32 ExitCode) noexcept
 {
 	gCrashExitCode = ExitCode;

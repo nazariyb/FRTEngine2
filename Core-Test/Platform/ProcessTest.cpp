@@ -292,6 +292,9 @@ TEST(ProcessTest, IdAndStartTimeAreThisProcesses)
 		static_cast<int64>((static_cast<uint64>(creation.dwHighDateTime) << 32u) | creation.dwLowDateTime);
 	EXPECT_EQ(platform::GetProcessStartTime(), expected);
 	EXPECT_EQ(platform::GetProcessStartTime(), platform::GetProcessStartTime());
+	EXPECT_EQ(platform::GetProcessStartTime(platform::GetCurrentProcessId()), expected);
+	EXPECT_FALSE(platform::GetProcessStartTime(0u).has_value());
+	EXPECT_FALSE(platform::GetProcessStartTime(4294967280u).has_value()) << "no process has that number";
 
 	// Some time in the last day, never in the future.
 	constexpr int64 TicksPerDay = 24ll * 3600ll * 10'000'000ll;

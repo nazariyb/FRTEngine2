@@ -2221,13 +2221,12 @@ namespace
 		: std::nullopt;
 }
 
-// Whether the process with the number Process that wrote something at Time (a file time) is gone. One that has the number of this
-// process and is older than it was another.
+// Whether the process with the number Process that wrote something at Time (a file time) is gone. One that has the number now and
+// started after that is another.
 [[nodiscard]] bool HasEndedSince (uint32 Process, int64 Time)
 {
-	return Process == platform::GetCurrentProcessId()
-		? Time < platform::GetProcessStartTime()
-		: !platform::IsProcessAlive(Process);
+	const std::optional<int64> start = platform::GetProcessStartTime(Process);
+	return start.has_value() ? Time < *start : !platform::IsProcessAlive(Process);
 }
 
 /**

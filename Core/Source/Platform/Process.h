@@ -39,6 +39,9 @@ namespace frt::platform
 // creation time GetProcessTimes reports.
 [[nodiscard]] FRT_CORE_API int64 GetProcessStartTime () noexcept;
 
+// The same of the process that has this OS id now; nullopt: there is none, or this process may not query it.
+[[nodiscard]] FRT_CORE_API std::optional<int64> GetProcessStartTime (uint32 ProcessId) noexcept;
+
 /**
  * For processes that scripts run, with no one there to answer a dialog: console tools (AssetTool calls
  * it first thing in main) and scripted engine runs (CEngine::StartUp, as soon as the config says the
