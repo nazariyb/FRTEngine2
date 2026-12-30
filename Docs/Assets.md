@@ -3537,10 +3537,11 @@ a crash the next start finishes the operation; each step can run twice without h
 - **While it writes** no scan of the registry begins, since one would find assets gone that are only on their way. The
   operation asks for a scan of all its folders when it is over, and those that waited are put in order with them. So the
   browser shows nothing of a long operation, nor of another change on disk, before its end; the status bar counts its
-  files, one by one. Behind its last file an operation writes the `.meta` files that change, those of moved assets with
-  their former paths. Each is on the disk before the next one begins, so thousands of them take as long as the files did.
-  When they take longer than a second, the line says so: "Renaming Tiles to Bricks: 3000 of 3000, writing .meta files: 812
-  of 3000".
+  files, one by one. Before the first step it looks at every file that the operation is about: "checking 3,000 files".
+  Behind its last file an operation writes the `.meta` files that change, those of moved assets with their former paths, and
+  a copy writes those of the new files before its first one. Each is on the disk before the next one begins, so thousands of
+  them take as long as the files do. When they take longer than a second, the line says so: "Renaming Tiles to Bricks: 3,000
+  of 3,000, writing .meta files: 812 of 3,000".
 - **A git command beside a running operation.** `git stash -u` lists the files that git does not know, stores them and then
   deletes every such file that is there by then, also one that an operation has moved in the meantime and that is not in the
   stash. So the operation looks at git before each file. While git is at work it waits, for half a minute at most. If its

@@ -245,6 +245,36 @@ TEST(OpMessagesTest, ARefusalGoesByItselfWhenGitHasDoneWhatItNames)
 	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(3))) << taken.Text.CStr();
 }
 
+// Before its first file an operation looks at all of them, and that takes a while for thousands: the line says so, and does not
+// begin with what the operation before it had done.
+TEST(OpMessagesTest, UntilTheFirstStepTheLineSaysThatTheFilesAreChecked)
+{
+	FileWorld_T world("Перевіряє");
+	world.WriteProject();
+	world.Open();
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Move, { OfPath(kFrom, kTo) }));
+	std::atomic<bool> bAsked = false;
+	std::atomic<bool> bGo = false;
+	world.Tree.Vcs.SetDuringNextCheckOut([&]
+	{
+		bAsked = true;
+		EXPECT_TRUE(test::WaitUntil([&] { return bGo.load(); }, std::chrono::seconds(30)));
+	});
+	const uint64 ticket = world.Commands->Submit(MakeCommand(AssetCommandKind_E::Move, { OfPath(kTo, kFrom) }));
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		world.Pool.PumpCompletions();
+		world.Registry->Pump();
+		world.Commands->Pump();
+		return bAsked.load();
+	}, std::chrono::seconds(20)));
+	EXPECT_EQ(world.Commands->GetOutcome(ticket).State, AssetCommandState_E::Running);
+	EXPECT_EQ(world.Commands->GetStatus().Text, "Renaming Каміння to Зброя: checking 3 files");
+	EXPECT_EQ(world.Commands->GetOutcome(ticket).FilesDone, 0u);
+	bGo = true;
+	EXPECT_EQ(world.Commands->WaitFor(ticket).State, AssetCommandState_E::Applied);
+}
+
 // A folder of thousands of files takes a while, and the line counts each of them.
 TEST(OpMessagesTest, EachFileIsCountedAsItIsMoved)
 {
@@ -278,6 +308,44 @@ TEST(OpMessagesTest, EachFileIsCountedAsItIsMoved)
 	EXPECT_EQ(lines[0], "Renaming Зброя to Каміння: 0 of 3");
 	EXPECT_EQ(lines[2], "Renaming Зброя to Каміння: 1 of 3");
 	EXPECT_EQ(lines[4], "Renaming Зброя to Каміння: 2 of 3");
+}
+
+// A copy writes the metas before the first of its files.
+TEST(OpMessagesTest, WhatGoesBeforeTheFirstFileIsNamedWhenItTakesLong)
+{
+	FileWorld_T world("Копіює метадані");
+	world.WriteProject();
+	world.Open();
+	const std::thread::id self = std::this_thread::get_id();
+	std::atomic<bool> bGo = false;
+	const auto countMetas = [&world]
+	{
+		uint32 count = 0u;
+		for (const FStringView name : { "Bow_1.frt.meta", "Rifle_1.frt.meta", "Лук_1.frt.meta" })
+		{
+			count += world.Tree.Exists(FString::Format("{}/{}", kTo, name)) ? 1u : 0u;
+		}
+		return count;
+	};
+	world.Tree.Vcs.SetDuringLook([&]
+	{
+		if (std::this_thread::get_id() != self && countMetas() == 1u)
+		{
+			EXPECT_TRUE(test::WaitUntil([&] { return bGo.load(); }, std::chrono::seconds(30)));
+		}
+	});
+	const uint64 ticket = world.Commands->Submit(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath(kFrom, kTo) }));
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		world.Pool.PumpCompletions();
+		world.Registry->Pump();
+		world.Commands->Pump();
+		return world.Commands->GetStatus().Text.Contains("writing");
+	}, std::chrono::seconds(20)));
+	EXPECT_EQ(world.Commands->GetStatus().Text, "Duplicating Зброя: 0 of 3, writing .meta files: 1 of 3");
+	bGo = true;
+	EXPECT_EQ(world.Commands->WaitFor(ticket).State, AssetCommandState_E::Applied);
+	world.Tree.Vcs.SetDuringLook(nullptr);
 }
 
 // Behind the last of them it writes their metas, each on the disk before the next one: as many files again, and as long.

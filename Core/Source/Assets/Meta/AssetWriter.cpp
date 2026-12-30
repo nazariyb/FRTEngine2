@@ -1935,6 +1935,7 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op)
 SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 {
 	OutReport = SAssetWriteReport();
+	StepsDone.store(0u, std::memory_order_relaxed);   // whoever shows it sees the operation before this one no more
 	if (!Desc.bHoldsLock)
 	{
 		return Failure(FString::Format(
@@ -1963,6 +1964,7 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 					"{} has to be finished or abandoned first{}: {}", DescribeOp(contents.Unfinished->Op),
 					rolled.bAsksPerson ? "" : ", and it cannot be finished now", error));
 			}
+			StepsDone.store(0u, std::memory_order_relaxed);   // those were the earlier operation's
 			const bool bChanged = rolled.bChangedDisk;
 			OutReport.Rolled =
 				std::make_shared<const RolledOp_D>(RolledOp_D { *contents.Unfinished, std::move(rolled) });
