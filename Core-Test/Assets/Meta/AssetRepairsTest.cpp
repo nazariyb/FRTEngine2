@@ -3569,6 +3569,55 @@ TEST(AssetRepairs, OperationsAndRepairsOnManyFilesHoldNothingBack)
 		}
 		return MakeQueueOp("duplicate", std::move(steps));
 	}));
+	// One that stopped halfway, and whose files the watcher expects no more by the time that a retry, or the next operation,
+	// writes the rest.
+	for (const bool bRetry : { true, false })
+	{
+		const size_t count = told.Outcomes.size();
+		const FStringView folder = bRetry ? "Далі" : "Згодом";
+		rig.Repairs().GetWriter()->SetStopAfterStepForTest(1u);
+		(void)rig.Repairs().SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+		{
+			std::vector<SAssetOpStep> steps = {
+				MakeFileStep(tree, EAssetOpStep::MakeFolder, FString::Format("/Project/{}", folder))
+			};
+			for (uint32 file = 0u; file < settings.BurstEvents + 50u; ++file)
+			{
+				SAssetOpStep& step = steps.emplace_back();
+				step.Kind = EAssetOpStep::WriteFile;
+				step.Path = FString::Format("/Project/{}/{}.txt", folder, file);
+				step.Bytes.assign(5u + file, uint8 { 'x' });
+				step.Prior = EAssetOpPrior::Absent;
+			}
+			return MakeQueueOp("write", std::move(steps));
+		}));
+		ASSERT_TRUE(frames([&] { return told.Outcomes.size() == count + 1u; }));
+		const AssetOpOutcome_D stopped = told.Outcomes.back();
+		ASSERT_EQ(stopped.State, AssetOpState_E::Unfinished) << told.Describe().CStr();
+		ForEachExpectedWrite(stopped.Op, [&] (FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)
+		{
+			watcher.ExpectWrite(rig.Desc.Mounts->FromMountPath(MountPath).value(), Hash, Size, 0u);
+		});
+		const uint64 events = watcher.GetStats().Events;
+		if (bRetry)
+		{
+			(void)rig.Repairs().SubmitRetry(ProjectMountId, stopped.Op.Id, told.Listen());
+		}
+		else
+		{
+			(void)rig.Repairs().SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+			{
+				return MakeQueueOp("folder", { MakeFileStep(tree, EAssetOpStep::MakeFolder, "/Project/Наступна") });
+			}));
+		}
+		EXPECT_TRUE(frames([&]
+		{
+			return told.Outcomes.size() == count + 3u && watcher.IsIdle() && rig.Registry->IsIdle();
+		})) << told.Describe().CStr();
+		EXPECT_EQ(told.Outcomes.back().State, AssetOpState_E::Applied) << told.Describe().CStr();
+		EXPECT_GT(watcher.GetStats().Events, events + settings.BurstEvents);
+		EXPECT_EQ(watcher.GetStats().Bursts, 0u) << (bRetry ? "retried" : "finished by the next one");
+	}
 	run(MakeRequest(told, [&] (const CRegistryView&)
 	{
 		std::vector<SAssetOpStep> steps;
