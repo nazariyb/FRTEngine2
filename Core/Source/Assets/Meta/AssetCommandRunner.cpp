@@ -1988,7 +1988,13 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		ticket->FirstMetaSteps.assign(Op.Steps.size(), false);
 		ticket->MetaSteps.assign(Op.Steps.size(), false);
 		ticket->TellsMetasFrom = 0u;
-		const CAssetWriter* const writer = Desc.Repairs->GetWriterOf(ticket->Mount);
+		// The operation's own mount: an undo has none, and a save may write anywhere.
+		const CAssetWriter* writer = nullptr;
+		if (!Op.Steps.empty())
+		{
+			const SAssetOpStep& step = Op.Steps.front();
+			writer = Desc.Repairs->GetWriterOf(FindMount(step.ToPath.IsEmpty() ? step.Path : step.ToPath));
+		}
 		const uint32 before =
 			writer != nullptr ? std::min(writer->GetStepsDone(), static_cast<uint32>(Op.Steps.size())) : 0u;
 		ticket->StepsBefore = before != 0u ? std::optional(before) : std::nullopt;

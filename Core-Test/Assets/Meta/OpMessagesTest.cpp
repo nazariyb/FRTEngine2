@@ -330,6 +330,46 @@ TEST(OpMessagesTest, UntilTheFirstStepTheLineSaysThatTheFilesAreChecked)
 	EXPECT_EQ(world.Commands->WaitFor(ticket).State, AssetCommandState_E::Applied);
 }
 
+// An undo looks at its files too before the writer has it, and does not show the numbers of what it takes back meanwhile.
+TEST(OpMessagesTest, AnUndoBeginsWithNumbersOfItsOwn)
+{
+	FileWorld_T world("Повертає");
+	world.WriteProject();
+	world.Open();
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Move, { OfPath(kFrom, kTo) }));
+	const uint64 ticket = world.Commands->Undo();
+	FString first;
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		// Both threads of the pool stand here while the line is read, so the operation that has just begun waits behind them.
+		std::atomic<int32> standing = 0;
+		std::atomic<int32> gone = 0;
+		std::atomic<bool> bGo = false;
+		for (int32 thread = 0; thread < 2; ++thread)
+		{
+			world.Pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [&]
+			{
+				++standing;
+				EXPECT_TRUE(test::WaitUntil([&] { return bGo.load(); }, std::chrono::seconds(30)));
+				++gone;
+			});
+		}
+		EXPECT_TRUE(test::WaitUntil([&] { return standing == 2; }, std::chrono::seconds(30)));
+		world.Pool.PumpCompletions();
+		world.Registry->Pump();
+		world.Commands->Pump();
+		if (world.Commands->GetOutcome(ticket).State == AssetCommandState_E::Running)
+		{
+			first = world.Commands->GetStatus().Text;
+		}
+		bGo = true;
+		EXPECT_TRUE(test::WaitUntil([&] { return gone == 2; }, std::chrono::seconds(30)));
+		return !first.IsEmpty();
+	}, std::chrono::seconds(20)));
+	EXPECT_EQ(first, "Undoing: Rename Зброя to Каміння: checking 3 files");
+	EXPECT_EQ(world.Commands->WaitFor(ticket).State, AssetCommandState_E::Applied);
+}
+
 // A folder of thousands of files takes a while, and the line counts each of them.
 TEST(OpMessagesTest, EachFileIsCountedAsItIsMoved)
 {
