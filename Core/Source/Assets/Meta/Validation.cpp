@@ -1427,6 +1427,12 @@ void FindMissingCompanions (const CRegistryView& View, const CMountTable& Mounts
 	std::map<FString, std::vector<FStringView>> spellings;   // by the name without its escapes
 	View.ForEachRecord([&] (SRecordId Record)
 	{
+		if (!View.GetImporterName(Record).Equals<ESearchCase::IgnoreCaseAscii>("Model.Gltf"))
+		{
+			// What others read by path they report themselves, and the files beside a .blend it does without: Blender exports it all
+			// the same, with a sound or a font missing.
+			return;
+		}
 		spellings.clear();
 		View.ForEachCompanion(Record, [&] (FStringView MountPath)
 		{
@@ -1439,10 +1445,6 @@ void FindMissingCompanions (const CRegistryView& View, const CMountTable& Mounts
 				const auto plain = std::ranges::find(files, name.View());
 				add(Record, plain != files.end() ? *plain : files.front(), {});
 			}
-		}
-		if (!View.GetImporterName(Record).Equals<ESearchCase::IgnoreCaseAscii>("Model.Gltf"))
-		{
-			return;   // what others read by path they report themselves
 		}
 		constexpr EDepFlags kByPath = EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared;
 		View.ForEachDependency(Record, kByPath | EDepFlags::Unresolved, EDepFlags {}, [&] (const SDependencyView& Edge)

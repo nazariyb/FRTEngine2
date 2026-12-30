@@ -67,6 +67,7 @@
 #include "Assets/Meta/ProblemList.h"
 #include "Assets/Meta/Validation.h"
 #include "Assets/Pipeline/GltfParse.h"
+#include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Tools/BlenderTool.h"
 #include "Assets/Tools/ExternalTools.h"
@@ -1279,6 +1280,39 @@ TEST(ProblemList, AFileThatAModelNeedsAndThatIsGoneIsAProblemOfTheModel)
 	rig.Scan();
 	const std::vector<SProblemEntry> back = rig.List();
 	EXPECT_EQ(Find(back, kRef001, P("Models/Качка/Качка.gltf")), nullptr) << Describe(back).CStr();
+}
+
+// Blender exports a .blend without a sound or a font that it names and does not find, so a .blend builds without them: they are
+// among the files whose changes it is read again for, and nobody has to bring them back. (Fails when every such file is needed.)
+TEST(ProblemList, AFileThatABlendNamesAndThatIsGoneIsNoProblem)
+{
+	const CProblemTree tree("Звук");
+	CRegistryStore store;
+	SRegistryDelta delta;
+	delta.Mounts.push_back(SMountUpsert { "Engine", false, EngineMountId });
+	delta.Mounts.push_back(SMountUpsert { "Project", false, ProjectMountId });
+	for (const auto& [path, importer] :
+		{ std::pair("/Project/Сцена.blend", "Model.Blender"), std::pair("/Project/Сцена.gltf", "Model.Gltf") })
+	{
+		SFileUpsert file;
+		file.MountPath = path;
+		file.Size = 100u;
+		file.Class = EFileClass::Asset;
+		delta.FileUpserts.push_back(std::move(file));
+		SRecordUpsert record;
+		record.FileMountPath = path;
+		record.Guid = MakeProvisionalGuid(path);
+		record.Type = reflect::core_types::Get().Model;
+		record.Importer = importer;
+		record.ImportStatus = EImportStatus::Analyzed;
+		record.Companions = { "/Project/Звуки/Дощ.wav" };
+		delta.RecordUpserts.push_back(std::move(record));
+	}
+	store.Commit(std::move(delta));
+	std::vector<SDiagnostic> missing;
+	FindMissingCompanions(store.Live(), tree.Resolve(), missing);
+	ASSERT_EQ(missing.size(), 1u);
+	EXPECT_EQ(missing[0].Subject, "/Project/Сцена.gltf");
 }
 
 // A document with the lines of both sides of a merge has one row, which says where they are. A build that read it says the same

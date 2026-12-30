@@ -79,7 +79,7 @@
  *	           documents.input: a version 1 input file left after `migrate documents`, a warning whose fix-it is its
  *	           message's "run FRT.bat assets migrate documents" (with --engine on /Engine), or, when the input document it
  *	           became is beside it, "delete it with its .meta"; per file in scope.
- *	  REF001   a file that an asset needs beside its own and that is not there (FindMissingCompanions), a warning on the asset.
+ *	  REF001   a file that a glTF needs beside its own and that is not there (FindMissingCompanions), a warning on the model.
  *	           What references name is the registry's REF001. Not before the first scan is complete.
  *	  META010  a repository root of the scope with mounts whose Safety.IdLedger is on, whose Schemas/Ids.lock.yml lacks
  *	           a live redirect of those mounts (FindIdLedgerGap; `fix` appends), or cannot be read (limited like MIG001);
@@ -185,10 +185,11 @@ struct MovedOrphan_D
 
 
 /**
- * REF001 for what no reference names and an asset needs all the same: a file that its importer reads beside its own and that is
- * not there (ForEachCompanion: a glTF's buffers, and images that nothing claims), and a glTF's image that is an asset of its
- * own. A warning on the asset per file. One that is on the disk and not in View yet is there. A name that an exporter escaped
- * stands for two files, of which one is enough. Costs an asset without companions nothing; asks the disk for what is missing.
+ * REF001 for what no reference names and a glTF needs all the same: a file that its importer reads beside its own and that is
+ * not there (ForEachCompanion: its buffers, and images that nothing claims), and an image that is an asset of its own. A warning
+ * on the model per file. One that is on the disk and not in View yet is there. A name that an exporter escaped stands for two
+ * files, of which one is enough. The companions of other assets are not looked at: a .blend is exported without what it lacks.
+ * Costs an asset without companions nothing; asks the disk for what is missing.
  */
 FRT_CORE_API void FindMissingCompanions (
 	const CRegistryView& View,
