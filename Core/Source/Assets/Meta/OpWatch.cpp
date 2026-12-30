@@ -41,7 +41,8 @@ constexpr uint32 kQuietMs = 1000u;   // of rest: git shows nothing for some 30 m
 
 /**
  * Whether the file at Path is the one that was seen there as Known. A VCS puts another file in a file's place and never writes
- * into it, so one that has only been written into meanwhile, by whoever works on it, is the same.
+ * into it, so one that has only been written into meanwhile, by whoever works on it, is the same. Another one may be the VCS's
+ * or somebody's save (TakeAsSaved).
  */
 [[nodiscard]] bool IsStill (const std::filesystem::path& Path, const std::optional<platform::SFileStat>& Known)
 {
@@ -327,7 +328,7 @@ bool OpWatch_T::Finish ()
 		if (!Settle(seen, true))
 		{
 			// Whatever was gone is back, and nothing else is another way than the operation wanted it.
-			if (Stopped != WatchStop_E::Changed || !PutAway.empty() || !Gone.empty() || HasChanged(seen))
+			if (Stopped != WatchStop_E::Changed || !PutAway.empty() || !Gone.empty() || HasChanged(seen, true))
 			{
 				return false;
 			}
@@ -376,10 +377,12 @@ bool OpWatch_T::WaitForRest (const Seen_D& Seen, uint64 BeganMs) const
 bool OpWatch_T::Settle (Seen_D& Seen, bool bLong)
 {
 	const uint64 beganMs = GetClockMs();
+	bool bPutsAway = false;
 	while (true)
 	{
 		const VcsLook_D look = Seen.Provider->Look();
-		bLong = bLong || look.Activity == VcsActivity_E::Rewriting;
+		bPutsAway = bPutsAway || look.Activity == VcsActivity_E::Rewriting;
+		bLong = bLong || bPutsAway;
 		Seen.bAtRest = Seen.bAtRest && look.Activity == VcsActivity_E::Quiet && look.Stamp == Seen.Stamp;
 		if (look.Activity != VcsActivity_E::Quiet || (bLong && look.QuietMs < kQuietMs))
 		{
@@ -396,7 +399,7 @@ bool OpWatch_T::Settle (Seen_D& Seen, bool bLong)
 		{
 			return true;   // Seen.Stamp stays, so the next file asks again
 		}
-		if (!HasChanged(Seen))
+		if (!HasChanged(Seen, bPutsAway))
 		{
 			Seen.Stamp = look.Stamp;
 			Seen.NextLookMs = startMs + 11u * (GetClockMs() - startMs);
@@ -414,7 +417,33 @@ bool OpWatch_T::Settle (Seen_D& Seen, bool bLong)
 	return false;
 }
 
-bool OpWatch_T::HasChanged (const Seen_D& Seen)
+/**
+ * Most programs save into a new file that takes the old one's name, and a command that only looks at the tree may run beside
+ * them: that is no reason to stop, and the file goes on as it is now, also under its second name. False when the file is not
+ * there, or when it is a written one that holds again what it held before the op: that was a command.
+ */
+bool OpWatch_T::TakeAsSaved (size_t Step)
+{
+	State_D& state = States[Step];
+	const SAssetOpStep& step = *Steps[Step].Step;
+	const std::filesystem::path& file = state.bDone ? GetTarget(Step) : Steps[Step].From;
+	const std::optional<platform::SFileStat> now = StatFile(file);
+	if (!now.has_value()
+		|| (state.bDone && step.Kind != EAssetOpStep::Move && step.Prior == EAssetOpPrior::Holds
+			&& HashFileStable(file) == step.PriorHash))
+	{
+		return false;
+	}
+	(state.bDone ? state.Target : state.Source) = now;
+	if (const std::filesystem::path name = GetSecondName(Step); platform::Stat(name).has_value())
+	{
+		platform::RemoveFile(name);
+		GiveSecondName(Step);
+	}
+	return true;
+}
+
+bool OpWatch_T::HasChanged (const Seen_D& Seen, bool bPutsAway)
 {
 	for (size_t index = 0u; index < Steps.size(); ++index)
 	{
@@ -428,7 +457,8 @@ bool OpWatch_T::HasChanged (const Seen_D& Seen)
 		const bool bGoes = kind == EAssetOpStep::Move || kind == EAssetOpStep::Trash;
 		if (!state.bDone)
 		{
-			if (bGoes && state.Source.has_value() && !IsStill(step.From, state.Source))
+			if (bGoes && state.Source.has_value() && !IsStill(step.From, state.Source)
+				&& (bPutsAway || !TakeAsSaved(index)))
 			{
 				return true;
 			}
@@ -437,7 +467,7 @@ bool OpWatch_T::HasChanged (const Seen_D& Seen)
 		if (kind == EAssetOpStep::MakeFolder
 			? !HasFolder(step.From)
 			: MakesFile(*step.Step) && !state.bWrittenOver && state.Target.has_value()
-				&& !IsStill(GetTarget(index), state.Target))
+				&& !IsStill(GetTarget(index), state.Target) && (bPutsAway || !TakeAsSaved(index)))
 		{
 			return true;
 		}

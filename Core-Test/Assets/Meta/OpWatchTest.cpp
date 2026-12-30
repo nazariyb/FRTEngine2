@@ -893,6 +893,60 @@ TEST_F(OpWatchTest_T, AFileThatStaysHeldEndsTheMoveWhateverIsWrittenMeanwhile)
 	EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
 }
 
+// Most programs save into a new file and give it the name of the old one.
+TEST_F(OpWatchTest_T, AProgramThatSavesAFileAnewMeanwhileIsNoCommand)
+{
+	bool bPlayed = false;
+	Provider.OnFile = [&] (size_t File)
+	{
+		if (File == 4u && !bPlayed)
+		{
+			bPlayed = true;
+			EXPECT_TRUE(platform::WriteFileAtomic(Tree->Abs(GetPath("BulkA", 1u)), FStringView("збережено")));
+			EXPECT_TRUE(platform::WriteFileAtomic(Tree->Abs(GetPath("Bulk", 6u)), FStringView("і це")));
+			Provider.Play(VcsActivity_E::Locked, 2u, [] {});
+		}
+	};
+	const SAssetOp op = MakeMoves();
+	const SVcsResult result = Run(op);
+	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
+	EXPECT_TRUE(bPlayed);
+	EXPECT_STREQ(Tree->Read(GetPath("BulkA", 1u)).CStr(), "збережено");
+	EXPECT_STREQ(Tree->Read(GetPath("BulkA", 6u)).CStr(), "і це");
+	EXPECT_STREQ(Where().CStr(), "N-NNNN-N");
+	for (const uint32 file : { 1u, 6u })
+	{
+		EXPECT_TRUE(
+			platform::GetFileIdentity(GetFolder(op) / FString::Format("second-{}", file).ToPath())
+			== platform::GetFileIdentity(Tree->Abs(GetPath("BulkA", file))))
+			<< "what would be put back is what was saved";
+	}
+}
+
+// `git checkout -- .`: a new file in the place of the one that the operation has written, with what that one had replaced.
+TEST_F(OpWatchTest_T, ACommandThatTakesAWriteBackIsNoSaving)
+{
+	Tree->Write("/Project/a.txt", "старе");
+	Tree->Write("/Project/b.txt", "старе");
+	bool bPlayed = false;
+	Provider.OnLook = [&]
+	{
+		if (!bPlayed && Tree->Read("/Project/a.txt") == "нове")
+		{
+			bPlayed = true;
+			EXPECT_TRUE(platform::WriteFileAtomic(Tree->Abs("/Project/a.txt"), FStringView("старе")));
+			Provider.Write(VcsActivity_E::Quiet);
+		}
+	};
+	EXPECT_NE(
+		Run(MakeOp({ RewriteStep("/Project/a.txt", "нове", "старе"), RewriteStep("/Project/b.txt", "нове", "старе") }))
+			.Error,
+		EVcsError::None);
+	EXPECT_TRUE(bPlayed);
+	EXPECT_TRUE(Report.bAsksPerson);
+	EXPECT_STREQ(Tree->Read("/Project/b.txt").CStr(), "старе");
+}
+
 TEST_F(OpWatchTest_T, AFolderThatWasMadeForNothingLeavesNothingToDecide)
 {
 	SAssetOp op = MakeMoves();

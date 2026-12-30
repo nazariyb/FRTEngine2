@@ -3499,7 +3499,8 @@ a crash the next start finishes the operation; each step can run twice without h
   panel ("Git changed files of a move"). No file is lost: one that git deleted without having it
   gets its place back from a second name that every moved file has in `Local/Assets/Undo/<operation>/`, and what is in the
   stash comes back with `git stash pop`. What you delete while the operation waits stays deleted. If git was at work within the last second before an operation, or during it, the
-  operation waits at its end until git has been quiet for a second. What this cannot cover: a disk without second names
+  operation waits at its end until git has been quiet for a second. A file that another program saves during the operation,
+  in place or anew, is no reason to stop. What this cannot cover: a disk without second names
   (FAT, some network shares), and a tree so large that git needs longer than a second to list it.
 - **A version control system that does not add the new files** does not stop the operation: it is done, and `VCS003` names
   the first file and the number of the others, with the system's own message.

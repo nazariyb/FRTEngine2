@@ -125,7 +125,9 @@ private:
 	// A moment, unless this process ends or it has been too long since BeganMs.
 	[[nodiscard]] WatchStop_E WaitABit (const Seen_D& Seen, uint64 BeganMs) const;
 	[[nodiscard]] bool WaitForRest (const Seen_D& Seen, uint64 BeganMs) const;
-	[[nodiscard]] bool HasChanged (const Seen_D& Seen);
+	// bPutsAway: a command was seen that puts files away. Without, another file in the place of the op's is somebody's save.
+	[[nodiscard]] bool HasChanged (const Seen_D& Seen, bool bPutsAway);
+	[[nodiscard]] bool TakeAsSaved (size_t Step);
 	void PutBackLost (const Seen_D& Seen);
 	void BringBack (const std::vector<size_t>& Lost);
 	[[nodiscard]] bool GiveBack (size_t Step);
