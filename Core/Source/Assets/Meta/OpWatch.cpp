@@ -57,17 +57,6 @@ constexpr uint32 kQuietMs = 1000u;   // of rest: git shows nothing for some 30 m
 		: now->Size == Known->Size && now->LastWriteTime == Known->LastWriteTime;
 }
 
-/**
- * Whether, by Look, which was asked at AtMs, no command that began before SinceMs can still take away files that it has not
- * listed. Such a one shows within kQuietMs that it puts files away, and then a new SinceMs counts. A lock that comes and goes
- * meanwhile is no reason to wait longer, or a `git status` every second would keep everybody waiting for good: its command
- * has begun later, and if it is one that takes files away it finds each of them where it stays.
- */
-[[nodiscard]] bool IsAtRest (const VcsLook_D& Look, uint64 AtMs, uint64 SinceMs)
-{
-	return Look.Activity == VcsActivity_E::Quiet && (Look.QuietMs >= kQuietMs || AtMs >= SinceMs + kQuietMs);
-}
-
 [[nodiscard]] bool IsOnVolumeOf (const platform::SFileIdentity& File, const platform::SFileIdentity& Other) noexcept
 {
 	return File.IsValid() && Other.IsValid() && std::memcmp(File.Bytes, Other.Bytes, sizeof(uint64)) == 0;
@@ -87,6 +76,41 @@ constexpr uint32 kQuietMs = 1000u;   // of rest: git shows nothing for some 30 m
 	return Step.Kind == EAssetOpStep::WriteFile && Step.Prior == EAssetOpPrior::Absent
 		&& GetMetaSource(Step.Path).has_value();
 }
+}
+
+
+Rest_T::Rest_T (const IVcsProvider& InProvider)
+	: Provider(&InProvider)
+	, AskedAtMs(GetClockMs())
+{}
+
+VcsLook_D Rest_T::Look ()
+{
+	constexpr uint64 kMostPerLookMs = 50u;
+	const uint64 beganMs = GetClockMs();
+	const VcsLook_D look = Provider->Look();
+	const uint64 tookMs = GetClockMs() - beganMs;
+	RestMs += std::min(beganMs - AskedAtMs, kMostPerLookMs);
+	AskedAtMs = beganMs;
+	bAtOnce = tookMs <= kMostPerLookMs;
+	StoodMs += bAtOnce ? 0u : tookMs;
+	if (look.Activity == VcsActivity_E::Rewriting)
+	{
+		Restart();
+	}
+	bEnough = look.Activity == VcsActivity_E::Quiet && (HasRested() || (bAtOnce && look.QuietMs >= kQuietMs + StoodMs));
+	return look;
+}
+
+void Rest_T::Restart ()
+{
+	RestMs = 0u;
+	AskedAtMs = GetClockMs();
+}
+
+bool Rest_T::HasRested () const noexcept
+{
+	return RestMs >= kQuietMs;
 }
 
 
@@ -123,10 +147,14 @@ OpWatch_T::OpWatch_T (std::vector<WatchedStep_D> InSteps, std::filesystem::path 
 		}
 		if (step.Provider != nullptr && FindSeen(index) == nullptr)
 		{
-			const VcsLook_D look = step.Provider->Look();
-			Providers.push_back({
-				step.Provider, look.Stamp, look.Activity == VcsActivity_E::Quiet && look.QuietMs >= kQuietMs
-			});
+			Seen_D& seen = Providers.emplace_back(step.Provider);
+			VcsLook_D look = seen.Rest.Look();
+			if (!seen.Rest.WasAtOnce())
+			{
+				look = seen.Rest.Look();
+			}
+			seen.Stamp = look.Stamp;
+			seen.bAtRest = seen.Rest.IsEnough();
 		}
 	}
 }
@@ -233,7 +261,7 @@ FString OpWatch_T::BringBackAtRest (bool bEnds)
 	const uint64 beganMs = GetClockMs();
 	while (true)
 	{
-		for (const Seen_D& seen : Providers)
+		for (Seen_D& seen : Providers)
 		{
 			const WatchStop_E stop = WaitForRest(seen, beganMs);
 			if (stop == WatchStop_E::No)
@@ -273,10 +301,11 @@ FString OpWatch_T::BringBackAtRest (bool bEnds)
 				unicode::ToDisplayText(States[*gone].bBack || step.ToPath.IsEmpty() ? step.Path : step.ToPath));
 		}
 		// Once more after files that have come, unless nothing was written meanwhile that could take them again.
-		if (count == 0u || std::ranges::all_of(Providers, [] (const Seen_D& Seen)
+		if (count == 0u || std::ranges::all_of(Providers, [] (Seen_D& Seen)
 			{
-				const VcsLook_D look = Seen.Provider->Look();
-				return look.Activity == VcsActivity_E::Quiet && look.QuietMs >= kQuietMs;
+				Seen.Rest.Restart();
+				(void)Seen.Rest.Look();
+				return Seen.Rest.IsEnough();
 			}))
 		{
 			return {};
@@ -449,9 +478,9 @@ bool OpWatch_T::Finish ()
 	}
 	for (Seen_D& seen : Providers)
 	{
-		const VcsLook_D look = seen.Provider->Look();
+		const VcsLook_D look = seen.Rest.Look();
 		// Git deletes the files of a stash one by one and writes nothing of its own meanwhile.
-		if (seen.bAtRest && look.Activity == VcsActivity_E::Quiet && look.Stamp == seen.Stamp
+		if (seen.bAtRest && seen.Rest.WasAtOnce() && look.Activity == VcsActivity_E::Quiet && look.Stamp == seen.Stamp
 			&& (seen.Stamp == 0u || !HasChanged(seen, false)))
 		{
 			continue;
@@ -492,15 +521,13 @@ WatchStop_E OpWatch_T::WaitABit (const Seen_D& Seen, uint64 BeganMs)
 	return WatchStop_E::No;
 }
 
-WatchStop_E OpWatch_T::WaitForRest (const Seen_D& Seen, uint64 BeganMs)
+WatchStop_E OpWatch_T::WaitForRest (Seen_D& Seen, uint64 BeganMs)
 {
-	uint64 sinceMs = GetClockMs();
+	Seen.Rest.Restart();
 	while (true)
 	{
-		const uint64 atMs = GetClockMs();
-		const VcsLook_D look = Seen.Provider->Look();
-		sinceMs = look.Activity == VcsActivity_E::Rewriting ? GetClockMs() : sinceMs;
-		if (IsAtRest(look, atMs, sinceMs))
+		(void)Seen.Rest.Look();
+		if (Seen.Rest.IsEnough())
 		{
 			return WatchStop_E::No;
 		}
@@ -515,27 +542,25 @@ WatchStop_E OpWatch_T::WaitForRest (const Seen_D& Seen, uint64 BeganMs)
  * Waits until the VCS of Seen is at rest, and says whether the files are as they were left. A lock alone is most often a
  * command that looks at the tree, a `git status` of somebody's editor every second or so: the files are looked at as soon as it
  * is gone. After a command that puts files away, when something is another way, and behind the last step (bAtEnd), only
- * IsAtRest will do. Behind new metas alone it is as before any step: each is an operation of its own, by the thousand at
+ * Rest_T::IsEnough will do. Behind new metas alone it is as before any step: each is an operation of its own, by the thousand at
  * times, and a second for each would hold up whatever a person does meanwhile.
  */
 bool OpWatch_T::Settle (Seen_D& Seen, bool bAtEnd)
 {
 	const uint64 beganMs = GetClockMs();
-	uint64 sinceMs = beganMs;
+	Seen.Rest.Restart();
 	bool bLong = bAtEnd && !bMetasOnly;
 	bool bPutsAway = false;
 	while (true)
 	{
-		const uint64 atMs = GetClockMs();
-		const VcsLook_D look = Seen.Provider->Look();
+		const VcsLook_D look = Seen.Rest.Look();
 		if (look.Activity == VcsActivity_E::Rewriting)
 		{
 			bLong = true;
 			bPutsAway = true;
-			sinceMs = GetClockMs();
 		}
 		Seen.bAtRest = Seen.bAtRest && look.Activity == VcsActivity_E::Quiet && look.Stamp == Seen.Stamp;
-		if (look.Activity != VcsActivity_E::Quiet || (bLong && !IsAtRest(look, atMs, sinceMs)))
+		if (look.Activity != VcsActivity_E::Quiet || (bLong && !Seen.Rest.IsEnough()))
 		{
 			Stopped = WaitABit(Seen, beganMs);
 			if (Stopped == WatchStop_E::No)
@@ -545,7 +570,7 @@ bool OpWatch_T::Settle (Seen_D& Seen, bool bAtEnd)
 			// A lock that stays, which may be one that a git which crashed has left.
 			const bool bLockStays = Stopped == WatchStop_E::Waited && look.Activity == VcsActivity_E::Locked;
 			const bool bChanged = bLockStays && HasChanged(Seen, bPutsAway);
-			if (bAtEnd && bLockStays && !bChanged && atMs >= sinceMs + kQuietMs)
+			if (bAtEnd && bLockStays && !bChanged && Seen.Rest.HasRested())
 			{
 				Stopped = WatchStop_E::No;
 				return true;
@@ -575,7 +600,7 @@ bool OpWatch_T::Settle (Seen_D& Seen, bool bAtEnd)
 			break;
 		}
 		bLong = true;
-		sinceMs = startMs;
+		Seen.Rest.Restart();
 	}
 	Stopped = WatchStop_E::Changed;
 	StoppedBy = Seen.Provider;
@@ -648,9 +673,9 @@ bool OpWatch_T::HasChanged (const Seen_D& Seen, bool bPutsAway)
 /**
  * Of the files that the operation has moved or made: those that are gone, and are not at their old place either, are asked for
  * at the VCS, and get their place back where it does not have them. Then once more, unless it was quiet for so long that no
- * command can have listed the files before they came. bAtRest: IsAtRest, by now.
+ * command can have listed the files before they came. bAtRest: Rest_T::IsEnough, by now.
  */
-void OpWatch_T::PutBackLost (const Seen_D& Seen, uint64 BeganMs, bool bAtRest)
+void OpWatch_T::PutBackLost (Seen_D& Seen, uint64 BeganMs, bool bAtRest)
 {
 	while (true)
 	{
@@ -691,10 +716,10 @@ void OpWatch_T::PutBackLost (const Seen_D& Seen, uint64 BeganMs, bool bAtRest)
 			lost.push_back(index);
 		}
 		const size_t count = BringBack(lost);
-		const VcsLook_D look = Seen.Provider->Look();
+		Seen.Rest.Restart();
+		const VcsLook_D look = Seen.Rest.Look();
 		bCameToRest = bAtRest && look.Activity != VcsActivity_E::Rewriting
-			&& (count == 0u
-				|| (look.Activity == VcsActivity_E::Quiet && look.Stamp == stamp && look.QuietMs >= kQuietMs));
+			&& (count == 0u || (look.Stamp == stamp && Seen.Rest.IsEnough()));
 		// When it does not come to rest: the operation has stopped already, and whoever goes on with it brings them back.
 		if (bCameToRest || WaitForRest(Seen, BeganMs) != WatchStop_E::No)
 		{

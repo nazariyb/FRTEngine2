@@ -1564,3 +1564,47 @@ TEST_F(OpWatchTest_T, WhatIsGoneBehindTheLastFileIsSeenThoughNothingWasWritten)
 	EXPECT_TRUE(bTaken);
 	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
 }
+
+// The drive answers nobody for a second and more: neither did the command get on in that time.
+TEST_F(OpWatchTest_T, AnAnswerThatTookLongIsNoRest)
+{
+	Provider.WrittenAt = PlayedProvider_T::Clock_T::now();   // the command lists the files
+	std::optional<PlayedProvider_T::Clock_T::time_point> answered;
+	bool bTaken = false;
+	Provider.OnLook = [&]
+	{
+		if (!answered.has_value() && Where() == "NNNNNNNN")
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1300));
+			answered = PlayedProvider_T::Clock_T::now();
+		}
+		else if (answered.has_value() && !bTaken
+			&& PlayedProvider_T::Clock_T::now() - *answered >= std::chrono::milliseconds(300))
+		{
+			Provider.Play(VcsActivity_E::Rewriting, 2u, [&]
+			{
+				bTaken = true;
+				Take("BulkA", 2u, false);
+			});
+		}
+	};
+	const SVcsResult result = Run(MakeMoves());
+	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
+	EXPECT_TRUE(bTaken) << "the operation ended before the command could show itself";
+	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+}
+
+TEST_F(OpWatchTest_T, AFirstAnswerThatTookLongKeepsNobodyWaiting)
+{
+	bool bAnswered = false;
+	Provider.OnLook = [&]
+	{
+		if (!std::exchange(bAnswered, true))
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(120));
+		}
+	};
+	const PlayedProvider_T::Clock_T::time_point began = PlayedProvider_T::Clock_T::now();
+	EXPECT_EQ(Run(MakeMoves()).Error, EVcsError::None);
+	EXPECT_LT(PlayedProvider_T::Clock_T::now() - began, std::chrono::milliseconds(900)) << "git was quiet for an hour";
+}

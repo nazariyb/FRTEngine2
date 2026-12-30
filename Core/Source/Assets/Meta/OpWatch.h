@@ -51,6 +51,39 @@ enum class WatchStop_E : uint8
 };
 
 
+/**
+ * For how long a VCS that is asked again and again has been at rest. After a second no command that was there before can still
+ * take away files that it has not listed: such a one shows by then that it puts files away, and that begins the time anew. A
+ * lock that comes and goes meanwhile is no reason to wait longer, or a `git status` every second would keep everybody waiting
+ * for good: its command has begun later, and if it is one that takes files away it finds each of them where it stays.
+ * A drive that answers nobody for a while holds up the command as well. So the time from one question to the next counts for
+ * 50 ms at most, and what the VCS itself says of the time before only where it said so at once, less all that the drive stood.
+ */
+class Rest_T
+{
+public:
+	explicit Rest_T (const IVcsProvider& InProvider);
+
+	[[nodiscard]] VcsLook_D Look ();
+	// The time before counts no more, but for what the VCS says of it.
+	void Restart ();
+
+	// By the last look.
+	[[nodiscard]] bool IsEnough () const noexcept { return bEnough; }
+	[[nodiscard]] bool WasAtOnce () const noexcept { return bAtOnce; }
+	// For a second no command was seen to put files away, though a lock may be there all the time.
+	[[nodiscard]] bool HasRested () const noexcept;
+
+private:
+	const IVcsProvider* Provider;
+	uint64 AskedAtMs;
+	uint64 RestMs = 0u;
+	uint64 StoodMs = 0u;
+	bool bAtOnce = false;
+	bool bEnough = false;
+};
+
+
 // The second name of the file of the operation's step Step.
 [[nodiscard]] std::filesystem::path GetSecondNamePath (const std::filesystem::path& UndoFolder, size_t Step);
 
@@ -132,7 +165,13 @@ private:
 
 	struct Seen_D
 	{
-		IVcsProvider* Provider = nullptr;
+		explicit Seen_D (IVcsProvider* InProvider)
+			: Provider(InProvider)
+			, Rest(*InProvider)
+		{}
+
+		IVcsProvider* Provider;
+		Rest_T Rest;
 		uint64 Stamp = 0u;
 		bool bAtRest = false;     // nothing was written for a second before the operation, nor since
 		uint64 NextLookMs = 0u;   // a look at all the files that took long is not made again at once
@@ -143,11 +182,11 @@ private:
 	[[nodiscard]] bool Settle (Seen_D& Seen, bool bAtEnd);
 	// A moment, unless this process ends or it has been too long since BeganMs.
 	[[nodiscard]] WatchStop_E WaitABit (const Seen_D& Seen, uint64 BeganMs);
-	[[nodiscard]] WatchStop_E WaitForRest (const Seen_D& Seen, uint64 BeganMs);
+	[[nodiscard]] WatchStop_E WaitForRest (Seen_D& Seen, uint64 BeganMs);
 	// bPutsAway: a command was seen that puts files away. Without, another file in the place of the op's is somebody's save.
 	[[nodiscard]] bool HasChanged (const Seen_D& Seen, bool bPutsAway);
 	[[nodiscard]] bool TakeAsSaved (size_t Step);
-	void PutBackLost (const Seen_D& Seen, uint64 BeganMs, bool bAtRest);
+	void PutBackLost (Seen_D& Seen, uint64 BeganMs, bool bAtRest);
 	void MarkWrittenOver (size_t Step);
 	void TakeNotes (const std::vector<bool>& Done);
 	[[nodiscard]] FString BringBackAtRest (bool bEnds);
