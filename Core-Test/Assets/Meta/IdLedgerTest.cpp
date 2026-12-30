@@ -243,6 +243,8 @@ TEST(IdLedgerTest, AMalformedOrNewerLedgerIsRefusedWithItsPosition)
 		return error;
 	};
 	refuse("Entries: [", "not YAML");
+	EXPECT_EQ(
+		refuse("FormatVersion: 1\nEntries:\n<<<<<<< HEAD\n  - a\n=======\n", "has merge conflicts (line 3)").Line, 3u);
 	refuse("Entries: []\n", "no FormatVersion");
 	EXPECT_EQ(refuse("FormatVersion: 2\nEntries: []\n", "newer").Line, 1u);
 	const SDiagnostic bad = refuse(

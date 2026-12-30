@@ -89,6 +89,7 @@ struct SMetaRead
 	EMetaParseState Parse = EMetaParseState::Broken;
 	SGuid Guid;
 	std::vector<SGuid> Salvaged;
+	uint32 ConflictLine = 0u;
 	bool bCrLf = false;
 };
 
@@ -227,6 +228,7 @@ struct SCaches
 	out.Parse = parsed.State;
 	out.Guid = parsed.State == EMetaParseState::Ok ? parsed.Meta.Guid : SGuid {};
 	out.Salvaged = std::move(parsed.SalvagedGuids);
+	out.ConflictLine = parsed.State == EMetaParseState::Broken ? FindConflictLine(bytes) : 0u;
 	out.bCrLf = parsed.bHasCrLf;
 	return out;
 }
@@ -599,6 +601,7 @@ private:
 			meta.Parse = read->Parse;
 			meta.Guid = read->Guid;
 			meta.SalvagedGuids = read->Salvaged;
+			meta.ConflictLine = read->ConflictLine;
 			meta.Identity = file.Identity;
 			meta.FirstSeenMs = GetEventMs(file.MountPath);
 			meta.bWritable = bWritableMount && IsWritableFile(MountIdValue, file.MountPath);
@@ -649,6 +652,7 @@ private:
 					entry.Parse = read->Parse;
 					entry.Guid = read->Guid;
 					entry.SalvagedGuids = read->Salvaged;
+					entry.ConflictLine = read->ConflictLine;
 				}
 				else
 				{

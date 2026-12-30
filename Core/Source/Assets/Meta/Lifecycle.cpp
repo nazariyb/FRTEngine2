@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 
 
@@ -416,12 +417,16 @@ private:
 		const size_t salvaged = Meta.SalvagedGuids.size();
 		AddProblem(
 			ESeverity::Error, Meta004, Meta.MountPath,
-			FString(
-				salvaged >= 2u
-						? "two Guid: lines (a merge conflict?): keep one GUID and alias the other. A broken meta is never overwritten"
-					: salvaged == 1u
-						? "it does not parse; its Guid: line still resolves references. A broken meta is never overwritten: fix it by hand"
-					: "it does not parse and no Guid: line survives. A broken meta is never overwritten: fix it by hand"));
+			salvaged < 2u && Meta.ConflictLine != 0u
+				? FString::Format(
+					"{}. A broken meta is never overwritten: resolve them by hand",
+					DescribeConflict(Meta.ConflictLine))
+				: FString(
+					salvaged >= 2u
+							? "two Guid: lines (a merge conflict?): keep one GUID and alias the other. A broken meta is never overwritten"
+						: salvaged == 1u
+							? "it does not parse; its Guid: line still resolves references. A broken meta is never overwritten: fix it by hand"
+						: "it does not parse and no Guid: line survives. A broken meta is never overwritten: fix it by hand"));
 		if (salvaged < 2u)
 		{
 			return;

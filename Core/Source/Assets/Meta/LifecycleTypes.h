@@ -96,6 +96,7 @@ struct SLifecycleMeta
 	EMetaParseState Parse = EMetaParseState::Ok;
 	SGuid Guid;
 	std::vector<SGuid> SalvagedGuids;
+	uint32 ConflictLine = 0u;   // Broken: the first line that git wrote into it (FindConflictLine)
 	platform::SFileIdentity Identity;
 	uint64 FirstSeenMs = 0u;
 	bool bWritable = false;

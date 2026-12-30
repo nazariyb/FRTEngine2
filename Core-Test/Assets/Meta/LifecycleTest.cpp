@@ -1662,6 +1662,30 @@ TEST(LifecycleTest, KeepAliasBOffersTheRecordsGuidFirst)
 	EXPECT_EQ(result.FixIts[1].Aliases, std::vector<SGuid> { G1 });
 }
 
+// What the parser says of a file with the lines of two versions is about neither of them. Two GUIDs say more: which of them
+// stays is all that somebody has to choose. (Fails when a meta with such lines "does not parse".)
+TEST(LifecycleTest, AMetaInTheMiddleOfAMergeIsNamedAsSuchWithItsLine)
+{
+	const auto tell = [] (std::vector<SGuid> Salvaged, uint32 ConflictLine)
+	{
+		SWorld world;
+		world.AddPaired("/Project/Мох.png", G1, "a");
+		SLifecycleMeta& meta = world.AddMeta("/Project/Мох.png.meta", SGuid {}, Settled, false);
+		meta.Parse = EMetaParseState::Broken;
+		meta.SalvagedGuids = std::move(Salvaged);
+		meta.ConflictLine = ConflictLine;
+		const SLifecycleResult result = RunAnswering(world);
+		return result.Problems.size() == 1u && result.Problems[0].Code == Meta004
+			? result.Problems[0].Message
+			: FString();
+	};
+	const FString conflict = "has merge conflicts (line 4). A broken meta is never overwritten: resolve them by hand";
+	EXPECT_EQ(tell({ G1 }, 4u), conflict);
+	EXPECT_EQ(tell({}, 4u), conflict);
+	EXPECT_TRUE(tell({ G1, G2 }, 4u).StartsWith("two Guid: lines (a merge conflict?)"));
+	EXPECT_TRUE(tell({ G1 }, 0u).StartsWith("it does not parse; its Guid: line still resolves references"));
+}
+
 
 // ---- Time, the VCS hold, commands ----
 

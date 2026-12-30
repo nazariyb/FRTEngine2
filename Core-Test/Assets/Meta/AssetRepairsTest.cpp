@@ -1762,6 +1762,32 @@ TEST(AssetRepairs, ABrokenMetaWithTwoGuidsOffersKeepAAliasBAndTheFixRewritesItCa
 	EXPECT_TRUE(rig.Problems().empty()) << rig.DescribeProblems().CStr();
 }
 
+// The line of the conflict comes from the file, for the meta of an asset and for one whose file is gone. (Fails when either is
+// said not to parse.)
+TEST(AssetRepairs, AMetaInTheMiddleOfAMergeIsReportedWithTheLineOfTheConflict)
+{
+	CRepairTree tree("Злиття");
+	const auto conflicted = [] (FStringView Guid)
+	{
+		return FString::Format(
+			"FormatVersion: 1\nGuid: {}\nLabels:\n<<<<<<< HEAD\n  - Наша\n=======\n  - Їхня\n>>>>>>> гілка\n", Guid);
+	};
+	tree.WritePng("a.png");
+	tree.WriteMeta("a.png", conflicted(GuidA));
+	tree.WriteMeta("Сирота.png", conflicted(GuidB));
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	const std::vector<SDiagnostic> problems = rig.Problems(Meta004);
+	ASSERT_EQ(problems.size(), 2u) << rig.DescribeProblems().CStr();
+	for (const SDiagnostic& problem : problems)
+	{
+		EXPECT_EQ(
+			problem.Message, "has merge conflicts (line 4). A broken meta is never overwritten: resolve them by hand")
+			<< problem.Subject.CStr();
+	}
+}
+
 // F2: a rebase writes upstream's Guid: line first. The record keeps its own GUID (the second), so its METAS copy stays,
 // "keep B, alias A" comes first, and the fix rewrites the meta from that copy, settings included.
 TEST(AssetRepairs, ARebaseConflictKeepsTheRecordsGuidFirstAndItsFixRestoresTheSettingsFromItsCopy)

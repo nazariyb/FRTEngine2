@@ -5,6 +5,7 @@
 #include <iterator>
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Vcs/VcsFileOps.h"
@@ -267,6 +268,10 @@ bool ParseIdLedger (FStringView Bytes, SIdLedger& Out, SDiagnostic* OutError)
 	SDiagnostic parseError;
 	if (!reflect::ParseYaml(Bytes, tree, &parseError))
 	{
+		if (const uint32 conflict = FindConflictLine(Bytes); conflict != 0u)
+		{
+			return Refuse(OutError, FString::Format("{} {}", IdLedgerFile, DescribeConflict(conflict)), conflict, 1u);
+		}
 		return Refuse(
 			OutError, FString::Format("{} is not YAML: {}", IdLedgerFile, parseError.Message), parseError.Line,
 			parseError.Column);
