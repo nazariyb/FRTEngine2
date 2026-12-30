@@ -328,7 +328,10 @@ void OpWatch_T::FindLost (const std::vector<bool>& Done)
 	TakeNotes(Done);
 	Gone = FindMissing();
 	PutAway = FindPutAway(Gone);
-	std::erase_if(Gone, [this] (size_t Step) { return std::ranges::binary_search(PutAway, Step); });
+	std::erase_if(Gone, [this] (size_t Step)
+	{
+		return std::ranges::binary_search(PutAway, Step) || FindPlace(Step) == Place_E::Nowhere;
+	});
 }
 
 // Of an earlier run, whose journal says which steps were done; it may have lost that, and then every Move may be done.
@@ -508,6 +511,29 @@ bool OpWatch_T::HasLastBytes (size_t Step) const
 		&& (Steps[Step].Step->Kind == EAssetOpStep::WriteFile || !FindLastName(Step).empty());
 }
 
+/**
+ * A meta that has moved is written over at its new place, and a command that has put its asset back at the old one has most often
+ * put the meta there too, as it was. What was written would only be a meta without an asset. Where the VCS knew the asset alone,
+ * the meta has to be beside it again. One that is there with other bytes is another state: it had changes that are only in what
+ * was written.
+ */
+OpWatch_T::Place_E OpWatch_T::FindPlace (size_t Step)
+{
+	const size_t moved = Steps[Step].Step->Kind != EAssetOpStep::Move ? FindMoveUnder(Step) : kNoStep;
+	if (moved == kNoStep)
+	{
+		return Place_E::New;
+	}
+	const size_t pair = Pairs[moved];
+	const bool bPairAtOld = pair != kNoStep && StatFile(Steps[pair].From).has_value();
+	const bool bPairAtNew = pair != kNoStep && StatFile(Steps[pair].To).has_value();
+	if (const std::optional<platform::SFileStat> from = StatFile(Steps[moved].From); from.has_value())
+	{
+		return (!bPairAtNew || bPairAtOld) && HasLastBytesAtOldPlace(moved, *from) ? Place_E::Nowhere : Place_E::New;
+	}
+	return bPairAtOld && !bPairAtNew && !FindLastName(moved).empty() ? Place_E::Old : Place_E::New;
+}
+
 std::filesystem::path OpWatch_T::FindLastName (size_t Step) const
 {
 	if (std::filesystem::path name = GetSecondName(Step); StatFile(name).has_value())
@@ -601,14 +627,19 @@ bool OpWatch_T::Before (size_t Step)
 	return (look.Activity == VcsActivity_E::Quiet && look.Stamp == seen->Stamp) || Settle(*seen, false);
 }
 
-// Step has made its file: where that is one that a Move has brought, it is no longer the Move's.
-void OpWatch_T::MarkWrittenOver (size_t Step)
+size_t OpWatch_T::FindMoveUnder (size_t Step) const
 {
 	const SAssetOpStep& step = *Steps[Step].Step;
 	const auto moved = MovedBy.find(step.Kind == EAssetOpStep::WriteFile ? step.Path : step.ToPath);
-	if (moved != MovedBy.end() && moved->second != Step)
+	return moved != MovedBy.end() && moved->second != Step ? moved->second : kNoStep;
+}
+
+// Step has made its file: where that is one that a Move has brought, it is no longer the Move's.
+void OpWatch_T::MarkWrittenOver (size_t Step)
+{
+	if (const size_t moved = FindMoveUnder(Step); moved != kNoStep)
 	{
-		States[moved->second].bWrittenOver = true;
+		States[moved].bWrittenOver = true;
 	}
 }
 
@@ -1020,15 +1051,25 @@ size_t OpWatch_T::BringBack (const std::vector<size_t>& Lost)
 	PutAway = FindPutAway(Lost);
 	Gone.clear();
 	WhyNotBack = FString();
-	for (const size_t step : Lost)
+	for (const size_t lost : Lost)
 	{
-		if (std::ranges::binary_search(PutAway, step))
+		// In the order of the steps: an asset has its place by now when the turn of its meta comes.
+		const Place_E place = std::ranges::binary_search(PutAway, lost) ? Place_E::Nowhere : FindPlace(lost);
+		if (place == Place_E::Nowhere)
 		{
 			continue;
 		}
-		if (States[step].bStays || !GiveBack(step))
+		size_t step = lost;
+		if (place == Place_E::Old && !States[lost].bStays)
 		{
-			Gone.push_back(step);
+			step = FindMoveUnder(lost);
+			States[step].bWrittenOver = false;
+			States[step].bDone = false;
+			States[step].bBack = true;
+		}
+		if (States[lost].bStays || !GiveBack(step))
+		{
+			Gone.push_back(lost);
 			continue;
 		}
 		++count;

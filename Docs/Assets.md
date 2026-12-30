@@ -3551,8 +3551,9 @@ a crash the next start finishes the operation; each step can run twice without h
   panel ("Git changed files of a move"). No file is lost: one that git deleted without having it gets its place back from a
   second name that every moved file has in `Local/Assets/Undo/<operation>/`, and what is in the stash comes back with
   `git stash pop`. An asset and its `.meta` get their second names together, before the first of the two moves, and come back
-  together: an asset without its `.meta` would be a new one to everything that refers to it. Only a file whose very bytes
-  the stash has counts as being there: one that git stored before you changed it is put back. So is a file that git knows and
+  together: an asset without its `.meta` would be a new one to everything that refers to it. Where git has put the asset
+  back at its old place, its `.meta` belongs there too, as it was before the move. Only a file whose very bytes the stash has
+  counts as being there: one that git stored before you changed it is put back. So is a file that git knows and
   that you had changed since the last commit: git has put the committed one at the old place, where it stays, and yours comes
   to the new one. What you delete while the operation waits stays deleted. If git was at work within the last second before
   an operation, or during it, the operation waits for another second at its end, in which such a command would show itself,

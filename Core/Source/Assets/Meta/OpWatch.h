@@ -196,6 +196,15 @@ private:
 	};
 
 
+	// Where the file belongs that a step had written and that is gone.
+	enum class Place_E : uint8
+	{
+		New,      // where the step had made it
+		Old,      // where the file was before it moved, and as it was then
+		Nowhere   // it is there already
+	};
+
+
 	struct Seen_D
 	{
 		explicit Seen_D (IVcsProvider* InProvider)
@@ -239,6 +248,9 @@ private:
 	// The steps whose file is not where the operation, or an earlier run of it, may have left it.
 	[[nodiscard]] std::vector<size_t> FindMissing ();
 	[[nodiscard]] bool HasLastBytes (size_t Step) const;
+	[[nodiscard]] Place_E FindPlace (size_t Step);
+	// The Move that brought the file which the WriteFile or the CopyFile Step has written over; kNoStep: none.
+	[[nodiscard]] size_t FindMoveUnder (size_t Step) const;
 	// Where the file of the Move or the CopyFile Step is yet: its second name; else what the undo keeps of a file that is written
 	// after it has moved, unless its asset would have the one of its two files without the other. Empty: nowhere.
 	[[nodiscard]] std::filesystem::path FindLastName (size_t Step) const;

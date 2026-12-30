@@ -2174,6 +2174,69 @@ TEST_F(OpWatchPairTest_T, AMetaComesBackToWhereItsFileIs)
 	}
 }
 
+// `git reset --hard` and `git clean -fd` when all was done: both files are at their old place again, as they were. What was
+// written over the moved meta has no file to go with.
+TEST_F(OpWatchPairTest_T, WhatWasWrittenOverAMovedMetaDoesNotComeBackWithoutItsFile)
+{
+	for (const bool bMetaToo : { true, false })
+	{
+		SCOPED_TRACE(bMetaToo ? "both are committed" : "the file alone is");
+		SetPairBack();
+		EndBefore(MakePairMove(), 3u);
+		ASSERT_EQ(Tree->Read(kNewMeta), kNewText);
+		EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/BulkA")));
+		Tree->Write(kFile, kPicture);
+		if (bMetaToo)
+		{
+			Tree->Write(kMeta, kOldText);
+		}
+		SAssetWriteReport ended;
+		Finish(false, ended);
+		EXPECT_EQ(Tree->Read(kFile), kPicture);
+		EXPECT_EQ(Tree->Read(kMeta), kOldText);
+		EXPECT_FALSE(Tree->Exists(kNewMeta));
+		EXPECT_FALSE(platform::Stat(Tree->Abs("/Project/BulkA")).has_value());
+		EXPECT_EQ(ended.PutBack, bMetaToo ? std::vector<FString>() : std::vector<FString> { FString(kMeta) });
+		EXPECT_TRUE(ended.Gone.empty());
+	}
+}
+
+// A stash that holds them under their new names gives them back there, so a retry may not go on with the committed ones.
+TEST_F(OpWatchPairTest_T, ARetryWaitsForTheStashThoughTheCommittedFilesAreBack)
+{
+	SetPairBack();
+	EndBefore(MakePairMove(), 3u);
+	for (const FStringView path : { FStringView(kNewFile), FStringView(kNewMeta) })
+	{
+		Provider.PutAway.insert(FString::FromPath(Tree->Abs(path)));
+		platform::RemoveFile(Tree->Abs(path));
+	}
+	Tree->Write(kFile, kPicture);
+	Tree->Write(kMeta, kOldText);
+	SAssetWriteReport retried;
+	FString error;
+	EXPECT_FALSE(Tree->Writer->RollForward(retried, &error));
+	EXPECT_TRUE(error.Contains("Git's stash")) << error.CStr();
+	SAssetWriteReport ended;
+	Finish(false, ended);
+	EXPECT_FALSE(Tree->Exists(kNewMeta)) << "the stash could not bring it back";
+	EXPECT_EQ(ended.PutAway, std::vector<FString> { FString(kNewMeta) });
+}
+
+// Import settings that nobody had committed: what the operation wrote has them, and the meta at the old place has not.
+TEST_F(OpWatchPairTest_T, WhatWasWrittenOverAChangedMetaComesBack)
+{
+	SetPairBack();
+	EndBefore(MakePairMove(), 3u);
+	EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/BulkA")));
+	Tree->Write(kFile, kPicture);
+	Tree->Write(kMeta, "guid: 1, before");
+	SAssetWriteReport ended;
+	Finish(false, ended);
+	EXPECT_EQ(Tree->Read(kMeta), "guid: 1, before");
+	EXPECT_EQ(Tree->Read(kNewMeta), kNewText);
+}
+
 // The file was changed and its meta is new to the VCS, which has the older file at the old place now: the two stay together.
 TEST_F(OpWatchPairTest_T, AChangedFileComesBackWithItsMeta)
 {
