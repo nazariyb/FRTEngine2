@@ -124,6 +124,10 @@ void EditorDialogs_T::Draw (const EditorContext_H& Context)
 	}
 	Commands.Update(host, Questions);
 	Context.Line.SetPreparing(Commands.GetPreparing());
+	if (FString cancelled = Commands.TakeCancelled(); !cancelled.IsEmpty())
+	{
+		Context.Line.SetCancelled(std::move(cancelled));
+	}
 	ui::AssetPickerHost_H pickerHost;
 	pickerHost.View = Context.View.get();
 	pickerHost.State = &Context.State;

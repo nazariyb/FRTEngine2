@@ -570,8 +570,9 @@ bool DrawMenus (std::vector<DialogMenu_D>& Menus)
 	return first;
 }
 
-// From the right edge. The place of the one that was pressed, or Buttons.size().
-uint32 DrawButtons (const EditorDialog_D& Dialog, bool bFocusFirst)
+// From the right edge. bFocusAnew: into a window that is there already, whose focus was nowhere. The place of the one that was
+// pressed, or Buttons.size().
+uint32 DrawButtons (const EditorDialog_D& Dialog, bool bFocusFirst, bool bFocusAnew)
 {
 	const uint32 count = static_cast<uint32>(Dialog.Buttons.size());
 	uint32 pressed = count;
@@ -591,6 +592,7 @@ uint32 DrawButtons (const EditorDialog_D& Dialog, bool bFocusFirst)
 		ImGui::SameLine();
 	}
 	ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), right - width));
+	ImGui::PushItemFlag(ImGuiItemFlags_NoNav | ImGuiItemFlags_NoTabStop, Dialog.bWaits);
 	for (uint32 i = 0u; i < count; ++i)
 	{
 		const DialogButton_D& button = Dialog.Buttons[i];
@@ -610,12 +612,20 @@ uint32 DrawButtons (const EditorDialog_D& Dialog, bool bFocusFirst)
 		{
 			ImGui::SetTooltip("%s", refusal.CStr());
 		}
-		if (i == focused && bFocusFirst)
+		if (i == focused && !Dialog.bWaits && (bFocusFirst || bFocusAnew))
 		{
-			ImGui::SetItemDefaultFocus();
+			if (bFocusAnew)
+			{
+				ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+			}
+			else
+			{
+				ImGui::SetItemDefaultFocus();
+			}
 			ImGui::SetNavCursorVisible(true);   // Enter presses it: it has to be seen which one that is
 		}
 	}
+	ImGui::PopItemFlag();
 	return pressed;
 }
 }
@@ -814,7 +824,8 @@ uint32 DialogQueue_T::DrawDialog (Question_D& Question, const ui::AssetPickerHos
 		DrawRefusal(refusal);
 	}
 	ImGui::Separator();
-	uint32 pressed = DrawButtons(dialog, ImGui::IsWindowAppearing());
+	const bool bWaited = std::exchange(Question.bWaited, dialog.bWaits);
+	uint32 pressed = DrawButtons(dialog, ImGui::IsWindowAppearing(), bWaited && !dialog.bWaits);
 	if (pressed == none && (named & 2u) != 0u && !bChanged && GetFirstButton(dialog) + 1u < none)
 	{
 		pressed = GetFirstButton(dialog);

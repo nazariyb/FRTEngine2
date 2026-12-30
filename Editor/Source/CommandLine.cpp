@@ -73,10 +73,19 @@ void CommandLine_T::Update (const assets::AssetCommands_T* Commands, bool bInFin
 		Status = status;
 		bRunning = bNowRunning;
 		Since = Now;
+		CancelledSince = -kSeconds;
+	}
+	if (std::exchange(bCancelledNow, false))
+	{
+		CancelledSince = Now;
+	}
+	else if (!Preparing.IsEmpty() || Now - CancelledSince >= kSeconds)
+	{
+		Cancelled.Clear();
 	}
 	bFinishing = bInFinishing;
-	bPreparing = !bRunning && !Preparing.IsEmpty();
-	Text = bPreparing ? Preparing : FString();
+	bPreparing = !bRunning && (!Preparing.IsEmpty() || !Cancelled.IsEmpty());
+	Text = !bPreparing ? FString() : !Preparing.IsEmpty() ? Preparing : Cancelled;
 	const bool bSaid = Status.Ticket != 0u && (bRunning || Status.bRefused || Now - Since < kSeconds);
 	if (!bPreparing && (Status.bOfStart || bSaid))
 	{

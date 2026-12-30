@@ -159,6 +159,43 @@ TEST(CommandLineTest, WhatIsBeingPreparedIsSaidUntilItsQuestionIsThere)
 	(void)world.World.Commands->WaitFor(save);
 }
 
+// Who gives a command up before its question was there is told that nothing was done. It is no refusal, takes no other one away,
+// and leaves the line to whatever comes next.
+TEST(CommandLineTest, WhatWasGivenUpWhileItWasPreparedIsSaidForAWhile)
+{
+	constexpr double kSeconds = editor::CommandLine_T::kSeconds;
+	LineWorld_T world("Передумали");
+	world.RefuseASave();
+	const FString refusal = world.At(0.0);
+	world.Line.SetPreparing("Preparing: Delete 1 asset: Меч.frt");
+	(void)world.At(1.0);
+	world.Line.SetPreparing({});
+	world.Line.SetCancelled("Not deleted: cancelled");
+	EXPECT_EQ(world.At(2.0), "Not deleted: cancelled");
+	EXPECT_FALSE(world.Line.IsRefused());
+	world.Press(world.Details);
+	EXPECT_FALSE(world.Asked.has_value());
+	EXPECT_EQ(world.At(2.0 + kSeconds - 0.1), "Not deleted: cancelled");
+	EXPECT_EQ(world.At(2.0 + kSeconds + 0.1), refusal);
+
+	// The next one is prepared, and is given up too, or runs.
+	world.Line.SetCancelled("Not deleted: cancelled");
+	(void)world.At(20.0);
+	world.Line.SetPreparing("Preparing: Delete 1 asset: Лук.frt");
+	EXPECT_EQ(world.At(21.0), "Preparing: Delete 1 asset: Лук.frt");
+	world.Line.SetPreparing({});
+	EXPECT_EQ(world.At(22.0), refusal) << "that was the one before it";
+	world.Line.SetCancelled("Not deleted: cancelled");
+	EXPECT_EQ(world.At(23.0), "Not deleted: cancelled");
+	world.World.SetDamage(1u, "24");
+	world.World.bBusy = true;
+	const uint64 save = world.World.Save({ 1u });
+	EXPECT_EQ(world.At(24.0), "Saving Меч.frt");
+	world.World.bBusy = false;
+	(void)world.World.Commands->WaitFor(save);
+	EXPECT_EQ(world.At(25.0), "Saved Меч.frt.");
+}
+
 TEST(CommandLineTest, WhatTheStartFinishedStaysUntilItIsDismissed)
 {
 	test::files::FileWorld_T world("Початок рядка");

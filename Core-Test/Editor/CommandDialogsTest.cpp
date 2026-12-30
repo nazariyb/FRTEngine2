@@ -1384,10 +1384,13 @@ TEST(CommandDialogsTest, APlanThatTakesLongIsWaitedForAndCanBeGivenUp)
 	EXPECT_EQ(world.Dialogs.GetPreparing(), "Preparing: Delete 1 asset: Цегла.png");
 	world.Step(10u);
 	ASSERT_NE(world.GetShown(), nullptr);
-	EXPECT_EQ(world.GetShown()->Text, "...");
+	EXPECT_EQ(world.GetShown()->Text, "Preparing: Delete 1 asset: Цегла.png");
 	EXPECT_EQ(world.Dialogs.GetPreparing(), "") << "the dialog says it now";
+	EXPECT_EQ(world.Dialogs.TakeCancelled(), "");
 	world.PressKey(ImGuiKey_Escape);
 	world.Step(2u);
+	EXPECT_EQ(world.Dialogs.TakeCancelled(), "Not deleted: cancelled");
+	EXPECT_EQ(world.Dialogs.TakeCancelled(), "") << "it is said once";
 	EXPECT_FALSE(world.Dialogs.IsWorking());
 	world.bHoldPlans = false;
 	world.Step(5u);
@@ -1415,5 +1418,82 @@ TEST(CommandDialogsTest, APlanThatTakesLongIsWaitedForAndCanBeGivenUp)
 	ASSERT_NE(world.GetShown(), nullptr);
 	EXPECT_EQ(world.GetShown()->Text, "Nothing uses it.");
 	EXPECT_EQ(world.Dialogs.GetPreparing(), "");
+}
+
+// Whoever presses Enter for the question that he expects has not seen it yet: until it is there no button has the keyboard, and
+// the key that he holds down is not its answer.
+TEST(CommandDialogsTest, WhatIsPressedBeforeThePlanIsThereAnswersNothing)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	world.Plan = [&world] (const SAssetCommand&)
+	{
+		AssetCommandPlan_D plan;
+		plan.Uses = { world.MakeUse("/Project/Models/Crate.gltf", "images[1]", AssetUseKind_E::Path) };
+		return plan;
+	};
+	world.bHoldPlans = true;
+	SAssetCommand rename = world.Make(Move, { kBrick });
+	rename.Items[0].To = "/Project/Images/Стіна.png";
+	world.Dialogs.Open(rename);
+	world.Step(65u);
+	ASSERT_NE(world.Queue.Find(1u), nullptr);
+	EXPECT_EQ(world.Queue.Find(1u)->Text, "Preparing: Rename Цегла.png to Стіна.png");
+	for (const ImGuiKey key : {
+		ImGuiKey_Enter, ImGuiKey_KeypadEnter, ImGuiKey_Space, ImGuiKey_Tab, ImGuiKey_Enter, ImGuiKey_LeftArrow,
+		ImGuiKey_Space
+	})
+	{
+		world.PressKey(key);
+		ASSERT_TRUE(world.Dialogs.IsWorking()) << ImGui::GetKeyName(key);
+		ASSERT_NE(world.Queue.Find(1u), nullptr) << ImGui::GetKeyName(key);
+	}
+
+	ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
+	world.Step(2u);
+	world.bHoldPlans = false;
+	world.Step(3u);
+	const EditorDialog_D* const shown = world.Queue.Find(1u);
+	ASSERT_NE(shown, nullptr) << "it is the same dialog";
+	EXPECT_EQ(shown->Lists.size(), 1u);
+	EXPECT_EQ(ButtonsOf(*shown), (Names_T { "Rename anyway", "Cancel" }));
+	EXPECT_TRUE(world.Submitted.empty());
+	ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, false);
+	world.Step(3u);
+	EXPECT_TRUE(world.Submitted.empty()) << "it was pressed before the question was there";
+	EXPECT_TRUE(world.Dialogs.IsWorking());
+	world.PressKey(ImGuiKey_Enter);
+	ASSERT_EQ(world.Submitted.size(), 1u);
+	EXPECT_EQ(world.Submitted[0], rename);
+	EXPECT_FALSE(world.Dialogs.IsWorking());
+
+	// Of what deletes something Cancel has it, as always.
+	world.bHoldPlans = true;
+	world.Dialogs.Open(world.Make(Delete, { kBrick }));
+	world.Step(65u);
+	world.PressKey(ImGuiKey_Enter);
+	ASSERT_NE(world.Queue.Find(2u), nullptr);
+	world.bHoldPlans = false;
+	world.Step(3u);
+	ASSERT_NE(world.Queue.Find(2u), nullptr);
+	EXPECT_EQ(ButtonsOf(*world.Queue.Find(2u)), (Names_T { "Delete", "Cancel" }));
+	world.PressKey(ImGuiKey_Enter);
+	EXPECT_EQ(world.Submitted.size(), 1u);
+	EXPECT_FALSE(world.Dialogs.IsWorking());
+	EXPECT_EQ(world.Dialogs.TakeCancelled(), "") << "its question said what it is about";
+
+	// Whoever does not want to wait presses Esc, or the button with the mouse.
+	world.bHoldPlans = true;
+	world.Dialogs.Open(rename);
+	world.Step(65u);
+	world.PressKey(ImGuiKey_Escape);
+	EXPECT_FALSE(world.Dialogs.IsWorking());
+	EXPECT_EQ(world.Dialogs.TakeCancelled(), "Not renamed: cancelled");
+	rename.Items[0].To = "/Project/Models/Цегла.png";
+	world.Dialogs.Open(rename);
+	world.Step(65u);
+	world.PressKey(ImGuiKey_Escape);
+	EXPECT_EQ(world.Dialogs.TakeCancelled(), "Not moved: cancelled");
+	EXPECT_EQ(world.Submitted.size(), 1u);
 }
 #endif

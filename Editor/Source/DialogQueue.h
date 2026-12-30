@@ -164,6 +164,9 @@ struct EditorDialog_D
 	std::vector<FString> Refusals;   // why what the dialog is about cannot be done as it is, in red
 	// What it says is being found out: only the last button can be pressed, and a scripted answer waits.
 	bool bBusy = false;
+	// It has nothing to ask yet: no button has the keyboard, so that a key which was meant for the question answers nothing.
+	// Esc is the last button's all the same. When this ends the focus is where another dialog has it from the beginning.
+	bool bWaits = false;
 
 	[[nodiscard]] bool operator== (const EditorDialog_D&) const = default;
 };
@@ -226,6 +229,7 @@ private:
 		Answer_T OnAnswer;
 		Change_T OnChanged;
 		uint32 DrawnFrames = 0u;
+		bool bWaited = false;                  // of the last frame: EditorDialog_D::bWaits
 		bool bCovered = false;                 // of the last frame: a menu or the picker was open over it, and Esc is that one's
 		float FixedHeight = 0.0f;              // of the last frame: of the window without what scrolls in it
 		std::optional<DialogAnswer_D> Taken;   // the scripted answer, whose changes were made

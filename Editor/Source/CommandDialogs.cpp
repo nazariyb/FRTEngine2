@@ -462,6 +462,28 @@ void AddRefusals (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
 		: FString::Format("{} {}", enum_::ToString(Command.Kind), JoinNames(View, items));
 }
 
+// "Not renamed: cancelled", in the words of a refusal of the same command.
+[[nodiscard]] FString DescribeCancelled (const SAssetCommand& Command, const CRegistryView& View)
+{
+	FStringView done = "applied";
+	switch (Command.Kind)
+	{
+		case AssetCommandKind_E::Move: done = IsRename(Command, View) ? "renamed" : "moved"; break;
+		case AssetCommandKind_E::RenameRow: done = "renamed"; break;
+		case AssetCommandKind_E::Duplicate: done = "duplicated"; break;
+		case AssetCommandKind_E::Delete:
+		case AssetCommandKind_E::DeleteRows: done = "deleted"; break;
+		case AssetCommandKind_E::Import:
+		case AssetCommandKind_E::ImportCsv: done = "imported"; break;
+		case AssetCommandKind_E::ReplaceReferences:
+		case AssetCommandKind_E::Consolidate: done = "replaced"; break;
+		case AssetCommandKind_E::ExtractMaterials: done = "extracted"; break;
+		case AssetCommandKind_E::ConfirmRename: done = "confirmed"; break;
+		default: break;
+	}
+	return FString::Format("Not {}: cancelled", done);
+}
+
 [[nodiscard]] bool AsksToSave (const SAssetCommand& Command, const AssetCommandPlan_D& Plan) noexcept
 {
 	return Plan.Refusals.empty() && !Plan.DirtyDocuments.empty() && !Command.Options.bSaveDirty;
@@ -1405,20 +1427,17 @@ bool CommandDialogs_T::TakePlan (const CommandDialogsHost_H& Host, DialogQueue_T
 	EditorDialog_D dialog = Command.bConfirmed && !Command.Plan.Refusals.empty()
 		? MakeRefusedDialog(Command.Command, Command.Plan, *Host.View)
 		: MakeCommandDialog(Command.Command, Command.Plan, *Host.View, csv);
-	if (shown == nullptr || bWaited)
+	if (shown != nullptr && !bWaited)
 	{
-		if (shown != nullptr)
-		{
-			Queue.Drop(Command.Dialog);
-		}
-		UpdateCommandDialog(Command.Command, Command.Plan, dialog);
-		TellChanges(Command.Changes, dialog);
+		KeepChanges(*shown, *Host.View, dialog);
+	}
+	UpdateCommandDialog(Command.Command, Command.Plan, dialog);
+	TellChanges(Command.Changes, dialog);
+	if (shown == nullptr)
+	{
 		Ask(Queue, Command, std::move(dialog));
 		return false;
 	}
-	KeepChanges(*shown, *Host.View, dialog);
-	UpdateCommandDialog(Command.Command, Command.Plan, dialog);
-	TellChanges(Command.Changes, dialog);
 	*shown = std::move(dialog);
 	return false;
 }
@@ -1443,6 +1462,10 @@ void CommandDialogs_T::Update (const CommandDialogsHost_H& Host, DialogQueue_T& 
 			const bool bSaves = answered && answered->Options.bSaveDirty && !command.Command.Options.bSaveDirty;
 			const bool bMore = answered && TakesMoreAlong(command.Command, *answered);
 			const bool bConfirmed = command.bConfirmed || bMore;
+			if (command.bWaits)
+			{
+				Cancelled = DescribeCancelled(command.Command, *Host.View);
+			}
 			Commands.pop_front();
 			if (bSaves || bMore)
 			{
@@ -1486,9 +1509,10 @@ void CommandDialogs_T::Update (const CommandDialogsHost_H& Host, DialogQueue_T& 
 		{
 			EditorDialog_D dialog;
 			dialog.Title = MakeTitle(command.Command, *Host.View);
-			dialog.Text = "...";
+			dialog.Text = FString::Format("Preparing: {}", dialog.Title);
 			dialog.Buttons = { { kCancel } };
 			dialog.bBusy = true;
+			dialog.bWaits = true;
 			command.bWaits = true;
 			Ask(Queue, command, std::move(dialog));
 		}

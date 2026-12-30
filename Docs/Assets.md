@@ -3414,8 +3414,10 @@ refused by its name.
   next command ends. What the start finished for an editor that had been interrupted stays as long: "Finished what was
   interrupted: Rename Bulk to BulkA (400 files)." It has no undo. A command whose plan takes longer than a moment stands there
   too, "Preparing: Delete 1 folder: Tiles (3,000 assets)", until its question is there; after a second a dialog says it, with
-  "Cancel". A refusal that names something which passes by itself, as "Git is changing the files right now", goes when that is
-  over. A refusal begins with what was not done: "Not moved: ...", "Not deleted: ...", "Not undone: ...".
+  "Cancel". No button of that one has the keyboard, so an Enter or a space that was meant for the question does nothing, and
+  the question comes into the same dialog. Escape gives the command up, and the line says so: "Not deleted: cancelled". A
+  refusal that names something which passes by itself, as "Git is changing the files right now", goes when that is over. A
+  refusal begins with what was not done: "Not moved: ...", "Not deleted: ...", "Not undone: ...".
   A deletion with "Replace with" is called what its button says: "Replaced and deleted M_Slot.frt.", in the undo history
   "Replace and delete M_Slot.frt", and "Not replaced: ..." when it is refused.
 - **What writes files runs in the order it was given**, a save included. An edit of an open document waits for no
