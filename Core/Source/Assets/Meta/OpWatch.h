@@ -264,6 +264,7 @@ private:
 	// after it has moved, unless its asset would have the one of its two files without the other. Empty: nowhere.
 	[[nodiscard]] std::filesystem::path FindLastName (size_t Step) const;
 	[[nodiscard]] std::filesystem::path FindKeptFile (const hash::SContentHash& Hash) const;
+	[[nodiscard]] std::filesystem::path WriteForQuestion (size_t Step) const;
 	// Those of Lost, which are in order, whose file the VCS has put away.
 	[[nodiscard]] std::vector<size_t> FindPutAway (const std::vector<size_t>& Lost);
 	// Sets bCutShort when this process ends meanwhile, or the time is up.

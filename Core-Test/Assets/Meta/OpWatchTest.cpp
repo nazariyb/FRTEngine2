@@ -191,6 +191,10 @@ public:
 		{
 			OnAsk(ShouldStop);
 		}
+		if (OnFiles)
+		{
+			OnFiles(Files);
+		}
 		Out.clear();
 		for (const VcsMissing_D& file : Files)
 		{
@@ -226,6 +230,7 @@ public:
 	std::function<void(size_t)> OnFile;                                   // before the file with this number in its batch
 	std::function<void(size_t)> OnReady;                                  // the same, once the writer has looked and lets it go
 	std::function<void(const std::function<bool()>& ShouldStop)> OnAsk;   // when somebody asks what was put away
+	std::function<void(std::span<const VcsMissing_D>)> OnFiles;           // the same, with the files that he asks about
 	std::set<FString> PutAway;                                            // absolute
 	std::set<FString> Committed;                                          // the same, of files that are as the last commit has them
 	uint32 PatienceMs = 20000u;
@@ -363,6 +368,7 @@ protected:
 		Provider.OnReady = nullptr;
 		Provider.OnLook = nullptr;
 		Provider.OnAsk = nullptr;
+		Provider.OnFiles = nullptr;
 		Provider.PutAway.clear();
 		Provider.Committed.clear();
 		Provider.Write(VcsActivity_E::Quiet);
@@ -2719,6 +2725,40 @@ TEST_F(OpWatchPairTest_T, AMetaThatIsBackWithoutItsAssetIsMovedAndWrittenAgain)
 	EXPECT_EQ(Tree->Read(kNewFile), kPicture);
 	EXPECT_EQ(Tree->Read(kNewMeta), kNewText);
 	EXPECT_FALSE(Tree->Exists(kMeta));
+}
+
+// The VCS is asked for a written file by its bytes, under a name in the undo folder that is gone again afterwards: whoever looks
+// there takes it for the last name of a moved one. Nothing is ever written into a file that has that name already.
+TEST_F(OpWatchPairTest_T, AWrittenFileIsAskedForByItsBytes)
+{
+	SetPairBack();
+	const SAssetOp op = MakePairMove();
+	EndBefore(op, 3u);
+	platform::RemoveFile(Tree->Abs(kNewMeta));
+	Tree->Write("/Project/чужий.txt", "чужий");
+	const std::filesystem::path name = GetFolder(op) / "second-2";
+	ASSERT_TRUE(platform::LinkOrCopyFile(Tree->Abs("/Project/чужий.txt"), name));
+	uint32 asked = 0u;
+	Provider.OnFiles = [&] (std::span<const VcsMissing_D> Files)
+	{
+		for (const VcsMissing_D& file : Files)
+		{
+			if (file.File == FString::FromPath(Tree->Abs(kNewMeta)))
+			{
+				EXPECT_FALSE(file.bNew) << "whichever tree of the stash has it";
+				asked += file.LastName.IsEmpty() ? 0u : 1u;
+				EXPECT_TRUE(
+					file.LastName.IsEmpty()
+					|| platform::ReadFileText(file.LastName.ToPath()).value_or(FString()) == kNewText);
+			}
+		}
+	};
+	SAssetWriteReport ended;
+	Finish(false, ended);
+	EXPECT_GE(asked, 1u);
+	EXPECT_EQ(Tree->Read(kNewMeta), kNewText);
+	EXPECT_EQ(Tree->Read("/Project/чужий.txt"), "чужий");
+	EXPECT_FALSE(platform::Stat(name).has_value());
 }
 
 // Import settings that nobody had committed: what the operation wrote has them, and the meta at the old place has not.

@@ -34,6 +34,7 @@
  * - A move makes a folder here too. Its undo reads nothing from it.
  * - The file is one, whatever its names: a program that writes into it in place writes under both.
  * - A file that is deleted later keeps its space on the disk until the folder goes, as one that is kept for an undo does.
+ * - A file that the op has written has such a name only while the VCS is asked whether it has these bytes.
  * - No kept file has such a name (IsKeptFile), so no op copies from it, and KeepForUndo, which empties the folder of an op
  *   that is about to begin, refuses nothing for its sake.
  *

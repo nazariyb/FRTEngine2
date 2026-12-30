@@ -1070,9 +1070,38 @@ SVcsResult OpWatch_T::AskPutAway (
 	return result;
 }
 
+// What the WriteFile Step has written, in a file for the VCS to compare. Never into one that is there: it may be another name of
+// somebody's file. Empty: it could not be written.
+std::filesystem::path OpWatch_T::WriteForQuestion (size_t Step) const
+{
+	std::filesystem::path name = GetSecondName(Step);
+	platform::MakeFolder(UndoFolder);
+	platform::RemoveFile(name);
+	return platform::WriteFileNew(name, Steps[Step].Step->Bytes) ? name : std::filesystem::path();
+}
+
+/**
+ * A stash has a file in one of two trees: with what git did not know, or, when it was only told of it (`git add`), with all that
+ * it knows. The second one has files as they were before the operation, too. So a file is looked for in both by its bytes, where
+ * those are known; by its name alone only where no older state of it can have that name.
+ */
 std::vector<size_t> OpWatch_T::FindPutAway (const std::vector<size_t>& Lost)
 {
 	std::vector<size_t> putAway;
+	std::vector<std::filesystem::path> written;
+	const bool bHadFolder = HasFolder(UndoFolder);
+	const auto forget = [&]
+	{
+		for (const std::filesystem::path& file : written)
+		{
+			platform::RemoveFile(file);
+		}
+		written.clear();
+		if (!bHadFolder)
+		{
+			platform::RemoveEmptyFolder(UndoFolder);
+		}
+	};
 	for (size_t begin = 0u; begin < Lost.size();)
 	{
 		IVcsProvider* const provider = Steps[Lost[begin]].Provider;
@@ -1082,17 +1111,32 @@ std::vector<size_t> OpWatch_T::FindPutAway (const std::vector<size_t>& Lost)
 		{
 			const WatchedStep_D& step = Steps[Lost[end]];
 			const bool bMove = step.Step->Kind == EAssetOpStep::Move;
-			VcsMissing_D file { FString::FromPath(GetTarget(Lost[end])), {}, !bMove };
-			if (step.Step->Kind != EAssetOpStep::WriteFile)
+			const bool bWritten = step.Step->Kind == EAssetOpStep::WriteFile;
+			const std::filesystem::path name = bWritten ? WriteForQuestion(Lost[end]) : FindLastName(Lost[end]);
+			if (bWritten && !name.empty())
 			{
-				file.LastName = FString::FromPath(FindLastName(Lost[end]));
+				written.push_back(name);
 			}
+			VcsMissing_D file {
+				FString::FromPath(GetTarget(Lost[end])), FString::FromPath(name), !bMove && name.empty()
+			};
 			files.push_back(file);
-			file.File = bMove ? FString::FromPath(step.From) : file.File;
+			if (bMove)
+			{
+				file.File = FString::FromPath(step.From);
+			}
+			else if (bWritten)
+			{
+				// By its name as well: it may have been stored before it was written last. What a Move has brought there was nobody
+				// else's then, in whichever tree it is.
+				file.LastName = FString();
+				file.bNew = FindMoveUnder(Lost[end]) == kNoStep;
+			}
 			files.push_back(std::move(file));
 		}
 		std::vector<bool> held;
 		const SVcsResult asked = AskPutAway(*provider, files, held);
+		forget();
 		if (bCutShort)
 		{
 			return {};
