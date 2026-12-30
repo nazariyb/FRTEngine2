@@ -71,6 +71,9 @@ class CWorkerPool;
  *	  tree. A VCS provider's IsBusy (M4, §12.9) plugs in through SetVcsBusyQuery: polled every
  *	  VcsPollMs while anything is pending, and while it says busy everything is held the same way.
  *	  While it does not know, nothing is told either, but no quiet is waited for once it does.
+ *	  What this process writes itself neither counts for a burst nor keeps the tree from being quiet: the paths
+ *	  that ExpectWrite and ExpectPaths name, its temporary files and its fences. A burst of somebody else
+ *	  beside them is held whole, ours among it.
  *	- Overflow, or a root lost and back: events were missed, so the root is told as one Rescan once
  *	  the tree is quiet, standing for everything below it.
  *	- Writers. A file that still exists is probed with platform::ProbeFileWriters before it is told;
@@ -270,6 +273,26 @@ struct SFileWatcherStats
 };
 
 
+// The paths that an operation of this process changes (CFileWatcherService::ExpectPaths). Filled on any thread.
+class FRT_CORE_API OwnPaths_T
+{
+public:
+	// A file or a folder.
+	void Add (const std::filesystem::path& Path);
+	template <platform::NarrowText T>
+	void Add (const T&) = delete;
+	// Every file, in any folder, whose name begins with Prefix: temporary files, of whose number only their writer knows.
+	void AddNames (FString Prefix);
+
+	// Key: MakePathKey of a normalized absolute path. Name: the last part of the path, as it is spelled.
+	[[nodiscard]] bool Contains (const FString& Key, FStringView Name) const;
+
+private:
+	FStringSet Keys;
+	std::vector<FString> Prefixes;
+};
+
+
 class FRT_CORE_API CFileWatcherService
 {
 public:
@@ -352,6 +375,11 @@ public:
 	void ExpectWrite (const T&, const hash::SContentHash&, uint64, uint64) = delete;
 	template <platform::NarrowText T>
 	void ExpectWrite (const T&, std::span<const uint8>, double = 10.0) = delete;
+
+	// The caller is about to change these paths, or just has: both ends of a move, what goes to the Recycle Bin, folders.
+	// They are told as ever, but until Deadline they are no burst and nothing that has to become quiet. A second call for
+	// the same Paths moves their deadline.
+	void ExpectPaths (std::shared_ptr<const OwnPaths_T> Paths, uint64 Deadline);
 
 	// ---- the VCS seam (M4) ----
 

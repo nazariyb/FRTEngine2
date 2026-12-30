@@ -1481,6 +1481,25 @@ TEST_P(FileWatcherServiceTest, WhileTheVcsIsBusyNothingIsTold)
 	EXPECT_LT(std::chrono::steady_clock::now() - cleared, 2s);
 }
 
+// A Flush tells what the hold of the VCS kept back, and then nothing waits any more; the hold ends all the same, and with it
+// that of the repairs. (Fails where the VCS is asked only while something is pending: the hold stayed until the next change.)
+TEST_P(FileWatcherServiceTest, AHoldOfTheVcsEndsThoughNothingIsLeftToTell)
+{
+	assets::SFileWatcherSettings settings;
+	settings.VcsSettleMs = 200u;
+	Start(settings);
+	bool bBusy = true;
+	Service->SetVcsBusyQuery([&bBusy] { return bBusy; });
+	WriteText(File("a.txt"), "a");
+	ASSERT_TRUE(PumpUntil([this] { return Service->GetStats().bHolding; }));
+	Flush();
+	EXPECT_TRUE(Recorder.HasOnly("a.txt", assets::EFileChange::Added)) << Recorder.Describe().CStr();
+	ASSERT_EQ(Service->GetStats().PendingPaths, 0u);
+	EXPECT_TRUE(Service->GetStats().bHolding);
+	bBusy = false;
+	EXPECT_TRUE(PumpUntil([this] { return !Service->GetStats().bHolding; }));
+}
+
 // Nothing is told on a guess, and an answer that says no is no end of a rewrite: no quiet is waited for. (Fails where not known
 // counts for no, and where it counts for yes.)
 TEST_P(FileWatcherServiceTest, WhileItIsNotKnownWhetherTheVcsIsBusyNothingIsToldAndNoQuietIsWaitedForAfterIt)
@@ -1735,6 +1754,129 @@ TEST_P(FileWatcherServiceTest, TheCapNeverSplitsABurst)
 	EXPECT_EQ(Recorder.Changes.size(), 10u) << Recorder.Describe().CStr();
 	EXPECT_GE(Service->GetStats().Bursts, 1u);
 	EXPECT_EQ(Service->GetStats().CappedPumps, 0u);
+}
+
+// ---------------- What this process writes ----------------
+
+// Three hundred files of our own, and on and on: no checkout, so what another program saves meanwhile is told as ever. (Fails
+// where every event counts, as it did.)
+TEST_P(FileWatcherServiceTest, OurOwnWritesAreNoBurstAndAForeignFileBesideThemIsToldInTime)
+{
+	Start();
+	constexpr uint32 fileCount = 300u;
+	const auto nameOf = [] (uint32 Index) { return FString::Format("Наш {:03}.txt", Index); };
+	const auto own = std::make_shared<assets::OwnPaths_T>();
+	for (uint32 i = 0u; i < fileCount; ++i)
+	{
+		own->Add(File(nameOf(i)));
+	}
+	Service->ExpectPaths(own, platform::MakeDeadline(3600.0));
+	for (uint32 i = 0u; i < fileCount; ++i)
+	{
+		// The second through a temporary file beside it, which nobody announces.
+		ASSERT_TRUE(
+			i % 2u == 0u
+				? platform::WriteFileText(File(nameOf(i)), "x")
+				: platform::WriteFileAtomic(File(nameOf(i)), FStringView("x")));
+	}
+	ASSERT_TRUE(PumpUntil([&] { return Recorder.Changes.size() >= fileCount; }, 20s)) << Recorder.Describe().CStr();
+	EXPECT_EQ(Service->GetStats().Bursts, 0u);
+	EXPECT_GT(Service->GetStats().Events, fileCount);
+
+	Recorder.Clear();
+	uint32 next = 0u;
+	const auto writeOn = [&]
+	{
+		for (uint32 i = 0u; i < 5u; ++i)
+		{
+			WriteText(File(nameOf(next++ % fileCount)), "y");
+		}
+	};
+	(void)PumpUntil([&]
+	{
+		writeOn();
+		return next >= 2u * fileCount;
+	}, 20s);
+	WriteText(File("Чужий.txt"), "foreign");
+	EXPECT_TRUE(PumpUntil([&]
+	{
+		writeOn();
+		return !Recorder.Find("Чужий.txt").empty();
+	})) << "while we go on writing";
+	EXPECT_EQ(Service->GetStats().Bursts, 0u);
+
+	// They are ours for as long as was said, not for good.
+	Service->ExpectPaths(own, platform::MakeDeadline(0.0));
+	for (uint32 i = 0u; i < fileCount; ++i)
+	{
+		WriteText(File(nameOf(i)), "somebody else's");
+	}
+	Service->Pump();
+	EXPECT_EQ(Service->GetStats().Bursts, 1u);
+	EXPECT_TRUE(Service->GetStats().bHolding);
+}
+
+// A checkout is held until it is quiet, whole, and what we write or rename meanwhile makes that no later. (Fails where every
+// event starts the wait again, as it did.)
+TEST_P(FileWatcherServiceTest, OurOwnWritesDoNotLengthenAHoldNorDoTheySplitIt)
+{
+	assets::SFileWatcherSettings settings;
+	settings.VcsSettleMs = 1000u;
+	WriteText(File("Наш.txt"), "ours");
+	Start(settings);
+	const auto own = std::make_shared<assets::OwnPaths_T>();
+	own->Add(File("Наш.txt"));
+	own->Add(File("Наш новий.txt"));
+	own->AddNames(".наша-копія-");
+	Service->ExpectPaths(own, platform::MakeDeadline(3600.0));
+
+	constexpr uint32 fileCount = 300u;
+	for (uint32 i = 0u; i < fileCount; ++i)
+	{
+		WriteText(File(FString::Format("Чужий {:03}.txt", i)), "foreign");
+	}
+	Service->Pump();
+	ASSERT_TRUE(Service->GetStats().bHolding);
+	const std::filesystem::path fence = File(FString::Format(".frt-fence-{}-test", platform::GetCurrentProcessId()));
+	bool bRenamed = false;
+	EXPECT_TRUE(PumpUntil([&]
+	{
+		std::error_code ec;
+		std::filesystem::rename(
+			File(bRenamed ? "Наш новий.txt" : "Наш.txt"), File(bRenamed ? "Наш.txt" : "Наш новий.txt"), ec);
+		bRenamed = ec ? bRenamed : !bRenamed;
+		(void)platform::WriteFileText(File(".наша-копія-7.tmp"), "copy");
+		(void)platform::WriteFileText(fence, "");
+		return !Recorder.Calls.empty();
+	}, 15s)) << "we rename and copy on and on";
+	ASSERT_FALSE(Recorder.Calls.empty());
+	EXPECT_GE(Recorder.Calls[0].Changes, fileCount) << "all of it at once\n" << Recorder.Describe().CStr();
+	for (uint32 i = 0u; i < fileCount; ++i)
+	{
+		EXPECT_TRUE(Recorder.HasOnly(FString::Format("Чужий {:03}.txt", i), assets::EFileChange::Added));
+	}
+	EXPECT_EQ(Service->GetStats().Bursts, 1u);
+}
+
+// What Windows could not tell of may be anybody's, also below a folder that we are at work in. (Fails where an event without a
+// path is taken for one of the folder itself.)
+TEST_P(FileWatcherServiceTest, EventsThatWereLostAreNobodysOwn)
+{
+	const auto queue = std::make_shared<CScriptedWatcher::SQueue>();
+	assets::SFileWatcherSettings settings;
+	settings.VcsSettleMs = 300u;
+	Service = MakeService(settings, std::make_unique<CScriptedWatcher>(queue));
+	Service->Subscribe(Content, {}, Recorder.MakeCallback());
+	const auto own = std::make_shared<assets::OwnPaths_T>();
+	own->Add(Content);
+	Service->ExpectPaths(own, platform::MakeDeadline(3600.0));
+	const auto start = std::chrono::steady_clock::now();
+	queue->Push(platform::EFileEventKind::Overflow, "");
+	Service->Pump();
+	EXPECT_TRUE(Service->GetStats().bHolding);
+	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Calls.empty(); })) << Recorder.Describe().CStr();
+	EXPECT_GE(Recorder.Calls[0].Time - start, 300ms) << "not before it is quiet";
+	EXPECT_TRUE(Recorder.HasOnly("", assets::EFileChange::Rescan)) << Recorder.Describe().CStr();
 }
 
 // ---------------- The pool ----------------

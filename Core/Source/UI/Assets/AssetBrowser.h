@@ -60,8 +60,9 @@ struct AssetBrowserHost_H
 	// ---- the first scan of the project ----
 	bool bScanning = false;
 	uint64 ScannedCount = 0u;
-	uint64 FileCount = 0u;    // 0: it is not known yet how many there are
-	FString VersionControl;   // "Git"; empty: the project has none
+	uint64 FileCount = 0u;         // 0: it is not known yet how many there are
+	bool bFilesChanging = false;   // many files change on the disk, and nothing of it is shown before they are quiet
+	FString VersionControl;        // "Git"; empty: the project has none
 	// ---- what the commands do (AssetCommands_T): what one made is selected ----
 	std::function<assets::AssetCommandStatus_D()> GetCommandStatus;
 	std::function<assets::AssetCommandOutcome_D(uint64 Ticket)> GetCommandOutcome;   // Forgotten: never given, too

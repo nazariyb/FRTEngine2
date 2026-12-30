@@ -3759,10 +3759,12 @@ the slider's left end, as a list. The README's table of the editor's keys has it
   not open: "its settings are in its .meta file for now".
 - **The order** is the list's own, until a search names one: `order:` comes first, and a click on a column takes it out
   of the text again. A saved search brings its order as such a term, so the list's own order is there again after it.
-- **Selection is shared** with the inspector and the Data Browser (`Assets/Browsing/AssetSelection.h`). The release of the
-  mouse selects, not the press, so an asset can be dragged into a field of the inspector while that shows something else.
-  Keys and menus act on the pane with the focus, and only on what is shown: "3 selected (1 elsewhere, not touched)". A command for
-  several assets is judged by all of them, never by the one with the focus. Opening a folder selects nothing in it.
+- **Selection is shared** with the inspector and the Data Browser (`Assets/Browsing/AssetSelection.h`). The release of
+  the mouse selects, not the press, so an asset can be dragged into a field of the inspector while that shows something
+  else. Keys and menus act on the pane with the focus, and only on what is shown: "3 selected (1 elsewhere, not
+  touched)". The same line ends with ", files are changing on the disk..." while a checkout or another flood of changes
+  goes on, which is shown once it is quiet. A command for several assets is judged by all of them, never by the one with
+  the focus. Opening a folder selects nothing in it.
 - **Every change of files is an asset command**: Create, Import, Rename, Duplicate, Delete, Move and the rest go to the
   command runner, which plans, asks where there is something to ask, runs them and can undo them. What cannot be done is
   grey and says why, and a key that does nothing says why too. A name is checked with every letter by the rules that the
@@ -4842,10 +4844,10 @@ wrong answer.
 | Coalescing | `Removed` then `Added` is `Modified` (git's unlink and write, atomic saves), `Added` then `Removed` is nothing |
 | Moves | the two halves pair by identity within 150 ms into one `Moved`; a case-only rename is a `Moved` |
 | Directories | one moved or copied in is enumerated once it settles (every file `Added`); one renamed is one directory `Moved` from where it was when the window began; one removed is one directory `Removed` (then an `Added` if a file took its place); without entry types (FAT, ReFS, shares) the disk is asked, a directory's own `Modified` is dropped, and a removal is told as a directory `Removed` |
-| Bursts | more than 256 events without a pause hold everything until `[AssetsEditor] VcsSettleMs` (1500) of quiet, then one batch. While git rewrites the tree (`SetVcsBusyQuery`) everything is held too, and nothing is told while that is not known yet. |
+| Bursts | more than 256 events without a pause hold everything until `[AssetsEditor] VcsSettleMs` (1500) of quiet, then one batch. While git rewrites the tree (`SetVcsBusyQuery`) everything is held too, and nothing is told while that is not known yet. What this process writes itself neither counts nor starts the wait again: the paths of `ExpectWrite` and of `ExpectPaths` until their deadline, its temporary files, its fences |
 | Overflow, lost root | one `Rescan` of the root: compare what you hold with the disk, reload only what differs |
 | Writers | a file a writer still holds waits (back-off up to 2 s, a warning after 10 s) |
-| Self-writes | `ExpectWrite(path, hash, size, deadline)`: an echo with exactly those bytes is not told |
+| Self-writes | `ExpectWrite(path, hash, size, deadline)`: an echo with exactly those bytes is not told. `ExpectPaths(paths, deadline)` names the other paths of an operation (`AddOwnPaths`: both ends of a move, copies, what goes to the Recycle Bin, folders), which are told as ever and are no burst |
 | Verification off the frame | with a worker pool (`SetWorkerPool`; `CEngine` passes its own) the disk checks of settled paths - stat, writer probe, the self-write hash, and the stat that names an entry where the platform gives no entry types - run on the workers at High priority, one group per `Pump`, and a later `Pump` applies each group whole, so a burst's batch stays one batch; a path that changed meanwhile is checked again, a group the pool's drain drops is sent again, and `Flush` sends the checks it covers as a group of its own, waits at most 0.1 s for that group alone (not for older ones) and resolves inline what the pool has not got to by then. Without a pool (tests, tool hosts) they run inline |
 | Subscriptions that do not verify | `SWatchFilter::bVerify = false` (for a subscriber that compares with the disk itself, such as the asset registry): told each settled path at once with the kind its events say - no writer probe, no self-write check, and a `Rescan` where a removed directory has something back in its place |
 | Cap | at most `MaxChangesPerPump` (4096) settled paths are resolved per `Pump`, oldest first; a held release, a `Flush` and the files found below one directory that appeared are never split. With a pool the cap counts the checks a `Pump` applies and those still in flight: finished groups are applied only up to the cap (never split), and no new checks are sent while the pool holds a cap's worth |

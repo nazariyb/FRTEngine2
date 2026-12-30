@@ -83,6 +83,7 @@ struct BrowserWorld_T : test::BrowserHands_A
 			.bScanning = bScanning,
 			.ScannedCount = 1240u,
 			.FileCount = 8150u,
+			.bFilesChanging = bFilesChanging,
 		};
 		host.GetCommandStatus = [this] { return GetStatus(); };
 		host.GetCommandOutcome = [this] (uint64 Ticket) { return GetOutcome(Ticket); };
@@ -286,6 +287,7 @@ struct BrowserWorld_T : test::BrowserHands_A
 	bool bCancelDialogs = false;   // no command comes out of the dialog that asked about it
 	bool bInspectable = true;
 	bool bScanning = false;
+	bool bFilesChanging = false;
 	FString EngineHint;
 	FString WhyReadOnly;   // /Engine
 	FString BackKeys;      // what is bound to two of the arrows
@@ -620,6 +622,10 @@ TEST(AssetBrowserTest, WhatIsNotShownIsNotTouched)
 	EXPECT_EQ(world.SelectedNames().size(), 3u);
 	world.GoTo(kImages, "rock");
 	EXPECT_TRUE(world.Says("3 selected (1 elsewhere, not touched)"));
+	EXPECT_FALSE(world.Says("files are changing"));
+	world.bFilesChanging = true;
+	EXPECT_TRUE(world.Says("3 selected (1 elsewhere, not touched), files are changing on the disk..."));
+	world.bFilesChanging = false;
 	world.bHoldCommands = true;
 	world.Do(BrowserAction_E::Delete);
 	ASSERT_EQ(world.Commands.size(), 1u);
@@ -881,6 +887,8 @@ TEST(AssetBrowserTest, AnEmptyPaneSaysWhyItIsEmpty)
 	EXPECT_FALSE(world.Says("Drop files here"));
 	world.bScanning = true;
 	EXPECT_TRUE(world.Says("Scanning: 1,240 of 8,150 files"));
+	world.bFilesChanging = true;
+	EXPECT_FALSE(world.Says("files are changing")) << "the scan says already that not all is shown";
 }
 
 TEST(AssetBrowserTest, ASavedSearchIsTheWholeQuery)

@@ -1613,13 +1613,34 @@ struct ExpectedWrite_D
 };
 
 
+// What the watcher is told beforehand of the ops of one job.
+struct Announced_D
+{
+	std::vector<ExpectedWrite_D> Writes;
+	std::shared_ptr<OwnPaths_T> Paths = std::make_shared<OwnPaths_T>();
+
+	// bLooks: it asks the disk how large the files are that Op copies, so not in a frame.
+	void Add (const SAssetOp& Op, const CMountTable& Mounts, bool bLooks)
+	{
+		ForEachExpectedWrite(Op, [&] (FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)
+		{
+			if (std::optional<std::filesystem::path> path = Mounts.FromMountPath(MountPath); path.has_value())
+			{
+				Writes.push_back(ExpectedWrite_D { std::move(*path), Hash, Size });
+			}
+		}, bLooks ? &Mounts : nullptr);
+		AddOwnPaths(Op, Mounts, *Paths);
+	}
+};
+
+
 struct MadeOp_D
 {
 	bool bCommitted = true;   // false: nothing was made, the registry does not hold yet what the last op touched
 	bool bMade = false;
 	bool bIsOver = false;   // AssetOpOutcome_D's
 	SAssetOp Op;
-	std::vector<ExpectedWrite_D> Expected;
+	Announced_D Announced;
 	std::vector<SDiagnostic> Problems;
 };
 
@@ -1677,13 +1698,7 @@ struct MadeOp_D
 	}
 	if (out.bMade)
 	{
-		ForEachExpectedWrite(out.Op, [&] (FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)
-		{
-			if (std::optional<std::filesystem::path> path = mounts.FromMountPath(MountPath); path.has_value())
-			{
-				out.Expected.push_back(ExpectedWrite_D { std::move(*path), Hash, Size });
-			}
-		}, &mounts);
+		out.Announced.Add(out.Op, mounts, true);
 	}
 	return out;
 }
@@ -2511,35 +2526,30 @@ struct CAssetRepairs::SImpl
 		++Changes;
 	}
 
-	[[nodiscard]] std::vector<ExpectedWrite_D> GetExpectedWrites (std::span<const SPlannedOp> Ops) const
+	[[nodiscard]] Announced_D Announce (std::span<const SPlannedOp> Ops) const
 	{
-		std::vector<ExpectedWrite_D> expected;
+		Announced_D announced;
 		for (const SPlannedOp& planned : Ops)
 		{
-			ForEachExpectedWrite(planned.Op, [&] (FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)
-			{
-				if (std::optional<std::filesystem::path> path = Desc.Mounts->FromMountPath(MountPath); path.has_value())
-				{
-					expected.push_back(ExpectedWrite_D { std::move(*path), Hash, Size });
-				}
-			});
+			announced.Add(planned.Op, *Desc.Mounts, false);
 		}
-		return expected;
+		return announced;
 	}
 
 	// Twice for each job that writes: before it starts, for as long as its longest copy may take, and when it has ended, for
 	// as long as the watcher needs to tell of it. The second replaces the first, so an op that did not run hides nothing.
-	void ExpectWrites (std::span<const ExpectedWrite_D> Writes, double Seconds) const
+	void ExpectWrites (const Announced_D& Announced, double Seconds) const
 	{
 		if (Desc.Watcher == nullptr || !Desc.Watcher->IsEnabled())
 		{
 			return;
 		}
 		const uint64 deadline = platform::MakeDeadline(Seconds);
-		for (const ExpectedWrite_D& write : Writes)
+		for (const ExpectedWrite_D& write : Announced.Writes)
 		{
 			Desc.Watcher->ExpectWrite(write.Path, write.Hash, write.Size, deadline);
 		}
+		Desc.Watcher->ExpectPaths(Announced.Paths, deadline);
 	}
 
 	// ---- Jobs ----
@@ -2606,8 +2616,8 @@ struct CAssetRepairs::SImpl
 			OpsToStart = std::move(Ops);   // for the next tick: a run that planned them again would end here as this one does
 			return;
 		}
-		std::vector<ExpectedWrite_D> expected = GetExpectedWrites(Ops);
-		ExpectWrites(expected, kWriteDeadlineSeconds);
+		Announced_D announced = Announce(Ops);
+		ExpectWrites(announced, kWriteDeadlineSeconds);
 		bWorking = true;
 		auto output = std::make_shared<SOpsOutput>();
 		auto ops = std::make_shared<std::vector<SPlannedOp>>(std::move(Ops));
@@ -2616,10 +2626,10 @@ struct CAssetRepairs::SImpl
 			[ops, output, writers = GetWriters(), bAsk = !OnWritten] ()
 		{
 			*output = RunOps(writers, std::move(*ops), bAsk);
-		}, [this, output, expected = std::move(expected)] ()
+		}, [this, output, announced = std::move(announced)] ()
 		{
 			bWorking = false;
-			ExpectWrites(expected, kWrittenDeadlineSeconds);
+			ExpectWrites(announced, kWrittenDeadlineSeconds);
 			ForgetKeptAtExit();
 			uint32 applied = 0u;
 			uint32 refused = 0u;
@@ -2646,8 +2656,8 @@ struct CAssetRepairs::SImpl
 	[[nodiscard]] SOpsOutput RunOpsNow (std::vector<SPlannedOp>&& Ops)
 	{
 		MaybeRebuildWriter();
-		const std::vector<ExpectedWrite_D> expected = GetExpectedWrites(Ops);
-		ExpectWrites(expected, kWriteDeadlineSeconds);
+		const Announced_D announced = Announce(Ops);
+		ExpectWrites(announced, kWriteDeadlineSeconds);
 		auto output = std::make_shared<SOpsOutput>();
 		auto ops = std::make_shared<std::vector<SPlannedOp>>(std::move(Ops));
 		bool bDone = false;
@@ -2659,7 +2669,7 @@ struct CAssetRepairs::SImpl
 		}, [&bDone] () { bDone = true; });
 		(void)Desc.Host->WaitUntil([&bDone] { return bDone; }, -1.0);
 		bWorking = false;
-		ExpectWrites(expected, kWrittenDeadlineSeconds);
+		ExpectWrites(announced, kWrittenDeadlineSeconds);
 		TakeWriterSetResult(output->Set, false);   // the caller scans at once
 		return std::move(*output);
 	}
@@ -2687,8 +2697,9 @@ struct CAssetRepairs::SImpl
 	{
 		QueuedKind_E Kind = QueuedKind_E::Op;
 		AssetOpRequest_D Request;
-		SGuid Unfinished;           // Retry and Abandon: the op that is meant
-		AssetOpOutcome_D Outcome;   // grows with each run
+		SGuid Unfinished;                                                        // Retry and Abandon: the op that is meant
+		std::shared_ptr<OwnPaths_T> OwnPaths = std::make_shared<OwnPaths_T>();   // Op: what its last run changes
+		AssetOpOutcome_D Outcome;                                                // grows with each run
 		uint8 Root = NoRoot;
 		bool bDropped = false;                   // DropOps while its op was being made
 		std::shared_ptr<const LeftOp_D> Facts;   // Unfinished: what its end needs
@@ -2751,7 +2762,13 @@ struct CAssetRepairs::SImpl
 					EndActiveOp(AssetOpState_E::Refused);
 					continue;
 				}
-				StartQueuedRun();
+				Announced_D announced;
+				if (const std::shared_ptr<QueuedOp_T>& left = Roots[ActiveOp->Root].Left; left != nullptr)
+				{
+					announced.Paths = left->OwnPaths;   // known, since this process began the op
+				}
+				ExpectWrites(announced, kWriteDeadlineSeconds);
+				StartQueuedRun(std::move(announced));
 				return;
 			}
 			if (MadeWrites.has_value())
@@ -2845,7 +2862,7 @@ struct CAssetRepairs::SImpl
 			EndActiveOp(AssetOpState_E::Applied);
 			return;
 		}
-		MadeWrites = std::move(Made.Expected);
+		MadeWrites = std::move(Made.Announced);
 		StartMadeOp();
 	}
 
@@ -2858,7 +2875,7 @@ struct CAssetRepairs::SImpl
 		{
 			return;
 		}
-		std::vector<ExpectedWrite_D> writes = std::move(*std::exchange(MadeWrites, std::nullopt));
+		Announced_D writes = std::move(*std::exchange(MadeWrites, std::nullopt));
 		if (!refusal->IsEmpty())
 		{
 			outcome.Problems = { MakeOpProblem(ESeverity::Error, std::move(*refusal)) };
@@ -2874,12 +2891,13 @@ struct CAssetRepairs::SImpl
 			}
 			return;
 		}
+		op->OwnPaths = writes.Paths;
 		ExpectWrites(writes, kWriteDeadlineSeconds);
 		StartQueuedRun(std::move(writes));
 	}
 
 	// The op that was made, or a retry or an abandoning.
-	void StartQueuedRun (std::vector<ExpectedWrite_D>&& Expected = {})
+	void StartQueuedRun (Announced_D&& Announced)
 	{
 		bWorking = true;
 		bRunning = true;
@@ -2896,11 +2914,11 @@ struct CAssetRepairs::SImpl
 				case QueuedKind_E::Retry: *run = RetryUnfinished(writers, op->Root, op->Unfinished); break;
 				case QueuedKind_E::Abandon: *run = AbandonUnfinished(writers, op->Root, op->Unfinished); break;
 			}
-		}, [this, run, expected = std::move(Expected)] ()
+		}, [this, run, announced = std::move(Announced)] ()
 		{
 			bWorking = false;
 			bRunning = false;
-			ExpectWrites(expected, kWrittenDeadlineSeconds);
+			ExpectWrites(announced, kWrittenDeadlineSeconds);
 			OnRun(*run);
 		});
 	}
@@ -3475,10 +3493,10 @@ struct CAssetRepairs::SImpl
 	FStringSet CrLfMetas;
 
 	std::deque<std::shared_ptr<QueuedOp_T>> Queued;
-	std::shared_ptr<QueuedOp_T> ActiveOp;                     // the first of the queue, from its first plan to its end
-	bool bMaking = false;                                     // it is being made on a worker
-	std::optional<std::vector<ExpectedWrite_D>> MadeWrites;   // it is made, with these writes, and waits for the VCS's answer
-	bool bRunning = false;                                    // its job writes. Neither: it waits for the registry, or for a job of the lifecycle
+	std::shared_ptr<QueuedOp_T> ActiveOp;    // the first of the queue, from its first plan to its end
+	bool bMaking = false;                    // it is being made on a worker
+	std::optional<Announced_D> MadeWrites;   // it is made, with these writes, and waits for the VCS's answer
+	bool bRunning = false;                   // its job writes. Neither: it waits for the registry, or for a job of the lifecycle
 	uint64 LastOpTicket = 0u;
 	std::vector<FString> Awaited;   // what the last op touched, until the registry has it
 	uint64 AwaitedDeadline = 0u;

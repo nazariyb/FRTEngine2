@@ -36,6 +36,7 @@
 #include <utility>
 #include <vector>
 
+#include "Assets/FileWatcherService.h"
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/MetaPaths.h"
@@ -507,6 +508,40 @@ TEST(AssetWriterTest, TheExpectedWritesAreTheBytesInHandAndThoseOfACopy)
 	visited.clear();
 	ForEachExpectedWrite(op, visit);
 	EXPECT_EQ(visited, (std::vector<Write_D> { expected[0], expected[2] })) << "no mounts to find /Project/b.png with";
+}
+
+// What an op does to the tree beside its writes is announced too, and not what it only reads.
+TEST(AssetWriterTest, TheOwnPathsAreAllThatAnOpMovesCopiesAndTakesAway)
+{
+	const CWriterTree tree("Власні шляхи");
+	const SAssetOp op = MakeOp({
+		PathStep(EAssetOpStep::MakeFolder, "/Project/Нова"),
+		PathStep(EAssetOpStep::Move, "/Project/Стара/a.png", "/Project/Нова/b.png"),
+		PathStep(EAssetOpStep::Move, "/Project/g.png", "/Project/Без кроку/g.png"),
+		CopyStep("/Project/c.png", "/Project/d.png", "copy"), PathStep(EAssetOpStep::Trash, "/Project/e.png"),
+		PathStep(EAssetOpStep::RemoveEmptyFolder, "/Project/Стара"), WriteStep("/Project/f.png.meta", "written")
+	});
+	OwnPaths_T own;
+	AddOwnPaths(op, tree.Mounts, own);
+	const auto isOwn = [&own] (const std::filesystem::path& Path)
+	{
+		return own.Contains(
+			MakePathKey(FString::FromPath(platform::NormalizePath(Path), EPathStyle::Generic)),
+			FString::FromPath(Path.filename()));
+	};
+	for (const FStringView path : {
+		"/Project/Нова", "/Project/Без кроку", "/Project/Стара/a.png", "/Project/Нова/b.png", "/Project/d.png",
+		"/Project/D.png", "/Project/e.png",
+		"/Project/Стара"
+	})
+	{
+		EXPECT_TRUE(isOwn(tree.Abs(path))) << FString(path).CStr();
+	}
+	EXPECT_TRUE(isOwn(GetCopyTempPath(tree.Abs("/Project/d.png"), op.Id, 17u)));
+	EXPECT_FALSE(isOwn(GetCopyTempPath(tree.Abs("/Project/d.png"), SGuid::NewRandom(), 2u))) << "another program's";
+	EXPECT_FALSE(isOwn(tree.Abs("/Project/c.png"))) << "it is only read";
+	EXPECT_FALSE(isOwn(tree.Abs("/Project/Стара/інше.png")));
+	EXPECT_FALSE(isOwn(tree.Abs("/Project/f.png.meta"))) << "ForEachExpectedWrite names it";
 }
 
 // ---------------- F1: preconditions ----------------

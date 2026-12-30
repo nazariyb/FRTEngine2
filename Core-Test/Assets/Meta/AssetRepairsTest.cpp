@@ -3471,6 +3471,132 @@ TEST(AssetRepairs, UntilItIsKnownWhatTheVcsDoesNothingIsWrittenAndNothingRefused
 	EXPECT_GT(rig.Vcs.CountWaitingAsks(), asked);
 }
 
+// An operation of hundreds of files, its undo and the metas of new files are no checkout: nobody waits until they are over.
+// (Fails where the watcher knows only of the bytes that are written.)
+TEST(AssetRepairs, OperationsAndRepairsOnManyFilesHoldNothingBack)
+{
+	constexpr uint32 kFiles = 90u;   // three changes and more each, and 256 are a checkout
+	CRepairTree tree("Багато");
+	const auto pathOf = [] (FStringView Folder, uint32 File)
+	{
+		return FString::Format("/Project/{}/{}.png", Folder, File);
+	};
+	for (uint32 file = 0u; file < kFiles; ++file)
+	{
+		WritePair(tree, FString::Format("Стара/{}.png", file), SGuid::NewRandom().ToString());
+	}
+	SFileWatcherSettings settings;
+	settings.VcsSettleMs = 300u;
+	CFileWatcherService watcher(settings);
+	CRig rig(tree, [&] (SLifecycleDesc& Lifecycle, SAssetRegistryDesc& Desc)
+	{
+		Lifecycle.bLive = true;
+		Lifecycle.Settings.MetaCreationDelayMs = 100u;
+		Desc.Watcher = &watcher;
+	});
+	std::error_code ec;
+	std::filesystem::create_directories(tree.Tree.Root / "Кошик", ec);
+	rig.Vcs.SetTrashFolder(tree.Tree.Root / "Кошик");
+	for (const SMount& mount : rig.Desc.Mounts->GetMounts())
+	{
+		watcher.AddMount(mount.ContentDir);
+	}
+	rig.Open();
+	rig.Settle();
+	const auto frames = [&] (const std::function<bool()>& Done)
+	{
+		return test::WaitUntil([&]
+		{
+			watcher.Pump();
+			rig.Pool.PumpCompletions();
+			rig.Registry->Pump();
+			return Done();
+		}, std::chrono::seconds(60));
+	};
+	Told_T told;
+	const auto run = [&] (AssetOpRequest_D Request)
+	{
+		const uint64 events = watcher.GetStats().Events;
+		const size_t count = told.Outcomes.size() + 1u;
+		(void)rig.Repairs().SubmitOp(std::move(Request));
+		EXPECT_TRUE(
+			frames([&] { return told.Outcomes.size() == count && watcher.IsIdle() && rig.Registry->IsIdle(); }));
+		EXPECT_EQ(told.Outcomes.back().State, AssetOpState_E::Applied) << told.Describe().CStr();
+		EXPECT_GT(watcher.GetStats().Events, events + settings.BurstEvents);
+		EXPECT_EQ(watcher.GetStats().Bursts, 0u);
+	};
+	const auto forEachFile =
+		[&] (std::vector<SAssetOpStep>& Steps, const std::function<SAssetOpStep(const FString&)>& Make)
+	{
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			const FString path = pathOf("Нова", file);
+			Steps.push_back(Make(path));
+			Steps.push_back(Make(GetMetaPath(path)));
+		}
+	};
+
+	run(MakeRequest(told, [&] (const CRegistryView&)
+	{
+		std::vector<SAssetOpStep> steps = { MakeFileStep(tree, EAssetOpStep::MakeFolder, "/Project/Нова") };
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			const FString from = pathOf("Стара", file);
+			const FString to = pathOf("Нова", file);
+			steps.push_back(MakeFileStep(tree, EAssetOpStep::Move, from, to));
+			steps.push_back(MakeFileStep(tree, EAssetOpStep::Move, GetMetaPath(from), GetMetaPath(to)));
+		}
+		steps.push_back(MakeFileStep(tree, EAssetOpStep::RemoveEmptyFolder, "/Project/Стара"));
+		return MakeQueueOp("move", std::move(steps));
+	}));
+	const AssetOpOutcome_D moved = told.Outcomes.back();
+	run(MakeUndoRequest(told, moved));
+	run(MakeUndoRequest(told, AssetOpOutcome_D(told.Outcomes.back())));
+	run(MakeRequest(told, [&] (const CRegistryView&)
+	{
+		std::vector<SAssetOpStep> steps;
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			const FString from = pathOf("Нова", file);
+			const FString to = FString::Format("/Project/Нова/{} копія.png", file);
+			steps.push_back(MakeFileStep(tree, EAssetOpStep::CopyFile, from, to));
+			SAssetOpStep& meta = steps.emplace_back();
+			meta.Kind = EAssetOpStep::WriteFile;
+			meta.Path = GetMetaPath(to);
+			const FString text = MetaText(SGuid::NewRandom().ToString());
+			meta.Bytes.assign(text.AsBytes().begin(), text.AsBytes().end());
+			meta.Prior = EAssetOpPrior::Absent;
+		}
+		return MakeQueueOp("duplicate", std::move(steps));
+	}));
+	run(MakeRequest(told, [&] (const CRegistryView&)
+	{
+		std::vector<SAssetOpStep> steps;
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			for (const FString& path : { pathOf("Нова", file), FString::Format("/Project/Нова/{} копія.png", file) })
+			{
+				steps.push_back(MakeFileStep(tree, EAssetOpStep::Trash, path));
+				steps.push_back(MakeFileStep(tree, EAssetOpStep::Trash, GetMetaPath(path)));
+			}
+		}
+		return MakeQueueOp("delete", std::move(steps));
+	}));
+
+	// Another program's files are a checkout, once. The metas that they get are none.
+	for (uint32 file = 0u; file < 3u * kFiles; ++file)
+	{
+		tree.WritePng(FString::Format("Чужі/{}.png", file), 5u + file);
+	}
+	EXPECT_TRUE(frames([&]
+	{
+		return rig.Registry->GetCounters().RepairsApplied >= 3u * kFiles && watcher.IsIdle() && rig.Registry->IsIdle();
+	})) << rig.Registry->GetCounters().RepairsApplied;
+	EXPECT_EQ(watcher.GetStats().Bursts, 1u);
+	rig.Registry->ShutDown();
+	rig.Registry.reset();
+}
+
 // The same with the real git, whose folder is on a drive that answers nothing for a second: the frames go on.
 TEST(AssetRepairs, NoFrameWaitsForTheFolderOfGitAndACommandGoesOnOnceItAnswers)
 {

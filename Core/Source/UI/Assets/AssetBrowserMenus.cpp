@@ -878,6 +878,10 @@ void AssetBrowser_T::DrawStatus (const AssetBrowserHost_H& Host, bool bOnlyList)
 	{
 		counts.Append(FString::Format(" ({} elsewhere, not touched)", DescribeNumber(hidden)));
 	}
+	if (Host.bFilesChanging && !Host.bScanning)
+	{
+		counts.Append(", files are changing on the disk...");
+	}
 	const bool bSelectShown = hidden != 0u && !shown.empty();
 
 	// ---- what the commands do ----
