@@ -725,6 +725,37 @@ TEST(QueryLookupTest, AReferenceByANameThatSeveralAssetsHaveSaysHowManyAndWhichP
 }
 
 
+// A model whose buffer is not there is as broken as one whose picture is not. (Fails when only references count.)
+TEST(QueryLookupTest, AModelWithoutTheFileThatItNeedsIsABrokenReference)
+{
+	CRegistryStore store;
+	SRegistryDelta delta = MakeMounts();
+	const auto addModel =
+		[&delta] (FStringView Path, std::vector<FString> Companions, FStringView Importer = "Model.Gltf")
+	{
+		delta.FileUpserts.push_back(query_test::MakeFile(Path, 100u));
+		SRecordUpsert model = query_test::MakeRecord(Path, reflect::core_types::Get().Model, Importer);
+		model.Companions = std::move(Companions);
+		delta.RecordUpserts.push_back(std::move(model));
+	};
+	addModel("/Project/Качка.gltf", { "/Project/Качка.bin" });
+	addModel("/Project/Дім.gltf", { "/Project/Дім.bin", "/Project/%D0%94%D1%96%D0%BC.bin" });
+	addModel("/Project/Куб.gltf", {});
+	addModel("/Project/Сцена.blend", { "/Project/Дощ.wav" }, "Model.Blender");   // exported without the sound as well
+	store.Commit(std::move(delta));
+	EXPECT_EQ(Query(store.Live(), "is:broken-ref"), List({ "/Project/Дім.gltf", "/Project/Качка.gltf" }));
+
+	SRegistryDelta files;
+	files.FileUpserts.push_back(query_test::MakeFile("/Project/%D0%94%D1%96%D0%BC.bin", 4u));
+	store.Commit(std::move(files));
+	EXPECT_EQ(Query(store.Live(), "is:broken-ref"), List({ "/Project/Качка.gltf" })) << "either spelling is the file";
+	SRegistryDelta last;
+	last.FileUpserts.push_back(query_test::MakeFile("/Project/Качка.bin", 4u));
+	store.Commit(std::move(last));
+	EXPECT_TRUE(Query(store.Live(), "is:broken-ref").empty());
+}
+
+
 // ---------------- Name targets and referrer counts ----------------
 
 TEST(QueryLookupTest, ANameTargetResolvesWhenItsTableAndRowAppearAndFollowsTheRowAwayAndBack)

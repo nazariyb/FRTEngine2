@@ -15,6 +15,7 @@
 #include "Assets/Vcs/VcsStatusTable.h"
 #include "Platform/Timestamp.h"
 #include "Reflect/TypeRegistry.h"
+#include "Text/Uri.h"
 
 
 namespace frt::assets
@@ -1836,6 +1837,44 @@ private:
 		return sub != 0u && FindSubEntryRow(Tables, Target.Resolved, sub) == InvalidRow;
 	}
 
+	// A .blend is exported without what it names and does not find; other importers report their files themselves.
+	[[nodiscard]] bool NeedsCompanions (uint32 Asset) const
+	{
+		const uint16 importer = Tables.Assets.Importer[Asset];
+		return importer < Tables.Importers->size()
+			&& (*Tables.Importers)[importer].Equals<ESearchCase::IgnoreCaseAscii>("Model.Gltf");
+	}
+
+	// A file that a glTF needs beside its own and that is not there, its .bin. Two spellings of one name, with a URI's escapes and
+	// without, are one file.
+	[[nodiscard]] bool MissesCompanion (const SRowContext& Context) const
+	{
+		const SPoolRange range = Context.Sub == InvalidRow ? Tables.Assets.Companions[Context.Asset] : SPoolRange {};
+		if (range.Count == 0u || !NeedsCompanions(Context.Asset))
+		{
+			return false;
+		}
+		const auto getPath = [&] (uint32 Index) { return Tables.Paths.Get(Tables.Companions[range.Begin + Index]); };
+		const auto getPlain = [&] (uint32 Index)
+		{
+			return text::DecodeUriEscapes(getPath(Index)).value_or(FString(getPath(Index)));
+		};
+		for (uint32 i = 0u; i < range.Count; ++i)
+		{
+			bool bThere = FindFileRow(Tables, getPath(i)) != InvalidRow;
+			for (uint32 other = 0u; other < range.Count && !bThere; ++other)
+			{
+				bThere =
+					other != i && FindFileRow(Tables, getPath(other)) != InvalidRow && getPlain(other) == getPlain(i);
+			}
+			if (!bThere)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 	[[nodiscard]] bool MatchesPredicate (ESystemPredicate Predicate, const SRowContext& Context)
 	{
 		const ERecordFlags flags =
@@ -1844,8 +1883,9 @@ private:
 		{
 			case ESystemPredicate::BrokenRef:
 			{
-				// An unresolved or ambiguous target, or a row reference whose table is there without that row (REF002).
-				bool bBroken = false;
+				// An unresolved or ambiguous target, a row reference whose table is there without that row (REF002), or a file
+				// that the asset needs beside its own and that is gone (FindMissingCompanions).
+				bool bBroken = MissesCompanion(Context);
 				ForEachOwnEdge(Tables, Context, [&] (const SEdgeRow& Edge, const STargetRow& Target)
 				{
 					bBroken = bBroken || Target.State == ETargetState::Unresolved

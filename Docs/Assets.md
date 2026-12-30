@@ -409,9 +409,9 @@ mount path with an optional `#label`, an `Alias:Name`, an `Alias:Name#Row`, or a
   edge of its own resolved through an alias, a former path, a former name or a row's former key) and `pending-meta` (its
   file gets a meta and has none yet; a type-excluded file never gets one); since M5 `redirected` also lists records loaded through
   a former name, a former type name or an upgrader (`LoadedThroughRedirect`) and rows resolved through a pin or a CSV
-  rename, and `broken-ref` a row reference whose table lacks the row. `unsaved` parses and matches nothing until M11 (a
-  note says so): M6 runs an open document's unsaved edits as transient builds, and the registry's overlay of them is
-  M11's.
+  rename, and `broken-ref` a row reference whose table lacks the row and a model whose own file needs another one that is
+  gone (a glTF's `.bin` or image). `unsaved` parses and matches nothing until M11 (a note says so): M6 runs an open
+  document's unsaved edits as transient builds, and the registry's overlay of them is M11's.
 - System columns, for predicates, `order:` and result columns: `$Type`, `$Name`, `$Path`, `$Folder`, `$Labels`, `$Size`,
   `$ImportStatus`, `$Problems`, `$Referencers` (distinct referencing files), `$Dependencies`, `$CookRule`, `$Chunk`,
   `$PrimaryName`, `$Vcs` (the state in version control of the file and its meta, "Version control status"); tag keys per
