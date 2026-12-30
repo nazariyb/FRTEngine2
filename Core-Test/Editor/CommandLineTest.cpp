@@ -194,9 +194,33 @@ TEST(CommandLineTest, WhatWasGivenUpWhileItWasPreparedIsSaidForAWhile)
 	world.World.bBusy = true;
 	const uint64 save = world.World.Save({ 1u });
 	EXPECT_EQ(world.At(24.0), "Saving Меч.frt");
+
+	// While something else is at work it is said beside that, however far that comes meanwhile.
+	world.Line.SetCancelled("Not deleted: cancelled");
+	EXPECT_EQ(world.At(25.0), "Not deleted: cancelled. Saving Меч.frt");
+	world.World.SetDamage(0u, "26");
+	const uint64 second = world.World.Save({ 0u });
+	const FString both = world.At(26.0);
+	EXPECT_TRUE(both.View().StartsWith("Not deleted: cancelled. Saving Меч.frt (")) << both.CStr();
+	EXPECT_EQ(world.At(25.0 + kSeconds + 0.1), both.View().RightChop(FStringView("Not deleted: cancelled. ").Len()));
+	world.Line.SetCancelled("Not deleted: cancelled");
+	(void)world.At(40.0);
 	world.World.bBusy = false;
 	(void)world.World.Commands->WaitFor(save);
-	EXPECT_EQ(world.At(25.0), "Saved Меч.frt.");
+	(void)world.World.Commands->WaitFor(second);
+	(void)world.At(41.0);
+
+	// It ends while that is said: its result has the rest of its time.
+	world.World.SetDamage(1u, "27");
+	world.World.bBusy = true;
+	const uint64 last = world.World.Save({ 1u });
+	EXPECT_EQ(world.At(60.0), "Saving Меч.frt");
+	world.Line.SetCancelled("Not deleted: cancelled");
+	(void)world.At(61.0);
+	world.World.bBusy = false;
+	(void)world.World.Commands->WaitFor(last);
+	EXPECT_EQ(world.At(64.0), "Not deleted: cancelled");
+	EXPECT_EQ(world.At(61.0 + kSeconds + 0.1), "Saved Меч.frt.");
 }
 
 TEST(CommandLineTest, WhatTheStartFinishedStaysUntilItIsDismissed)

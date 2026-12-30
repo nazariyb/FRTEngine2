@@ -17,7 +17,7 @@ namespace frt::editor
  * browser's own status line. What is at work stays until it has ended, and what went well for kSeconds after that; what was
  * refused is red and stays until it is dismissed or the next command ends, and so does what the start finished for an editor
  * that had been interrupted. What is being prepared stands in the place of the last command's result until its question is
- * there, and what was given up before that for kSeconds.
+ * there, and what was given up before that for kSeconds, in front of what is at work if anything is.
  *
  * Main thread only.
  */

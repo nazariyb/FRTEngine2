@@ -76,10 +76,11 @@ void CommandLine_T::Update (const assets::AssetCommands_T* Commands, bool bInFin
 	}
 	if (status != Status || bNowRunning != bRunning)
 	{
+		// The next command leaves nothing of what was given up before it. One that was at work already only goes on.
+		CancelledSince = status.Ticket != 0u && status.Ticket != Status.Ticket ? -kSeconds : CancelledSince;
 		Status = status;
 		bRunning = bNowRunning;
 		Since = Now;
-		CancelledSince = -kSeconds;
 	}
 	if (std::exchange(bCancelledNow, false))
 	{
@@ -96,6 +97,8 @@ void CommandLine_T::Update (const assets::AssetCommands_T* Commands, bool bInFin
 	if (!bPreparing && (Status.bOfStart || bSaid))
 	{
 		Text = bFinishing && bRunning ? FString::Format("Finishing: {}", Status.Text) : Status.Text;
+		// Whoever gave something up is answered at once, and what is at work stays in the line.
+		Text = bRunning && !Cancelled.IsEmpty() ? FString::Format("{}. {}", Cancelled, Text) : Text;
 	}
 }
 

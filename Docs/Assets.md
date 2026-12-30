@@ -3416,8 +3416,8 @@ refused by its name.
   too, "Preparing: Delete 1 folder: Tiles (3,000 assets)", until its question is there; after a second a dialog says it, with
   "Cancel". No button of that one has the keyboard, so an Enter or a space that was meant for the question does nothing, and
   the question comes into the same dialog. Its usual button gets the keyboard when it can be pressed, so not while the
-  question is planned once more because the project changed meanwhile. Escape gives the command up, and the line says so:
-  "Not deleted: cancelled". A refusal that names something which passes by itself goes
+  question is planned once more because the project changed meanwhile. Escape gives the command up, and the line says so,
+  beside what is at work if anything is: "Not deleted: cancelled". A refusal that names something which passes by itself goes
   when that is over: "Git is changing the files right now", or "another program has '/Project/Rock.png' open", for which a
   worker asks once a second. A refusal begins with what was not done: "Not moved: ...", "Not deleted: ...", "Not undone: ...".
   A deletion with "Replace with" is called what its button says: "Replaced and deleted M_Slot.frt.", in the undo history
