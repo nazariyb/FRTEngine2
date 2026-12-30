@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <set>
 #include <span>
 #include <thread>
 
@@ -152,16 +153,41 @@ OpWatch_T::OpWatch_T (
 		}
 		if (step.Provider != nullptr && FindSeen(index) == nullptr)
 		{
-			Seen_D& seen = Providers.emplace_back(step.Provider);
-			VcsLook_D look = seen.Rest.Look();
-			if (!seen.Rest.WasAtOnce())
-			{
-				look = seen.Rest.Look();
-			}
-			seen.Stamp = look.Stamp;
-			seen.bAtRest = seen.Rest.IsEnough();
+			Providers.emplace_back(step.Provider);
 		}
 	}
+	for (Seen_D& seen : Providers)
+	{
+		if (!bMetasOnly)
+		{
+			seen.Provider->PrepareLook(ListPlaces(*seen.Provider));
+		}
+		VcsLook_D look = seen.Rest.Look();
+		if (!seen.Rest.WasAtOnce())
+		{
+			look = seen.Rest.Look();
+		}
+		seen.Stamp = look.Stamp;
+		seen.bAtRest = seen.Rest.IsEnough();
+	}
+}
+
+// Of each folder that the operation takes a file from or puts one into, one file: all of them are in the same repository.
+std::vector<FString> OpWatch_T::ListPlaces (const IVcsProvider& Provider) const
+{
+	std::vector<FString> files;
+	std::set<std::filesystem::path> folders;
+	for (const WatchedStep_D& step : Steps)
+	{
+		for (const std::filesystem::path* const file : { &step.From, &step.To })
+		{
+			if (step.Provider == &Provider && !file->empty() && folders.insert(file->parent_path()).second)
+			{
+				files.push_back(FString::FromPath(*file));
+			}
+		}
+	}
+	return files;
 }
 
 bool OpWatch_T::IsEnding () const

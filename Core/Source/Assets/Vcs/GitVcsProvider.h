@@ -68,6 +68,7 @@ public:
 	// The stamp is the write time of the git dir: every command that writes makes, renames or deletes a file right in it. A
 	// commit that waits for its message is Quiet, as it is for IsRewritingTree.
 	[[nodiscard]] virtual VcsLook_D Look () const override;
+	virtual void PrepareLook (std::span<const FString> Files) override;
 	[[nodiscard]] virtual uint32 GetPatienceMs () const override { return LockWarningMs; }
 	// In a stash made since: among what it holds of the files that git did not know, or, unless they are new, of the changes to
 	// those that it knew. The bytes are compared by the ids that git gives them, as they are or as git would store them. What

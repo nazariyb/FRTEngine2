@@ -185,6 +185,7 @@ private:
 
 
 	[[nodiscard]] bool IsEnding () const;
+	[[nodiscard]] std::vector<FString> ListPlaces (const IVcsProvider& Provider) const;
 	[[nodiscard]] Seen_D* FindSeen (size_t Step);
 	[[nodiscard]] bool Settle (Seen_D& Seen, bool bAtEnd);
 	// A moment, unless this process ends or it has been too long since BeganMs.

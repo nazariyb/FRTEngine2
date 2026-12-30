@@ -327,3 +327,51 @@ TEST_F(OpBesideGitTest_T, AStashBesideAMoveLosesNoBytesOfAFileThatWasAddedAndCha
 			<< report.PutBack.size() << ", told as put away " << report.PutAway.size();
 	}
 }
+
+// Nobody has asked for the state of the submodule yet, so its git is not known when the move begins.
+TEST_F(OpBesideGitTest_T, ACommandInASubmoduleIsWaitedForFromTheFirstFileOn)
+{
+	RepositoryTree_T repository(Git, "Підмодуль");
+	const CWriterTree& tree = repository.Tree;
+	const std::filesystem::path source = tree.Tree.Root / "Джерело";
+	ASSERT_TRUE(platform::MakeFolder(source));
+	ASSERT_EQ(test::RunGit(Git, source, { "init", "-q" }).ExitCode, 0);
+	ASSERT_TRUE(platform::WriteFileText(source / "Rock.png", "rock\n"));
+	ASSERT_EQ(test::RunGit(Git, source, { "add", "--all" }).ExitCode, 0);
+	ASSERT_EQ(test::RunGit(Git, source, { "commit", "-q", "-m", "Pack" }).ExitCode, 0);
+	const test::SProcessResult added = repository.Run({
+		"-c", "protocol.file.allow=always", "submodule", "add", "-q", FString::FromPath(source), "Content/Пакет"
+	});
+	ASSERT_EQ(added.ExitCode, 0) << added.Errors.CStr();
+	std::vector<SAssetOpStep> steps;
+	for (uint32 file = 0u; file < 4u; ++file)
+	{
+		const FString path = FString::Format("/Project/Пакет/{}.txt", file);
+		tree.Write(path, GetText(file));
+		steps.push_back(
+			FileStep(EAssetOpStep::Move, path, GetText(file), FString::Format("/Project/Пакет/Тека/{}.txt", file)));
+	}
+	CGitVcsProvider inPack;
+	ASSERT_TRUE(inPack.Detect(FString::FromPath(tree.Abs("/Project/Пакет"))));
+
+	test::CTestProcess stash;
+	FString error;
+	ASSERT_TRUE(stash.Start(Git, std::vector<FString> { "cat-file", "--batch" }, true, source, &error)) << error.CStr();
+	const std::filesystem::path index =
+		inPack.GetGitDir() / FString::Format("index.stash.{}", stash.GetProcessId()).ToPath();
+	ASSERT_TRUE(platform::WriteFileText(index, ""));
+	std::atomic<bool> bMovedMeanwhile = false;
+	std::jthread ends([&]
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+		bMovedMeanwhile = tree.Exists("/Project/Пакет/Тека/0.txt");
+		platform::RemoveFile(index);
+		stash.Kill();
+		(void)stash.Wait();
+	});
+	const SVcsResult result = tree.Writer->Run(MakeOp(std::move(steps)));
+	ends.join();
+	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
+	EXPECT_FALSE(bMovedMeanwhile);
+	EXPECT_TRUE(tree.Exists("/Project/Пакет/Тека/3.txt"));
+}

@@ -152,6 +152,11 @@ public:
 
 	// For an operation that goes on while somebody runs a command of the VCS. Stats, as IsRewritingTree.
 	[[nodiscard]] virtual VcsLook_D Look () const { return {}; }
+
+	// Before the first Look of an operation on Files: from then on it sees the commands in every repository that has one of
+	// them. On a worker: it may ask the VCS.
+	virtual void PrepareLook (std::span<const FString> Files) { (void)Files; }
+
 	// How long a command of the VCS is waited for before that is given up.
 	[[nodiscard]] virtual uint32 GetPatienceMs () const { return 30000u; }
 

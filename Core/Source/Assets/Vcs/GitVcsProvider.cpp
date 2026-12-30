@@ -537,6 +537,32 @@ VcsLook_D CGitVcsProvider::Look () const
 	return look;
 }
 
+// A submodule is looked at once its provider is there, and nobody may have asked for anything in it yet.
+void CGitVcsProvider::PrepareLook (std::span<const FString> Files)
+{
+	bool bHasNested = false;
+	{
+		const std::scoped_lock lock(NestedMutex);
+		bHasNested = !Nested.empty();
+	}
+	if (Git.empty() || (!bHasNested && !platform::Stat(TopLevel / ".gitmodules").has_value()))
+	{
+		return;
+	}
+	std::vector<size_t> own(Files.size());
+	std::iota(own.begin(), own.end(), 0u);
+	(void)AskNested(Files, ListIndexGitlinks(), own, [&] (CGitVcsProvider& Inside, std::span<const size_t> Below)
+	{
+		std::vector<FString> files;
+		for (const size_t file : Below)
+		{
+			files.push_back(Files[file]);
+		}
+		Inside.PrepareLook(files);
+		return SVcsResult();
+	});
+}
+
 CGitVcsProvider* CGitVcsProvider::FindNested (const FString& Gitlink)
 {
 	{
