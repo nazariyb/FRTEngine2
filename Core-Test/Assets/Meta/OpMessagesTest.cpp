@@ -28,9 +28,12 @@
 using namespace frt;
 using namespace frt::assets;
 using namespace frt::test::files;
+using frt::test::meta::CopyStep;
 using frt::test::meta::FileStep;
+using frt::test::meta::MakeMetaText;
 using frt::test::meta::MakeOp;
 using frt::test::meta::PathStep;
+using frt::test::meta::WriteStep;
 
 
 namespace
@@ -481,8 +484,8 @@ TEST(OpMessagesTest, AnEndedOperationSaysWhatBecameOfItsFiles)
 		EXPECT_EQ(
 			ended.Text,
 			bLooked
-				? "Ended the operation in /Project."
-				: "Ended the operation in /Project. 1 file that was gone was put back.");
+				? "Ended: Rename Зброя to Каміння (6 files). 1 file is missing, 3 were not moved, 1 was not written."
+				: "Ended: Rename Зброя to Каміння (6 files). 3 files were not moved. 1 file that was gone was put back.");
 		EXPECT_EQ(platform::Stat(taken).has_value(), !bLooked);
 		const FString gone = FString::Format("'{}/{}' is gone", kTo, name);
 		EXPECT_EQ(std::ranges::count(ended.Problems, gone, &SDiagnostic::Message), bLooked ? 1 : 0)
@@ -491,6 +494,121 @@ TEST(OpMessagesTest, AnEndedOperationSaysWhatBecameOfItsFiles)
 		{
 			return Problem.Message.Contains(FString::Format("{}' was not moved", name));
 		})) << FileWorld_T::Describe(ended).CStr();
+	}
+}
+
+// "Finished the operation in /Project." says neither which one that was nor that a part of its files is not there.
+TEST(OpMessagesTest, WhoeverEndsAnOperationReadsWhichOneItWasAndWhatIsNotAsItWanted)
+{
+	enum class Kind_E
+	{
+		Import,         // and somebody deletes a file that it had copied
+		ImportOfGone,   // the same, with that file's source
+		Rename,         // and a command puts a file back that had moved, beside the moved one
+		Delete          // and a command puts a file back that had been deleted
+	};
+	const struct
+	{
+		Kind_E Kind;
+		FStringView Ended;   // a warning
+		FStringView Finished;
+		bool bWarns;   // of Finished
+	} cases[] = {
+		{
+			Kind_E::Import, "Ended: Import 3 files into Bulk. 3 files are missing.",
+			"Finished: Import 3 files into Bulk.",
+			false
+		},
+		{
+			Kind_E::ImportOfGone, "Ended: Import 3 files into Bulk. 3 files are missing.",
+			"Finished: Import 3 files into Bulk. 1 file is missing.", true
+		},
+		{
+			Kind_E::Rename,
+			"Ended: Rename Зброя to Каміння (6 files). 1 file is both at its old place and at its new one, 3 were not moved.",
+			"Finished: Rename Зброя to Каміння (6 files). 1 file is both at its old place and at its new one.", true
+		},
+		{
+			Kind_E::Delete, "Ended: Delete 3 assets (6 files). 5 files were not deleted.",
+			"Finished: Delete 3 assets (6 files).", false
+		},
+	};
+	for (const auto& one : cases)
+	{
+		for (const bool bRetry : { false, true })
+		{
+			SCOPED_TRACE(FString::Format("case {}, retry {}", static_cast<int>(one.Kind), bRetry).CStr());
+			FileWorld_T world(FString::Format("Скінчено {} {}", static_cast<int>(one.Kind), bRetry));
+			world.WriteProject();
+			std::vector<SAssetOpStep> steps;
+			std::vector<FString> sources;
+			if (one.Kind == Kind_E::Rename)
+			{
+				LeaveARenameUnfinished(world);
+				const std::filesystem::path moved = GetMoves(world).front().Files[1].ToPath();
+				ASSERT_TRUE(platform::MakeFolder(world.Tree.Abs(kFrom)));
+				ASSERT_TRUE(platform::WriteFileAtomic(
+					world.Tree.Abs(kFrom) / moved.filename(), platform::ReadFileText(moved).value_or(FString())));
+			}
+			else if (one.Kind == Kind_E::Delete)
+			{
+				for (const auto& [path, bytes] : world.Capture())
+				{
+					if (path.View().StartsWith(kFrom) && !path.View().EndsWith('/'))
+					{
+						steps.push_back(FileStep(EAssetOpStep::Trash, path, bytes));
+					}
+				}
+			}
+			else
+			{
+				steps.push_back(PathStep(EAssetOpStep::MakeFolder, "/Project/Bulk"));
+				for (uint8 file = 0u; file < 3u; ++file)
+				{
+					const FString to = FString::Format("/Project/Bulk/{}.png", file);
+					const FString text = MakePngText(static_cast<uint8>(30u + file));
+					sources.push_back(world.WriteOutside(FString::Format("{}.png", file), text));
+					steps.push_back(WriteStep(GetMetaPath(to), MakeMetaText(SGuid::NewRandom())));
+					steps.push_back(CopyStep(sources.back(), to, text));
+				}
+			}
+			if (!steps.empty())
+			{
+				// The folder, the three metas and one file of an import; two files of a deletion.
+				SAssetOp op = MakeOp(std::move(steps));
+				op.Verb = one.Kind == Kind_E::Delete ? "delete" : "import";
+				const FString first = op.Steps.front().Path;
+				const FString bytes = one.Kind == Kind_E::Delete ? world.Tree.Read(first) : FString();
+				const std::unique_ptr<CAssetWriter> writer = world.Tree.MakeWriter(true, &world.Tree.Vcs);
+				writer->SetStopAfterStepForTest(one.Kind == Kind_E::Delete ? 2u : 5u);
+				SAssetWriteReport report;
+				EXPECT_NE(writer->Run(op, report).Error, EVcsError::None);
+				ASSERT_TRUE(report.bLeftUnfinished);
+				if (one.Kind == Kind_E::Delete)
+				{
+					world.Tree.Write(first, bytes);
+				}
+				else
+				{
+					ASSERT_TRUE(platform::RemoveFile(world.Tree.Abs("/Project/Bulk/0.png")));
+				}
+				if (one.Kind == Kind_E::ImportOfGone)
+				{
+					ASSERT_TRUE(platform::RemoveFile(sources.front().ToPath()));
+				}
+			}
+			world.Open();
+			ASSERT_EQ(ListUnfinishedOperations(*world.Registry->GetRepairs()).size(), 1u) << "it waits for a person";
+			const AssetCommandOutcome_D outcome = world.Run(MakeCommand(
+				bRetry ? AssetCommandKind_E::RetryOperation : AssetCommandKind_E::AbandonOperation,
+				{ OfPath("/Project") }));
+			EXPECT_EQ(outcome.State, AssetCommandState_E::Applied) << FileWorld_T::Describe(outcome).CStr();
+			EXPECT_EQ(outcome.Text, bRetry ? one.Finished : one.Ended);
+			const AssetCommandStatus_D status = world.Commands->GetStatus();
+			EXPECT_EQ(status.Text, outcome.Text);
+			EXPECT_EQ(status.bWarns, !bRetry || one.bWarns);
+			EXPECT_FALSE(status.bRefused);
+		}
 	}
 }
 
@@ -553,7 +671,7 @@ TEST(OpMessagesTest, WhoRetriesIsSentToTheStashFirstAndToldWhatWasLeft)
 	const AssetCommandOutcome_D retried =
 		world.Run(MakeCommand(AssetCommandKind_E::RetryOperation, { OfPath("/Project") }));
 	EXPECT_EQ(retried.State, AssetCommandState_E::Applied) << FileWorld_T::Describe(retried).CStr();
-	EXPECT_EQ(retried.Text, "Finished the operation in /Project: 1 file was left as it is.");
+	EXPECT_EQ(retried.Text, "Finished: Rename Зброя to Каміння (6 files). 1 file is missing.");
 	EXPECT_EQ(
 		std::ranges::count(
 			retried.Problems, FString::Format("'{}' was left as it is: it is gone", deleted), &SDiagnostic::Message),

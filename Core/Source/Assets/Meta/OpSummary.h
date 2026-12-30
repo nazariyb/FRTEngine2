@@ -19,7 +19,7 @@ namespace frt::assets
 // For the middle of a sentence: "the move of /Project/Bulk to /Project/Stock (400 files)".
 [[nodiscard]] FRT_CORE_API FString DescribeOp (const SAssetOp& Op);
 
-// As the undo history names a command: "Rename Bulk to Stock (400 files)".
+// As the undo history names a command: "Rename Bulk to Stock (400 files)", "Import 200 files into Bulk".
 [[nodiscard]] FRT_CORE_API FString DescribeOpAsCommand (const SAssetOp& Op);
 
 // For a line of its own: "The move of /Project/Bulk to /Project/Stock (400 files) is not finished: <Why>. ...", with the ways
@@ -59,6 +59,8 @@ struct VcsStop_D
 [[nodiscard]] FRT_CORE_API FStringView GetStashAdvice (FStringView Why);
 // "3 files were left as they are".
 [[nodiscard]] FRT_CORE_API FString DescribeLeftFiles (size_t Files);
+// "3 files are missing, 2 were not moved". Empty: every file is as the op wanted it.
+[[nodiscard]] FRT_CORE_API FString DescribeRest (const AssetOpRest_D& Rest);
 // "12 files that were gone were put back".
 [[nodiscard]] FRT_CORE_API FString DescribePutBack (size_t Files);
 // What to tell whoever gave the command of an op that waits for a person (bAsksPerson): why, what the two ways on are, and

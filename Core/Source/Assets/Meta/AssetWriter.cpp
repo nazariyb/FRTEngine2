@@ -1389,6 +1389,66 @@ FString CAssetWriter::PutBackAtEnd (const SOpJournalContents& Contents, SAssetWr
 	return why;
 }
 
+void CAssetWriter::CountRest (const SAssetOp& Op, SAssetWriteReport& OutReport) const
+{
+	AssetOpRest_D& rest = OutReport.Rest;
+	rest = AssetOpRest_D();
+	const FStringSetIgnoreCase putAway(OutReport.PutAway.begin(), OutReport.PutAway.end());
+	FStringSetIgnoreCase moved;   // by their new names: one that is written afterwards is no second file
+	const auto isMetaOfMissing = [this] (const FString& Path)
+	{
+		const std::optional<FStringView> source = GetMetaSource(Path);
+		std::filesystem::path file;
+		IVcsProvider* provider = nullptr;
+		return source.has_value() && Resolve(*source, file, provider) && !Exists(file);
+	};
+	for (size_t index = 0u; index < Op.Steps.size() && index < OutReport.Results.size(); ++index)
+	{
+		const SAssetOpStep& step = Op.Steps[index];
+		const bool bLeft = OutReport.Results[index] == AssetStepResult_E::NotRun
+			|| OutReport.Results[index] == AssetStepResult_E::Skipped;
+		const bool bMove = step.Kind == EAssetOpStep::Move;
+		const FString& target = bMove ? step.ToPath : GetWriteTarget(step);
+		std::filesystem::path path;
+		std::filesystem::path from;
+		IVcsProvider* provider = nullptr;
+		if (step.Kind == EAssetOpStep::MakeFolder || step.Kind == EAssetOpStep::RemoveEmptyFolder
+			|| !Resolve(target, path, provider) || (bMove && !Resolve(step.Path, from, provider)))
+		{
+			continue;
+		}
+		const bool bThere = Exists(path);
+		if (step.Kind == EAssetOpStep::Trash)
+		{
+			rest.NotDeleted += bLeft && bThere ? 1u : 0u;
+			continue;
+		}
+		if (bMove)
+		{
+			moved.insert(target);
+		}
+		else if (!bThere && (moved.contains(target) || isMetaOfMissing(target)))
+		{
+			continue;
+		}
+		const bool bCaseOnly = bMove && IsCaseOnly(step.Path, step.ToPath);
+		const bool bAtOldPlace = bMove && !bCaseOnly && Exists(from);
+		if (!bThere && !bAtOldPlace)
+		{
+			++(putAway.contains(target) || putAway.contains(step.Path) ? rest.InStash : rest.Missing);
+		}
+		else if (bMove)
+		{
+			rest.AtBoth += bThere && bAtOldPlace ? 1u : 0u;
+			rest.NotMoved += !bThere || (bCaseOnly && bLeft) ? 1u : 0u;
+		}
+		else if (bLeft && !(step.Kind == EAssetOpStep::WriteFile && HoldsBytes(path, step.Bytes)))
+		{
+			++rest.NotWritten;
+		}
+	}
+}
+
 
 namespace
 {
@@ -2364,6 +2424,10 @@ bool CAssetWriter::FinishLogged (
 		"Finished the operation '{}' that an earlier process left unfinished ({} steps run, {} done already or left "
 		"as they were).",
 		entry.Op.Verb, OutReport.StepsRun, OutReport.StepsSkipped);
+	if (bAsked)
+	{
+		CountRest(entry.Op, OutReport);
+	}
 	return true;
 }
 
@@ -2448,6 +2512,7 @@ bool CAssetWriter::Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutRepo
 		log::Assets, "The operation '{}' was ended unfinished: {} of its {} steps are done.", OutLeft.Op.Verb,
 		std::count(OutReport.Results.begin(), OutReport.Results.end(), AssetStepResult_E::AlreadySo),
 		OutReport.Results.size());
+	CountRest(OutLeft.Op, OutReport);
 	return true;
 }
 

@@ -182,6 +182,8 @@ struct AssetCommandStatus_D
 	// Of no command (Ticket is 0): the start finished what an earlier process had begun. It stays until DismissStatus, or until
 	// there is something to say of a command.
 	bool bOfStart = false;
+	// Drawn as a warning: the command is done, and Text says what is not as it should be.
+	bool bWarns = false;
 
 	[[nodiscard]] bool operator== (const AssetCommandStatus_D&) const = default;
 };

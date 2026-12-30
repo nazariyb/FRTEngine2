@@ -143,6 +143,39 @@ constexpr FStringLiteral kWaysOn =
 	return Files == 1u ? FString("1 file") : FString::Format("{} files", Files);
 }
 
+// Of an operation that only makes files, which a person counts without their metas: "Import 200 files into Bulk". Empty for
+// any other.
+[[nodiscard]] FString DescribeMaking (const SAssetOp& Op)
+{
+	const FStringView verb = Op.Verb == "import" ? "Import"
+		: Op.Verb == "duplicate" ? "Duplicate"
+		: Op.Verb == "create" ? "Create"
+		: "";
+	size_t count = 0u;
+	FString folder;
+	FStringView one;
+	for (const SAssetOpStep& step : Op.Steps)
+	{
+		const FString& target = step.Kind == EAssetOpStep::CopyFile ? step.ToPath : step.Path;
+		if ((step.Kind == EAssetOpStep::CopyFile || step.Kind == EAssetOpStep::WriteFile)
+			&& !GetMetaSource(target).has_value())
+		{
+			++count;
+			folder = GetCommonFolder(folder, target);
+			one = target;
+		}
+	}
+	if (verb.IsEmpty() || count == 0u)
+	{
+		return {};
+	}
+	const FString text =
+		FString::Format("{} {}", verb, count == 1u ? unicode::ToDisplayText(GetMountPathLeaf(one)) : CountFiles(count));
+	return Op.Verb == "import"
+		? FString::Format("{} into {}", text, unicode::ToDisplayText(GetMountPathLeaf(folder)))
+		: text;
+}
+
 [[nodiscard]] FString DescribeOpAtStart (const SAssetOp& Op)
 {
 	return FString::Format("T{}", DescribeOp(Op).View().RightChop(1u));
@@ -191,7 +224,12 @@ FString DescribeOpAsCommand (const SAssetOp& Op)
 	const FString files = CountFiles(summary.Files);
 	if (summary.Kind == OpSummaryKind_E::Other)
 	{
-		return FString::Format("{} ({})", unicode::ToDisplayText(Op.Verb), files);
+		// "replace-references"
+		const FString verb = unicode::ToDisplayText(Op.Verb).Replace("-", " ");
+		const FString making = DescribeMaking(Op);
+		return !making.IsEmpty()
+			? making
+			: FString::Format("{}{} ({})", FString(verb.View().Left(1u)).ToUpper(), verb.View().RightChop(1u), files);
 	}
 	const FString thing = summary.Things == 1u
 		? unicode::ToDisplayText(GetMountPathLeaf(summary.From))
@@ -302,6 +340,38 @@ FStringView GetStashAdvice (FStringView Why)
 FString DescribeLeftFiles (size_t Files)
 {
 	return Files == 1u ? FString("1 file was left as it is") : FString::Format("{} files were left as they are", Files);
+}
+
+FString DescribeRest (const AssetOpRest_D& Rest)
+{
+	const struct
+	{
+		size_t Files;
+		FStringView One;
+		FStringView Several;
+	} parts[] = {
+		{ Rest.Missing, "is missing", "are missing" },
+		{ Rest.InStash, "is in the stash", "are in the stash" },
+		{
+			Rest.AtBoth, "is both at its old place and at its new one",
+			"are both at their old place and at their new one"
+		},
+		{ Rest.NotMoved, "was not moved", "were not moved" },
+		{ Rest.NotDeleted, "was not deleted", "were not deleted" },
+		{ Rest.NotWritten, "was not written", "were not written" },
+	};
+	FString text;
+	for (const auto& part : parts)
+	{
+		if (part.Files != 0u)
+		{
+			text.AppendFormat(
+				"{}{} {}", text.IsEmpty() ? "" : ", ",
+				text.IsEmpty() ? CountFiles(part.Files) : FString::Format("{}", part.Files),
+				part.Files == 1u ? part.One : part.Several);
+		}
+	}
+	return text;
 }
 
 FString DescribePutBack (size_t Files)

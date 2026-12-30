@@ -265,6 +265,8 @@ struct Ticket_T
 	std::vector<SAssetOp> Inverses;
 	Passing_D Passing;
 	FString Remark;           // said after its success
+	FString Done;             // said of its success in place of Text: which operation it has finished or ended
+	bool bWarns = false;      // the success has left files that are not as they should be
 	bool bHasEntry = false;   // in the history
 };
 
@@ -2353,10 +2355,22 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 				else
 				{
 					AddWarnings(*ticket, Outcome);
-					if (const size_t left = Outcome.Report.Whys.size();
-						left != 0u && Outcome.State == AssetOpState_E::Applied)
+					const bool bFinished = Outcome.State == AssetOpState_E::Applied;
+					if (!Outcome.Op.Steps.empty())   // else the log that held it was damaged
 					{
-						ticket->Remark += FString::Format(": {}", DescribeLeftFiles(left));
+						ticket->Done.AppendFormat(
+							"{}{}: {}", ticket->Done.IsEmpty() ? "" : "; ", bFinished ? "Finished" : "Ended",
+							DescribeOpAsCommand(Outcome.Op));
+					}
+					FString rest = DescribeRest(Outcome.Report.Rest);
+					if (const size_t left = Outcome.Report.Whys.size(); rest.IsEmpty() && bFinished && left != 0u)
+					{
+						rest = DescribeLeftFiles(left);
+					}
+					if (!rest.IsEmpty())
+					{
+						ticket->bWarns = true;
+						ticket->Remark += FString::Format(" {}.", rest);
 					}
 					if (Outcome.State == AssetOpState_E::Abandoned && !Outcome.Report.PutBack.empty())
 					{
@@ -3292,12 +3306,14 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			const bool bUnseen = Status.bRefused && Ticket.Number <= LastTicketAtRefusal;
 			if (bUnseen && !outcome.Text.IsEmpty())
 			{
-				Unseen = { Ticket.Number, outcome.Text, false, false };
+				Unseen = { Ticket.Number, outcome.Text, false, false, false, Ticket.bWarns };
 				NextPassingPoll = 0u;   // it may have been waited for
 			}
 			else if (!bUnseen && (!outcome.Text.IsEmpty() || Status.bRefused))
 			{
-				Status = { outcome.Text.IsEmpty() ? 0u : Ticket.Number, outcome.Text, false, false };
+				Status = {
+					outcome.Text.IsEmpty() ? 0u : Ticket.Number, outcome.Text, false, false, false, Ticket.bWarns
+				};
 			}
 			return;
 		}
@@ -3400,7 +3416,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			return {};
 		}
-		FString text = Conjugate(Ticket.Text, &Words_D::Done);
+		FString text = Ticket.Done.IsEmpty() ? Conjugate(Ticket.Text, &Words_D::Done) : Ticket.Done;
 		if (Ticket.Remark.IsEmpty() || !Ticket.Remark.EndsWith("."))
 		{
 			text += Ticket.Remark;

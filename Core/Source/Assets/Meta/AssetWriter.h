@@ -143,6 +143,21 @@ enum class AssetStepResult_E : uint8
 struct RolledOp_D;
 
 
+// The files of an op, metas too, that are not as it wanted them, by what is on the disk. A new meta whose file is missing goes
+// with it, and is not counted.
+struct AssetOpRest_D
+{
+	size_t Missing = 0u;   // neither at the old place nor at the new one
+	size_t InStash = 0u;   // the same, and the VCS has them put away
+	size_t AtBoth = 0u;    // of those that the op moves
+	size_t NotMoved = 0u;
+	size_t NotDeleted = 0u;
+	size_t NotWritten = 0u;   // there, with other bytes
+
+	[[nodiscard]] bool operator== (const AssetOpRest_D&) const = default;
+};
+
+
 // What one Run, RollForward or Abandon did, beside its result: what a caller turns into VCS002, VCS003 and its counters, and
 // what MakeInverseOp (OpUndo.h) turns into the op's undo.
 struct SAssetWriteReport
@@ -171,6 +186,7 @@ struct SAssetWriteReport
 	std::vector<FString> PutBack;
 	std::vector<FString> PutAway;
 	std::vector<FString> Gone;
+	AssetOpRest_D Rest;   // of RollForward and Abandon, once the op is over
 	// Why the op that the log holds is not finished: this one (bLeftUnfinished), or, where Run was given another, the earlier
 	// one that it was to finish first. In its own words, without the name of either.
 	FString WhyUnfinished;
@@ -312,6 +328,8 @@ private:
 	[[nodiscard]] std::vector<WatchedStep_D> ListWatched (const SAssetOp& Op) const;
 	// After a run that a person had asked for: the op waits on, for Reason. bLooked: SOpJournalContents.
 	void HoldAgain (const SAssetOp& Op, const FString& Reason, bool bLooked, SAssetWriteReport& OutReport);
+	// Fills OutReport.Rest, for an op that is over; OutReport.Results are its.
+	void CountRest (const SAssetOp& Op, SAssetWriteReport& OutReport) const;
 	// Of an unfinished op that is not gone on with: puts back what it had moved and the VCS took away without having it. Done:
 	// as the log has it, by step. Not empty: why a file of it is still gone.
 	[[nodiscard]] FString PutBackAtEnd (const SOpJournalContents& Contents, SAssetWriteReport& OutReport) const;
