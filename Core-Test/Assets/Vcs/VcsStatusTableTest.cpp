@@ -37,6 +37,7 @@
 #include "Assets/Meta/Validation.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Vcs/GitVcsProvider.h"
 #include "Assets/Vcs/NoneVcsProvider.h"
 #include "Assets/Vcs/VcsProviderSet.h"
 #include "Assets/Vcs/VcsStatusTable.h"
@@ -66,6 +67,12 @@ public:
 	{
 		++Looks;
 		return Inner.IsRewritingTree();
+	}
+
+	[[nodiscard]] virtual std::optional<bool> PeekRewritingTree (VcsMoment_T NotBefore = {}) const override
+	{
+		++Looks;
+		return Locks != nullptr ? Locks->PeekRewritingTree(NotBefore) : Inner.PeekRewritingTree();
 	}
 
 	virtual SVcsResult CheckOut (std::span<const FString> Files) override { return Inner.CheckOut(Files); }
@@ -125,6 +132,7 @@ public:
 	}
 
 	test::CRecordingVcsProvider Inner;
+	const IVcsProvider* Locks = nullptr;   // says in place of Inner whether the tree is being rewritten
 	std::thread::id Main = std::this_thread::get_id();
 	std::atomic<uint32> OnMain = 0u;
 	mutable std::atomic<uint32> Looks = 0u;   // how often it was asked whether the tree is being rewritten
@@ -841,6 +849,37 @@ TEST_F(VcsStatusTableTest_T, NoQuestionIsPutAndNoAnswerTakenWhileTheTreeIsBeingR
 	EXPECT_EQ(StateOf(kRock), "added");
 }
 
+// An answer that is there waits for the other one, whether git rewrites the tree, and is not asked for twice. (Fails where not
+// known counts for a rewrite, which drops the answer, and where it counts for none.)
+TEST_F(VcsStatusTableTest_T, AnAnswerIsKeptUntilItIsKnownThatNobodyRewritesTheTree)
+{
+	WriteAsset("Дані/Камінь.bin");
+	Start({ .Providers = { { ProjectMountId, &Project } } });
+	Set(kRock, EVcsState::Clean);
+	ASSERT_TRUE(Answered());
+	const uint32 waited = Project.Inner.CountWaitingAsks();
+
+	Project.Inner.SetUnknown(true);
+	Set(kRock, EVcsState::Modified);
+	NowMs += kSettleMs;
+	Table->Request();
+	Idle();
+	EXPECT_EQ(Project.GetBegun(), 1u) << "none is asked before it is known";
+	Project.Inner.SetUnknown(false);
+	Project.Hold(true);
+	ASSERT_TRUE(FramesUntil([this] { return Project.GetBegun() == 2u; }));
+	Project.Inner.SetUnknown(true);
+	Project.Hold(false);
+	NowMs += kSettleMs;
+	WaitForAnswers();
+	EXPECT_EQ(StateOf(kRock), "clean") << "nor is any taken";
+	Project.Inner.SetUnknown(false);
+	ASSERT_TRUE(Answered());
+	EXPECT_EQ(StateOf(kRock), "modified");
+	EXPECT_EQ(Project.GetBegun(), 2u);
+	EXPECT_EQ(Project.Inner.CountWaitingAsks(), waited) << "no frame waits for the drive";
+}
+
 TEST_F(VcsStatusTableTest_T, QuiesceWaitsForTheQuestionUnderWayAndEndsTheAsking)
 {
 	WriteAsset("Дані/Камінь.bin");
@@ -1109,6 +1148,41 @@ TEST_F(VcsStatusTableGitTest_T, EveryStateGitHasInAProjectWithItsEngineAsASubmod
 	}));
 	EXPECT_EQ(StateOf("/Project/Дані/Видалений.bin.meta"), "deleted");
 	Registry->SetBatchHooks({}, {});
+}
+
+// A command of git that begins while the question is under way: what was seen before the question is no answer to what has
+// happened since, however young it is. (Fails with a peek that gives the second asker what the first one got.)
+TEST_F(VcsStatusTableGitTest_T, AnAnswerIsNotTakenWhenGitBeganToRewriteTheTreeWhileItCame)
+{
+	WriteAsset("Дані/Камінь.bin");
+	ASSERT_NO_FATAL_FAILURE(RunGit(Game, { "init", "-q" }));
+	CGitVcsProvider git;
+	ASSERT_TRUE(git.Detect(FString::FromPath(Game / "Content")));
+	Project.Locks = &git;
+	Start({ .Providers = { { ProjectMountId, &Project } } });
+	Set(kRock, EVcsState::Clean);
+	ASSERT_TRUE(Answered());
+
+	Set(kRock, EVcsState::Modified);
+	NowMs += kSettleMs;
+	Table->Request();
+	Project.Hold(true);
+	ASSERT_TRUE(FramesUntil([this] { return Project.GetBegun() == 2u; }));
+	const std::filesystem::path lock = git.GetGitDir() / "index.lock";
+	ASSERT_TRUE(platform::WriteFileText(lock, ""));
+	Project.Hold(false);
+	WaitForAnswers();
+	EXPECT_EQ(StateOf(kRock), "clean") << "it is of a tree half written";
+	std::filesystem::remove(lock);
+	EXPECT_TRUE(FramesUntil([this]
+	{
+		NowMs += 10u;
+		return StateOf(kRock) == "modified";
+	}));
+	EXPECT_EQ(Project.GetBegun(), 3u) << "it was asked for once more";
+	Table.reset();
+	Registry->ShutDown();
+	Project.Locks = nullptr;
 }
 
 // git status refreshes the index by default and takes index.lock for it, which would make a person's own git command fail and

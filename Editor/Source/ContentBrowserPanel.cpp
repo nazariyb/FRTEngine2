@@ -10,6 +10,7 @@
 #include "EnginePaths.h"
 #include "Window.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/FileWatcherService.h"
 #include "Assets/Browsing/SettingsReport.h"
 #include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetRepairs.h"
@@ -254,6 +255,7 @@ void ContentBrowserPanel_T::WithHost (const EditorContext_H& Context, TUse&& Use
 		.bScanning = !registry->IsInitialScanComplete(),
 		.ScannedCount = scanned,
 		.FileCount = known > scanned ? known : 0u,
+		.bFilesChanging = engine.GetFileWatcher() != nullptr && engine.GetFileWatcher()->GetStats().bHolding,
 		.VersionControl = GetVersionControl(Context),
 	};
 	if (Context.Commands != nullptr)

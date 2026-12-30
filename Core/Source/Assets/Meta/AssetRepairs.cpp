@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "CoreUtils.h"
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/BuilderGuard.h"
 #include "Assets/FileHash.h"
@@ -1612,13 +1613,34 @@ struct ExpectedWrite_D
 };
 
 
+// What the watcher is told beforehand of the ops of one job.
+struct Announced_D
+{
+	std::vector<ExpectedWrite_D> Writes;
+	std::shared_ptr<OwnPaths_T> Paths = std::make_shared<OwnPaths_T>();
+
+	// bLooks: it asks the disk how large the files are that Op copies, so not in a frame.
+	void Add (const SAssetOp& Op, const CMountTable& Mounts, bool bLooks)
+	{
+		ForEachExpectedWrite(Op, [&] (FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)
+		{
+			if (std::optional<std::filesystem::path> path = Mounts.FromMountPath(MountPath); path.has_value())
+			{
+				Writes.push_back(ExpectedWrite_D { std::move(*path), Hash, Size });
+			}
+		}, bLooks ? &Mounts : nullptr);
+		AddOwnPaths(Op, Mounts, *Paths);
+	}
+};
+
+
 struct MadeOp_D
 {
 	bool bCommitted = true;   // false: nothing was made, the registry does not hold yet what the last op touched
 	bool bMade = false;
 	bool bIsOver = false;   // AssetOpOutcome_D's
 	SAssetOp Op;
-	std::vector<ExpectedWrite_D> Expected;
+	Announced_D Announced;
 	std::vector<SDiagnostic> Problems;
 };
 
@@ -1676,13 +1698,7 @@ struct MadeOp_D
 	}
 	if (out.bMade)
 	{
-		ForEachExpectedWrite(out.Op, [&] (FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)
-		{
-			if (std::optional<std::filesystem::path> path = mounts.FromMountPath(MountPath); path.has_value())
-			{
-				out.Expected.push_back(ExpectedWrite_D { std::move(*path), Hash, Size });
-			}
-		}, &mounts);
+		out.Announced.Add(out.Op, mounts, true);
 	}
 	return out;
 }
@@ -2085,32 +2101,43 @@ struct CAssetRepairs::SImpl
 
 	// ---- The VCS hold ----
 
-	[[nodiscard]] bool IsAnyRewritingTree () const
+	// For the watcher; nullopt: it is not known yet, and none says so.
+	[[nodiscard]] std::optional<bool> IsAnyRewritingTree () const
 	{
+		bool bKnown = true;
 		for (size_t i = 0u; i < Providers.size(); ++i)
 		{
-			if (Settled[i] != 0u && Providers[i] != nullptr && Providers[i]->IsRewritingTree())
+			const std::optional<bool> rewriting =
+				Settled[i] != 0u && Providers[i] != nullptr ? Providers[i]->PeekRewritingTree() : false;
+			if (rewriting.value_or(false))
 			{
 				return true;
 			}
+			bKnown = bKnown && rewriting.has_value();
 		}
-		return false;
+		return bKnown ? std::optional(false) : std::nullopt;
 	}
 
 	// The provider of a mount this process repairs is busy (edit [56]: a repair waits for its own mount's VCS). Another
 	// mount's never holds it: a read-only /Engine whose checkout is mid-rebase is no reason to leave a project's new file
-	// without its meta.
-	[[nodiscard]] bool IsAnyBusy () const
+	// without its meta. nullopt: it is not known yet (never where bWaitsForVcs). NotBefore: IVcsProvider::PeekBusy's.
+	[[nodiscard]] std::optional<bool> IsAnyBusy (VcsMoment_T NotBefore = {}) const
 	{
+		bool bKnown = true;
 		for (size_t i = 0u; i < Providers.size(); ++i)
 		{
-			if (i < Writable.size() && Writable[i] != 0u && Settled[i] != 0u && Providers[i] != nullptr
-				&& Providers[i]->IsBusy())
+			if (i >= Writable.size() || Writable[i] == 0u || Settled[i] == 0u || Providers[i] == nullptr)
+			{
+				continue;
+			}
+			const std::optional<bool> busy = bWaitsForVcs ? Providers[i]->IsBusy() : Providers[i]->PeekBusy(NotBefore);
+			if (busy.value_or(false))
 			{
 				return true;
 			}
+			bKnown = bKnown && busy.has_value();
 		}
-		return false;
+		return bKnown ? std::optional(false) : std::nullopt;
 	}
 
 	// The watcher holds back a burst, an overflow's rescan or a busy VCS's events (until VcsSettleMs after the last one):
@@ -2121,9 +2148,10 @@ struct CAssetRepairs::SImpl
 	}
 
 	// Pending providers and the watcher's hold hold everything; with WaitForVcs, so does a busy provider of a mount it
-	// repairs, and VcsSettleMs after it.
+	// repairs, and VcsSettleMs after it. One of which it is not known holds too (bBusyUnknown), until the next call asks again.
 	[[nodiscard]] bool ComputeHold (uint64 NowMs)
 	{
+		bBusyUnknown = false;
 		if (bProvidersPending || IsWatcherHolding())
 		{
 			return true;
@@ -2134,9 +2162,11 @@ struct CAssetRepairs::SImpl
 		}
 		if (LastBusyPollMs == 0u || GetElapsedMs(NowMs, LastBusyPollMs) >= BusyPollMs || NowMs < LastBusyPollMs)
 		{
-			LastBusyPollMs = NowMs;
-			bLastBusy = IsAnyBusy();
-			if (bLastBusy)
+			const std::optional<bool> busy = IsAnyBusy();
+			bBusyUnknown = !busy.has_value();
+			LastBusyPollMs = bBusyUnknown ? 0u : NowMs;
+			bLastBusy = busy.value_or(true);
+			if (busy.value_or(false))
 			{
 				LastBusyMs = NowMs;
 			}
@@ -2496,35 +2526,43 @@ struct CAssetRepairs::SImpl
 		++Changes;
 	}
 
-	[[nodiscard]] std::vector<ExpectedWrite_D> GetExpectedWrites (std::span<const SPlannedOp> Ops) const
+	[[nodiscard]] Announced_D Announce (std::span<const SPlannedOp> Ops) const
 	{
-		std::vector<ExpectedWrite_D> expected;
+		Announced_D announced;
 		for (const SPlannedOp& planned : Ops)
 		{
-			ForEachExpectedWrite(planned.Op, [&] (FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)
-			{
-				if (std::optional<std::filesystem::path> path = Desc.Mounts->FromMountPath(MountPath); path.has_value())
-				{
-					expected.push_back(ExpectedWrite_D { std::move(*path), Hash, Size });
-				}
-			});
+			announced.Add(planned.Op, *Desc.Mounts, false);
 		}
-		return expected;
+		return announced;
 	}
 
 	// Twice for each job that writes: before it starts, for as long as its longest copy may take, and when it has ended, for
 	// as long as the watcher needs to tell of it. The second replaces the first, so an op that did not run hides nothing.
-	void ExpectWrites (std::span<const ExpectedWrite_D> Writes, double Seconds) const
+	// With them goes what an op of this process has left undone, since every job first finishes what stands in the journal: a
+	// retry, the next op, a repair.
+	void ExpectWrites (const Announced_D& Announced, double Seconds) const
 	{
 		if (Desc.Watcher == nullptr || !Desc.Watcher->IsEnabled())
 		{
 			return;
 		}
 		const uint64 deadline = platform::MakeDeadline(Seconds);
-		for (const ExpectedWrite_D& write : Writes)
+		const auto expect = [&] (const Announced_D& Job)
 		{
-			Desc.Watcher->ExpectWrite(write.Path, write.Hash, write.Size, deadline);
+			for (const ExpectedWrite_D& write : Job.Writes)
+			{
+				Desc.Watcher->ExpectWrite(write.Path, write.Hash, write.Size, deadline);
+			}
+			Desc.Watcher->ExpectPaths(Job.Paths, deadline);
+		};
+		for (const SRoot& root : Roots)
+		{
+			if (root.Left != nullptr)
+			{
+				expect(root.Left->Announced);
+			}
 		}
+		expect(Announced);
 	}
 
 	// ---- Jobs ----
@@ -2560,6 +2598,7 @@ struct CAssetRepairs::SImpl
 			ApplyCycle(*output, output->RunMounts, {});
 			if (!output->Ops.empty() && !output->bHeld)
 			{
+				OpsPlannedAt = VcsMoment_T::clock::now();
 				StartOps(std::move(output->Ops));
 			}
 		});
@@ -2576,8 +2615,10 @@ struct CAssetRepairs::SImpl
 		{
 			return;
 		}
-		// Asked once more right before the writes start (edit [30]): the proposals wait, and are made again once it ends.
-		const bool bBusy = Lifecycle.Settings.bWaitForVcs && IsAnyBusy();
+		// Asked once more right before the writes start (edit [30]): the proposals wait, and are made again once it ends. What
+		// was seen for the plan does not answer that: a merge that stopped at a conflict may have come since.
+		const std::optional<bool> busy = Lifecycle.Settings.bWaitForVcs ? IsAnyBusy(OpsPlannedAt) : false;
+		const bool bBusy = busy.value_or(false);
 		if (bBusy || IsWatcherHolding())
 		{
 			LastBusyMs = bBusy ? LastNowMs : LastBusyMs;
@@ -2585,8 +2626,13 @@ struct CAssetRepairs::SImpl
 			bDirty = true;
 			return;
 		}
-		std::vector<ExpectedWrite_D> expected = GetExpectedWrites(Ops);
-		ExpectWrites(expected, kWriteDeadlineSeconds);
+		if (!busy.has_value())
+		{
+			OpsToStart = std::move(Ops);   // for the next tick: a run that planned them again would end here as this one does
+			return;
+		}
+		Announced_D announced = Announce(Ops);
+		ExpectWrites(announced, kWriteDeadlineSeconds);
 		bWorking = true;
 		auto output = std::make_shared<SOpsOutput>();
 		auto ops = std::make_shared<std::vector<SPlannedOp>>(std::move(Ops));
@@ -2595,10 +2641,10 @@ struct CAssetRepairs::SImpl
 			[ops, output, writers = GetWriters(), bAsk = !OnWritten] ()
 		{
 			*output = RunOps(writers, std::move(*ops), bAsk);
-		}, [this, output, expected = std::move(expected)] ()
+		}, [this, output, announced = std::move(announced)] ()
 		{
 			bWorking = false;
-			ExpectWrites(expected, kWrittenDeadlineSeconds);
+			ExpectWrites(announced, kWrittenDeadlineSeconds);
 			ForgetKeptAtExit();
 			uint32 applied = 0u;
 			uint32 refused = 0u;
@@ -2625,8 +2671,8 @@ struct CAssetRepairs::SImpl
 	[[nodiscard]] SOpsOutput RunOpsNow (std::vector<SPlannedOp>&& Ops)
 	{
 		MaybeRebuildWriter();
-		const std::vector<ExpectedWrite_D> expected = GetExpectedWrites(Ops);
-		ExpectWrites(expected, kWriteDeadlineSeconds);
+		const Announced_D announced = Announce(Ops);
+		ExpectWrites(announced, kWriteDeadlineSeconds);
 		auto output = std::make_shared<SOpsOutput>();
 		auto ops = std::make_shared<std::vector<SPlannedOp>>(std::move(Ops));
 		bool bDone = false;
@@ -2638,7 +2684,7 @@ struct CAssetRepairs::SImpl
 		}, [&bDone] () { bDone = true; });
 		(void)Desc.Host->WaitUntil([&bDone] { return bDone; }, -1.0);
 		bWorking = false;
-		ExpectWrites(expected, kWrittenDeadlineSeconds);
+		ExpectWrites(announced, kWrittenDeadlineSeconds);
 		TakeWriterSetResult(output->Set, false);   // the caller scans at once
 		return std::move(*output);
 	}
@@ -2667,6 +2713,7 @@ struct CAssetRepairs::SImpl
 		QueuedKind_E Kind = QueuedKind_E::Op;
 		AssetOpRequest_D Request;
 		SGuid Unfinished;           // Retry and Abandon: the op that is meant
+		Announced_D Announced;      // Op: what its last run changes
 		AssetOpOutcome_D Outcome;   // grows with each run
 		uint8 Root = NoRoot;
 		bool bDropped = false;                   // DropOps while its op was being made
@@ -2715,21 +2762,27 @@ struct CAssetRepairs::SImpl
 			}
 			if (ActiveOp->Kind != QueuedKind_E::Op)
 			{
-				FString refusal;
-				MountId held = InvalidMountId;
-				for (const MountId mount : Roots[ActiveOp->Root].Mounts)
+				std::optional<FString> refusal = FString();
+				if (ActiveOp->Kind == QueuedKind_E::Retry)
 				{
-					held = refusal.IsEmpty() ? mount : held;
-					refusal = refusal.IsEmpty() ? GetRewriteRefusal(mount) : std::move(refusal);
+					refusal = GetRewriteRefusal(Roots[ActiveOp->Root].Mounts, ActiveOp->Outcome.HeldMount);
 				}
-				if (ActiveOp->Kind == QueuedKind_E::Retry && !refusal.IsEmpty())
+				if (!refusal.has_value())
 				{
-					ActiveOp->Outcome.HeldMount = held;
-					ActiveOp->Outcome.Problems = { MakeOpProblem(ESeverity::Error, std::move(refusal)) };
+					return;
+				}
+				if (!refusal->IsEmpty())
+				{
+					ActiveOp->Outcome.Problems = { MakeOpProblem(ESeverity::Error, std::move(*refusal)) };
 					EndActiveOp(AssetOpState_E::Refused);
 					continue;
 				}
 				StartQueuedRun();
+				return;
+			}
+			if (MadeWrites.has_value())
+			{
+				StartMadeOp();
 				return;
 			}
 			if (HasRegistryCaughtUp())
@@ -2818,9 +2871,23 @@ struct CAssetRepairs::SImpl
 			EndActiveOp(AssetOpState_E::Applied);
 			return;
 		}
-		if (FString refusal = GetRewriteRefusal(outcome.Op, outcome.HeldMount); !refusal.IsEmpty())
+		MadeWrites = std::move(Made.Announced);
+		StartMadeOp();
+	}
+
+	// The op that is made, as soon as it is known whether its VCS rewrites the tree: until then the queue comes back here.
+	void StartMadeOp ()
+	{
+		AssetOpOutcome_D& outcome = ActiveOp->Outcome;
+		std::optional<FString> refusal = GetRewriteRefusal(GetWrittenMounts(outcome.Op), outcome.HeldMount);
+		if (!refusal.has_value())
 		{
-			outcome.Problems = { MakeOpProblem(ESeverity::Error, std::move(refusal)) };
+			return;
+		}
+		Announced_D writes = std::move(*std::exchange(MadeWrites, std::nullopt));
+		if (!refusal->IsEmpty())
+		{
+			outcome.Problems = { MakeOpProblem(ESeverity::Error, std::move(*refusal)) };
 			EndActiveOp(AssetOpState_E::Refused);
 			return;
 		}
@@ -2833,13 +2900,14 @@ struct CAssetRepairs::SImpl
 			}
 			return;
 		}
-		ExpectWrites(Made.Expected, kWriteDeadlineSeconds);
-		StartQueuedRun(std::move(Made.Expected));
+		op->Announced = std::move(writes);
+		StartQueuedRun();
 	}
 
 	// The op that was made, or a retry or an abandoning.
-	void StartQueuedRun (std::vector<ExpectedWrite_D>&& Expected = {})
+	void StartQueuedRun ()
 	{
+		ExpectWrites(ActiveOp->Announced, kWriteDeadlineSeconds);
 		bWorking = true;
 		bRunning = true;
 		auto run = std::make_shared<QueuedRun_D>();
@@ -2855,11 +2923,11 @@ struct CAssetRepairs::SImpl
 				case QueuedKind_E::Retry: *run = RetryUnfinished(writers, op->Root, op->Unfinished); break;
 				case QueuedKind_E::Abandon: *run = AbandonUnfinished(writers, op->Root, op->Unfinished); break;
 			}
-		}, [this, run, expected = std::move(Expected)] ()
+		}, [this, run, op = ActiveOp] ()
 		{
 			bWorking = false;
 			bRunning = false;
-			ExpectWrites(expected, kWrittenDeadlineSeconds);
+			ExpectWrites(op->Announced, kWrittenDeadlineSeconds);
 			OnRun(*run);
 		});
 	}
@@ -3096,16 +3164,48 @@ struct CAssetRepairs::SImpl
 		return line;
 	}
 
-	[[nodiscard]] FString GetRewriteRefusal (MountId Mount) const
+	// Empty: nothing is in the way. nullopt: it is not known yet (never where bWaitsForVcs).
+	[[nodiscard]] std::optional<FString> GetRewriteRefusal (MountId Mount) const
 	{
 		const IVcsProvider* provider = Mount < Providers.size() && Settled[Mount] != 0u ? Providers[Mount] : nullptr;
-		return provider != nullptr && provider->IsRewritingTree()
+		if (provider == nullptr)
+		{
+			return FString();
+		}
+		const std::optional<bool> rewriting =
+			bWaitsForVcs ? provider->IsRewritingTree() : provider->PeekRewritingTree();
+		if (!rewriting.has_value())
+		{
+			return std::nullopt;
+		}
+		return *rewriting
 			? FString::Format("{} is changing the files right now: try again when it is done", provider->GetName())
 			: FString();
 	}
 
-	// Of any mount that the op writes, which is OutMount then: another one's VCS does not hold it.
-	[[nodiscard]] FString GetRewriteRefusal (const SAssetOp& Op, MountId& OutMount) const
+	// Of any of Mounts, which is OutMount then.
+	template <typename TMounts>
+	[[nodiscard]] std::optional<FString> GetRewriteRefusal (const TMounts& Mounts, MountId& OutMount) const
+	{
+		std::optional<FString> refusal = FString();
+		for (const MountId mount : Mounts)
+		{
+			std::optional<FString> one = GetRewriteRefusal(mount);
+			if (one.has_value() && !one->IsEmpty())
+			{
+				OutMount = mount;
+				return one;
+			}
+			if (!one.has_value())
+			{
+				refusal.reset();
+			}
+		}
+		return refusal;
+	}
+
+	// Another mount's VCS does not hold the op.
+	[[nodiscard]] std::set<MountId> GetWrittenMounts (const SAssetOp& Op) const
 	{
 		std::set<MountId> mounts;
 		for (const SAssetOpStep& step : Op.Steps)
@@ -3122,15 +3222,7 @@ struct CAssetRepairs::SImpl
 				}
 			}
 		}
-		for (const MountId mount : mounts)
-		{
-			if (FString refusal = GetRewriteRefusal(mount); !refusal.IsEmpty())
-			{
-				OutMount = mount;
-				return refusal;
-			}
-		}
-		return {};
+		return mounts;
 	}
 
 	// The files kept for undos, of each root this process writes. Not where the journal cannot be read: whose files the
@@ -3167,6 +3259,7 @@ struct CAssetRepairs::SImpl
 		else if (!bRunning)
 		{
 			ActiveOp.reset();
+			MadeWrites.reset();
 		}
 	}
 
@@ -3176,7 +3269,7 @@ struct CAssetRepairs::SImpl
 		{
 			return true;
 		}
-		if (bDirty || !PendingEvents.empty() || (WakeAtMs != ~0ull && NowMs >= WakeAtMs))
+		if (bDirty || !PendingEvents.empty() || !OpsToStart.empty() || (WakeAtMs != ~0ull && NowMs >= WakeAtMs))
 		{
 			return true;
 		}
@@ -3371,8 +3464,13 @@ struct CAssetRepairs::SImpl
 	uint64 LastBusyPollMs = 0u;
 	uint64 LastBusyMs = 0u;
 	bool bLastBusy = false;
+	bool bBusyUnknown = false;   // ComputeHold holds for nothing else than that it has no answer yet
+	bool bWaitsForVcs = false;   // for a caller who asks once and goes on; the frames only peek (IVcsProvider::PeekBusy)
 	uint64 Runs = 0u;
 	uint64 Changes = 0u;
+
+	std::vector<SPlannedOp> OpsToStart;   // repairs that wait only for an answer of the VCS
+	VcsMoment_T OpsPlannedAt;             // when their plan was ready
 
 	std::vector<FString> PendingEvents;
 	TStringMap<uint64> Events;
@@ -3405,9 +3503,10 @@ struct CAssetRepairs::SImpl
 	FStringSet CrLfMetas;
 
 	std::deque<std::shared_ptr<QueuedOp_T>> Queued;
-	std::shared_ptr<QueuedOp_T> ActiveOp;   // the first of the queue, from its first plan to its end
-	bool bMaking = false;                   // it is being made on a worker
-	bool bRunning = false;                  // its job writes. Neither: it waits for the registry, or for a job of the lifecycle
+	std::shared_ptr<QueuedOp_T> ActiveOp;    // the first of the queue, from its first plan to its end
+	bool bMaking = false;                    // it is being made on a worker
+	std::optional<Announced_D> MadeWrites;   // it is made, with these writes, and waits for the VCS's answer
+	bool bRunning = false;                   // its job writes. Neither: it waits for the registry, or for a job of the lifecycle
 	uint64 LastOpTicket = 0u;
 	std::vector<FString> Awaited;   // what the last op touched, until the registry has it
 	uint64 AwaitedDeadline = 0u;
@@ -3541,12 +3640,22 @@ void CAssetRepairs::Tick (uint64 NowMs)
 		return;
 	}
 	impl.MaybeRebuildWriter();   // a provider settled while a job ran: what is planned now goes through it
+	std::vector<SPlannedOp> ops = std::exchange(impl.OpsToStart, {});
+	if (!ops.empty() && !impl.bDirty)
+	{
+		impl.StartOps(std::move(ops));
+		return;
+	}
 	const bool bWake = impl.WakeAtMs != ~0ull && NowMs >= impl.WakeAtMs;
 	if (!impl.bDirty && !bWake && !impl.bLastHeldPending)
 	{
 		return;
 	}
 	const bool bHold = impl.ComputeHold(NowMs);
+	if (impl.bBusyUnknown)
+	{
+		return;   // what is due stays so
+	}
 	if (!impl.bDirty && !bWake && bHold)
 	{
 		return;   // held, as the last run was: wait for the hold to end
@@ -3566,6 +3675,7 @@ void CAssetRepairs::Tick (uint64 NowMs)
 bool CAssetRepairs::Settle (uint64 NowMs, double TimeoutSeconds)
 {
 	SImpl& impl = *Impl;
+	const TGuardValue waits(impl.bWaitsForVcs, true);
 	const uint64 deadline = TimeoutSeconds >= 0.0 ? platform::MakeDeadline(TimeoutSeconds) : ~0ull;
 	const auto remaining = [&]
 	{
@@ -3637,6 +3747,8 @@ SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)
 	impl.MaybeRebuildWriter();
 	impl.bPlansAgain = false;
 	impl.bInCommand = true;
+	impl.OpsToStart.clear();   // planned anew here
+	const TGuardValue waits(impl.bWaitsForVcs, true);
 	// Every mount the run owns, or the mounts of the paths asked for; a reader's run covers every mount.
 	std::vector<MountId> mounts;
 	for (const FString& path : Options.Paths)
@@ -3817,7 +3929,7 @@ const std::vector<FString>& CAssetRepairs::GetFinishedAtStart () const noexcept
 	return Impl->FinishedAtStart;
 }
 
-FString CAssetRepairs::GetRewriteRefusal (MountId Mount) const
+std::optional<FString> CAssetRepairs::GetRewriteRefusal (MountId Mount) const
 {
 	return Impl->GetRewriteRefusal(Mount);
 }

@@ -1,7 +1,9 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "Core.h"
@@ -243,7 +245,8 @@ namespace frt
  * discarded too. Everything whose code lives in the module - game instances, and worlds the game
  * populated (their component pools are instantiated in it) - must be destroyed before Unload().
  *
- * Hot reload (FRT_WITH_GAME_HOT_RELOAD): a host polls HasNewerBuild, destroys all of the above
+ * Hot reload (FRT_WITH_GAME_HOT_RELOAD): a host polls HasNewerBuild, or LookForNewerBuild and
+ * TakeNewerBuild where its frames must not wait for the drive, destroys all of the above
  * and has the engine reload it (CEngine::ReloadGameModule: Load(GetName()) again).
  */
 class FRT_CORE_API CGameModule
@@ -334,6 +337,13 @@ public:
 	// have failed - and the linker is done with it. Reloading is Load(GetName()) once
 	// everything holding the module's code is gone. Always false otherwise.
 	bool HasNewerBuild () const;
+	// HasNewerBuild asked on the pool, for a host that asks every few frames: a drive that is busy answers after a second at
+	// times. One look at a time; nothing before the first Load. bNow, or no pool: asked here, and whatever a worker is at is
+	// waited for and forgotten. Owner thread, as TakeNewerBuild, which says once that a look found a newer build.
+	void LookForNewerBuild (bool bNow = false);
+	[[nodiscard]] bool TakeNewerBuild ();
+	// Runs where a look runs, right before it asks for the files.
+	void SetBeforeBuildLookForTest (std::function<void()> Before) { BeforeBuildLookForTest = std::move(Before); }
 	// FRT_WITH_GAME_HOT_RELOAD: the DLL the build writes, which HasNewerBuild watches. Empty
 	// otherwise.
 	const std::filesystem::path& GetBuildPath () const { return SourcePath; }
@@ -349,7 +359,11 @@ private:
 	// A type the module had registered and the schema record it had (reflect::SSchemaRecord), taken
 	// before the release, so the next Load can tell which types changed.
 	struct SReleasedType;
+	struct BuildLook_T;
 
+	// HasNewerBuild of any build: the one at Path, against the write time that the loaded one had.
+	static bool IsNewerBuild (const std::filesystem::path& Path, int64 LoadedWriteTime);
+	void ForgetBuildLook ();
 	bool LoadFrom (FStringView Name, const std::filesystem::path* Directory);
 	bool Fail (FString Message);
 	void RegisterTypes ();
@@ -376,5 +390,7 @@ private:
 	std::filesystem::path SourcePath;
 	std::filesystem::path LoadedPath;
 	int64 SourceWriteTime = 0;
+	std::function<void()> BeforeBuildLookForTest;
+	std::shared_ptr<BuildLook_T> BuildLook;   // LookForNewerBuild's; null: none is under way, and nothing is to be told
 };
 }

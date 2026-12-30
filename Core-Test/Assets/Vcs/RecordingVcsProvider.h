@@ -27,7 +27,8 @@ namespace frt::test
  * something else can turn that off (SetRefuseReadOnly). A test can make a file land while a CheckOut waits, as a sync
  * does during a p4 edit (SetDuringNextCheckOut), or change one right behind a Move (SetAfterNextMove) or while a Delete runs,
  * a refused one too (SetDuringNextDelete). Delete deletes, or, given a folder (SetTrashFolder), moves the file there
- * as a Recycle Bin would, so that a test can say that nothing was lost and never fills the user's own. Safe from a worker.
+ * as a Recycle Bin would, so that a test can say that nothing was lost and never fills the user's own. A frame's peeks get
+ * no answer while a test says so (SetUnknown), as from git on a drive that stands still. Safe from a worker.
  */
 class CRecordingVcsProvider final : public assets::IVcsProvider
 {
@@ -44,13 +45,27 @@ public:
 	virtual bool IsBusy () const override
 	{
 		const std::lock_guard lock(Mutex);
+		++WaitingAsks;
 		return bBusy;
 	}
 
 	virtual bool IsRewritingTree () const override
 	{
 		const std::lock_guard lock(Mutex);
+		++WaitingAsks;
 		return bRewriting;
+	}
+
+	[[nodiscard]] virtual std::optional<bool> PeekBusy (assets::VcsMoment_T /*NotBefore*/ = {}) const override
+	{
+		const std::lock_guard lock(Mutex);
+		return bUnknown ? std::nullopt : std::optional(bBusy);
+	}
+
+	[[nodiscard]] virtual std::optional<bool> PeekRewritingTree (assets::VcsMoment_T /*NotBefore*/ = {}) const override
+	{
+		const std::lock_guard lock(Mutex);
+		return bUnknown ? std::nullopt : std::optional(bRewriting);
 	}
 
 	virtual assets::SVcsResult CheckOut (std::span<const FString> Files) override
@@ -252,6 +267,20 @@ public:
 		bRewriting = bInRewriting;
 	}
 
+	// True: no peek knows what the provider does; IsBusy and IsRewritingTree say it still.
+	void SetUnknown (bool bInUnknown)
+	{
+		const std::lock_guard lock(Mutex);
+		bUnknown = bInUnknown;
+	}
+
+	// How often IsBusy and IsRewritingTree were asked, which may wait for the drive.
+	[[nodiscard]] uint32 CountWaitingAsks () const
+	{
+		const std::lock_guard lock(Mutex);
+		return WaitingAsks;
+	}
+
 	// False: CheckOut takes a read-only file as a VCS that opens it for edit would (and leaves its attribute alone).
 	void SetRefuseReadOnly (bool bRefuse)
 	{
@@ -376,8 +405,10 @@ private:
 	std::function<void()> DuringNextDelete;
 	std::filesystem::path TrashFolder;
 	uint32 TrashedCount = 0u;
+	mutable uint32 WaitingAsks = 0u;
 	bool bBusy = false;
 	bool bRewriting = false;
+	bool bUnknown = false;
 	bool bRefuseReadOnly = true;
 };
 }

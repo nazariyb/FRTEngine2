@@ -32,6 +32,7 @@
  * It makes no watcher call and is safe on a worker. ExpectWrite must be called on the watcher's owner thread, so the caller
  * does that from ForEachExpectedWrite before submitting the op. That serves verifying subscribers only: the registry
  * subscribes without verifying and sees the write as a Changed stat, so an echo costs it one folder rescan and no repair.
+ * ExpectPaths, from AddOwnPaths, serves all: an op of many files is no checkout, and nobody waits until it is over.
  *
  * What Run does with an op, in order:
  * 0. Settles the journal: an unfinished op is rolled forward (Op is refused when that fails), and anything else the log
@@ -110,6 +111,7 @@ namespace frt::assets
 {
 class CMountTable;
 class CNoneVcsProvider;
+class OwnPaths_T;
 
 
 struct SAssetWriterDesc
@@ -334,6 +336,10 @@ FRT_CORE_API void ForEachExpectedWrite (
 	const SAssetOp& Op,
 	TFunctionRef<void(FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)> Visit,
 	const CMountTable* Mounts = nullptr);
+
+// The other paths that a run of Op changes, for CFileWatcherService::ExpectPaths: both ends of a move, what goes to the trash,
+// what is copied and the temporary file that it goes through, the folders that are made and removed.
+FRT_CORE_API void AddOwnPaths (const SAssetOp& Op, const CMountTable& Mounts, OwnPaths_T& OutPaths);
 
 // Makes Report, of the Run that left Op unfinished, the report of the whole op, once a roll-forward has finished it. A step
 // that the replay found done, and that the first run did not get to tell of, is the op's own work.

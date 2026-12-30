@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <list>
 #include <map>
 #include <set>
 #include <span>
+#include <thread>
 #include <tuple>
 #include <unordered_set>
 
@@ -1023,7 +1025,9 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 				AddProblem(Ticket, path, FString::Format("'{}' is in no mount", unicode::ToDisplayText(path)));
 				return;
 			}
-			if (FString refusal = Desc.Repairs->GetRewriteRefusal(mount->Id); !refusal.IsEmpty())
+			// Where it is not known yet, the queue finds out before the operation starts.
+			const FString refusal = Desc.Repairs->GetRewriteRefusal(mount->Id).value_or(FString());
+			if (!refusal.IsEmpty())
 			{
 				AddHeld(Ticket, mount->Id, {}, refusal);
 				return;
@@ -1049,23 +1053,41 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 	 */
 	void CheckRewrites (Ticket_T& Ticket) const
 	{
+		MountId mount = InvalidMountId;
+		// Not known when the command comes: it is when the command starts (CanStart).
+		const FString refusal = GetRewriteRefusal(Ticket, mount).value_or(FString());
+		if (!refusal.IsEmpty())
+		{
+			AddHeld(Ticket, mount, {}, refusal);
+		}
+	}
+
+	// CheckRewrites' reason, of OutMount. Empty: there is none. nullopt: it is not known yet, and Ticket waits for that.
+	[[nodiscard]] std::optional<FString> GetRewriteRefusal (const Ticket_T& Ticket, MountId& OutMount) const
+	{
 		const Way_E way = GetWay(Ticket.Command.Kind);
+		std::optional<FString> refusal = FString();
 		if (Desc.Repairs == nullptr || (way != Way_E::CheckOut && way != Way_E::Code))
 		{
-			return;
+			return refusal;
 		}
 		for (const SMount& mount : Desc.Registry->GetMounts().GetMounts())
 		{
 			// The places in the code come from a scan of all of it.
 			const bool bConcerned = way == Way_E::Code
 				|| std::ranges::any_of(Ticket.Paths, [&] (const FString& Path) { return FindMountOf(Path) == &mount; });
-			FString refusal = bConcerned ? Desc.Repairs->GetRewriteRefusal(mount.Id) : FString();
-			if (!refusal.IsEmpty())
+			std::optional<FString> one = bConcerned ? Desc.Repairs->GetRewriteRefusal(mount.Id) : FString();
+			if (one.has_value() && !one->IsEmpty())
 			{
-				AddHeld(Ticket, mount.Id, {}, refusal);
-				return;
+				OutMount = mount.Id;
+				return one;
+			}
+			if (!one.has_value())
+			{
+				refusal.reset();
 			}
 		}
+		return refusal;
 	}
 
 	// The unsaved documents among the files that a command takes along or replaces. The operation asks again when it starts.
@@ -1271,10 +1293,20 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 					&& (!bNeedsPlan || (!Before.bFiles && CanPlan() && !WaitsForCommit(Ticket)));
 			}
 			case Way_E::CheckOut:
-			case Way_E::Code: return !Before.bFiles && !Before.bCheckOut && !Before.bRows && CanPlan();
+			case Way_E::Code:
+			{
+				return !Before.bFiles && !Before.bCheckOut && !Before.bRows && CanPlan() && !WaitsForVcs(Ticket);
+			}
 			case Way_E::Build: return !Before.bFiles && !Before.bCheckOut && !Before.bRows;
 		}
 		return true;
+	}
+
+	// It is not known yet whether the VCS is changing the files that Ticket is about.
+	[[nodiscard]] bool WaitsForVcs (const Ticket_T& Ticket) const
+	{
+		MountId mount = InvalidMountId;
+		return Ticket.Stage == Stage_E::Waiting && !GetRewriteRefusal(Ticket, mount).has_value();
 	}
 
 	// The plan that says what Ticket saves first would not know yet what the operations before it wrote.
@@ -3284,9 +3316,15 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 	}
 
-	[[nodiscard]] bool IsOver (const Passing_D& Refusal) const
+	// nullopt: it is not known yet.
+	[[nodiscard]] std::optional<bool> IsOver (const Passing_D& Refusal) const
 	{
-		return Refusal.Mount == InvalidMountId || Desc.Repairs->GetRewriteRefusal(Refusal.Mount).IsEmpty();
+		if (Refusal.Mount == InvalidMountId)
+		{
+			return true;
+		}
+		const std::optional<FString> refusal = Desc.Repairs->GetRewriteRefusal(Refusal.Mount);
+		return refusal.has_value() ? std::optional(refusal->IsEmpty()) : std::nullopt;
 	}
 
 	// Takes the refusals away whose reason has gone, from the line and from the documents that say the same.
@@ -3300,7 +3338,12 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		NextPassingPoll = platform::MakeDeadline(kPassingPollSeconds);
 		std::erase_if(Passing, [&] (const Passing_D& Refusal)
 		{
-			if (now < Refusal.StaysUntil || !IsOver(Refusal))
+			const std::optional<bool> over = now < Refusal.StaysUntil ? false : IsOver(Refusal);
+			if (!over.has_value())
+			{
+				NextPassingPoll = now;   // the answer is there with the next frame, and too old by the next poll
+			}
+			if (!over.value_or(false))
 			{
 				return false;
 			}
@@ -3735,6 +3778,11 @@ AssetCommandOutcome_D AssetCommands_T::WaitFor (uint64 Ticket)
 		if (waiting != nullptr && Impl->WaitsForCommit(*waiting))
 		{
 			(void)Impl->Desc.Registry->WaitUntilSettled();
+			continue;
+		}
+		if (waiting != nullptr && Impl->WaitsForVcs(*waiting))
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));   // no worker's end tells of the answer
 			continue;
 		}
 		if (waiting != nullptr && !waiting->Rebuilds.empty())

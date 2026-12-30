@@ -150,8 +150,8 @@ public:
 	// never sees "unknown"); true without a registry. What the smoke test checks of StartUp's wait
 	// (CAssetStage::WaitBeforeBuildWorld).
 	bool WasInitialScanCompleteAtFirstBuildWorld () const { return bScanCompleteAtFirstBuildWorld; }
-	// Looks for a newer build of the game module at the start of the next frame.
-	void PollGameModuleNow () { NextGamePoll = 0.0; }
+	// Looks for a newer build of the game module at the start of the next frame, and reloads it in that very frame.
+	void PollGameModuleNow () { bPollGameNow = true; }
 
 private:
 	// The asset stage's part that an editor needs (CAssetStage::StartAssetCommands), and version control asked again whenever
@@ -194,6 +194,7 @@ private:
 	CEngine& Engine;
 	CGameModule& Module;         // the engine's (CEngine::GetGameModule)
 	double NextGamePoll = 0.0;   // UI time to look for a newer build again
+	bool bPollGameNow = false;
 	uint32 GameReloads = 0u;
 	bool bBuiltWorld = false;   // BuildEditWorld ran once
 	bool bScanCompleteAtFirstBuildWorld = false;

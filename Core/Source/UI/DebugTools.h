@@ -1,10 +1,12 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Containers/String.h"
+#include "Functional/FunctionRef.h"
 #include "Math/Transform.h"
 #include "Profiler/MetricsAggregator.h"
 #include "Profiler/ProfilingSession.h"
@@ -29,6 +31,30 @@ struct SRenderExtractOptions;
 
 namespace frt
 {
+/**
+ * Whether the folder of the next profiling session is there already, for the Stats panel's warning that a start deletes it.
+ * The disk is asked when the name changes, when the mouse comes to the button and after a start, never each frame: a volume
+ * that is busy answers after a second at times, and the frame waits with it.
+ */
+class FRT_CORE_API SessionFolder_T
+{
+public:
+	// Of the panel as this frame draws it. One that is hidden or collapsed asks nothing.
+	[[nodiscard]] bool IsThere (
+		bool bPanelShown,
+		const FString& Name,
+		bool bButtonHovered,
+		TFunctionRef<bool(const FString& Name)> Ask);
+	// A session was started: the folder was made anew.
+	void Forget () { Asked.reset(); }
+
+private:
+	std::optional<FString> Asked;   // the name that bThere is about
+	bool bThere = false;
+	bool bWasHovered = false;
+};
+
+
 /**
  * The engine's debug tools (GEA "Debugging and Development Tools"): frame stats and GPU
  * timings, ray-counter metrics, profiling sessions, and the Stats, Renderer, Sky / Sun, Editor
@@ -112,6 +138,7 @@ private:
 	std::filesystem::path SessionDir;              // GetProfilingDir()/<SessionName>
 	static constexpr uint32 MaxSessionNameBytes = 63u;
 	FString SessionName = "session";
+	SessionFolder_T SessionFolder;
 
 	// The Editor panel's name field edits a copy, so a selected entity's name is cut to the
 	// field's limit only when someone edits it. A member: reused from frame to frame. The limit is

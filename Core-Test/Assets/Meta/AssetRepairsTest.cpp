@@ -56,6 +56,7 @@
 #include <vector>
 
 #include "../Rules/RulesTestUtils.h"
+#include "Assets/Vcs/GitTestUtils.h"
 #include "Assets/Vcs/RecordingVcsProvider.h"
 #include "AssetWriterTestUtils.h"
 #include "TestCommon.h"
@@ -78,6 +79,7 @@
 #include "Assets/OwnerLock.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryStore.h"
+#include "Assets/Vcs/GitVcsProvider.h"
 #include "Assets/Vcs/VcsProviderSet.h"
 #include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"
@@ -3313,7 +3315,7 @@ TEST(AssetRepairs, AnOpIsRefusedWhileTheVcsRewritesTheTreeByItsOwnerAndWhereNoth
 		return false;
 	};
 	rig.Vcs.SetBusy(true, false);   // a merge that is not committed: its tree holds still
-	EXPECT_TRUE(rig.Repairs().GetRewriteRefusal(ProjectMountId).IsEmpty());
+	EXPECT_EQ(rig.Repairs().GetRewriteRefusal(ProjectMountId), FString());
 	(void)rig.Repairs().SubmitOp(std::move(edited));
 	AssetOpRequest_D engine = MakeRequest(told, move);
 	engine.Mount = EngineMountId;
@@ -3340,6 +3342,452 @@ TEST(AssetRepairs, AnOpIsRefusedWhileTheVcsRewritesTheTreeByItsOwnerAndWhereNoth
 	ASSERT_TRUE(rig.Repairs().WaitForOps(30.0));
 	EXPECT_EQ(told.Outcomes.size(), 4u);
 	EXPECT_TRUE(tree.Exists("b.png"));
+}
+
+// While nobody knows whether the VCS rewrites the tree, nothing is written and nobody is refused; no frame waits to learn it.
+// (Fails where not known counts for a rewrite, and where it counts for none.)
+TEST(AssetRepairs, UntilItIsKnownWhatTheVcsDoesNothingIsWrittenAndNothingRefused)
+{
+	CRepairTree tree("Невідомо");
+	WritePair(tree, "a.png", GuidA);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CAssetRepairs& repairs = rig.Repairs();
+	const auto frames = [&] (const std::function<bool()>& Done)
+	{
+		return test::WaitUntil([&]
+		{
+			rig.Pool.PumpCompletions();
+			rig.Registry->Pump();
+			repairs.Tick(rig.Now += 5u);
+			return Done();
+		});
+	};
+	const auto pass = [&]
+	{
+		uint32 count = 0u;
+		return frames([&] { return ++count > 60u; });
+	};
+
+	// ---- A repair ----
+
+	rig.Vcs.SetUnknown(true);
+	tree.WritePng("Нова.png", 5u);
+	rig.Scan();
+	const uint32 waited = rig.Vcs.CountWaitingAsks();
+	ASSERT_TRUE(pass());
+	rig.Now += 5000u;   // its delay is over
+	ASSERT_TRUE(pass());
+	EXPECT_FALSE(tree.Exists("Нова.png.meta"));
+	// It is known when the repair is planned, and not any more when its writes would start: they wait, and are not planned
+	// again and again.
+	rig.Vcs.SetUnknown(false);
+	const uint64 runs = repairs.GetStats().Runs;
+	ASSERT_TRUE(frames([&] { return repairs.GetStats().Runs != runs || repairs.IsWorking(); }));
+	rig.Vcs.SetUnknown(true);
+	ASSERT_TRUE(pass());
+	EXPECT_FALSE(tree.Exists("Нова.png.meta"));
+	EXPECT_LE(repairs.GetStats().Runs, runs + 1u);
+	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
+	rig.Vcs.SetUnknown(false);
+	EXPECT_TRUE(frames([&] { return tree.Exists("Нова.png.meta") && !repairs.IsWorking(); }));
+	ASSERT_TRUE(pass());
+
+	// ---- A person's operation, which only a real rewrite refuses ----
+
+	Told_T told;
+	const OpMaker_T move = [&] (const CRegistryView&)
+	{
+		return MakePairMove(tree, "/Project/a.png", "/Project/b.png");
+	};
+	rig.Vcs.ClearCalls();
+	rig.Vcs.SetUnknown(true);
+	EXPECT_FALSE(repairs.GetRewriteRefusal(ProjectMountId).has_value());
+	(void)repairs.SubmitOp(MakeRequest(told, move));
+	ASSERT_TRUE(pass());
+	EXPECT_TRUE(told.Outcomes.empty()) << told.Describe().CStr();
+	EXPECT_EQ(repairs.CountOps(), 1u);
+	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
+	rig.Vcs.SetBusy(true, true);
+	rig.Vcs.SetUnknown(false);
+	ASSERT_TRUE(frames([&] { return !told.Outcomes.empty(); }));
+	EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Refused);
+	EXPECT_EQ(told.Outcomes[0].HeldMount, ProjectMountId);
+
+	rig.Vcs.SetBusy(false, false);
+	rig.Vcs.SetUnknown(true);
+	repairs.GetWriter()->SetStopAfterStepForTest(1u);
+	(void)repairs.SubmitOp(MakeRequest(told, move));
+	ASSERT_TRUE(pass());
+	EXPECT_EQ(told.Outcomes.size(), 1u);
+	rig.Vcs.SetUnknown(false);
+	ASSERT_TRUE(frames([&] { return told.Outcomes.size() == 2u; }));
+	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Unfinished) << told.Describe().CStr();
+
+	// ---- The rest of one that stopped halfway ----
+
+	const std::vector<UnfinishedOp_D> lines = repairs.GetUnfinishedOps();
+	ASSERT_EQ(lines.size(), 1u);
+	Told_T retried;
+	rig.Vcs.SetUnknown(true);
+	(void)repairs.SubmitRetry(lines[0].Mount, lines[0].Id, retried.Listen());
+	ASSERT_TRUE(pass());
+	EXPECT_TRUE(retried.Outcomes.empty()) << retried.Describe().CStr();
+	rig.Vcs.SetUnknown(false);
+	ASSERT_TRUE(frames([&] { return !retried.Outcomes.empty(); }));
+	EXPECT_EQ(retried.Outcomes[0].State, AssetOpState_E::Applied) << retried.Describe().CStr();
+	EXPECT_TRUE(tree.Exists("b.png.meta"));
+	EXPECT_EQ(rig.Vcs.CountWaitingAsks(), waited);
+
+	// ---- One that is dropped while it waits ----
+
+	told.Outcomes.clear();
+	rig.Vcs.SetUnknown(true);
+	(void)repairs.SubmitOp(MakeRequest(
+		told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/b.png", "/Project/c.png"); }));
+	ASSERT_TRUE(pass());
+	repairs.DropOps();
+	rig.Vcs.SetUnknown(false);
+	(void)repairs.SubmitOp(MakeRequest(
+		told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/b.png", "/Project/d.png"); }));
+	ASSERT_TRUE(frames([&] { return !told.Outcomes.empty(); }));
+	EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Applied) << told.Describe().CStr();
+	EXPECT_TRUE(tree.Exists("d.png"));
+	EXPECT_FALSE(tree.Exists("c.png"));
+
+	// ---- A verb asks once and goes on: it waits for the answer itself ----
+
+	rig.Vcs.SetUnknown(true);
+	const uint32 asked = rig.Vcs.CountWaitingAsks();
+	tree.WritePng("Ще.png", 7u);
+	rig.Scan();
+	(void)repairs.SubmitOp(MakeRequest(
+		told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/d.png", "/Project/e.png"); }));
+	rig.Settle();
+	rig.Settle(5000u);   // the delay of a new file's meta is over
+	EXPECT_TRUE(tree.Exists("Ще.png.meta"));
+	EXPECT_TRUE(tree.Exists("e.png")) << told.Describe().CStr();
+	EXPECT_GT(rig.Vcs.CountWaitingAsks(), asked);
+}
+
+// An operation of hundreds of files, its undo and the metas of new files are no checkout: nobody waits until they are over.
+// (Fails where the watcher knows only of the bytes that are written.)
+TEST(AssetRepairs, OperationsAndRepairsOnManyFilesHoldNothingBack)
+{
+	constexpr uint32 kFiles = 90u;   // three changes and more each, and 256 are a checkout
+	CRepairTree tree("Багато");
+	const auto pathOf = [] (FStringView Folder, uint32 File)
+	{
+		return FString::Format("/Project/{}/{}.png", Folder, File);
+	};
+	for (uint32 file = 0u; file < kFiles; ++file)
+	{
+		WritePair(tree, FString::Format("Стара/{}.png", file), SGuid::NewRandom().ToString());
+	}
+	SFileWatcherSettings settings;
+	settings.VcsSettleMs = 300u;
+	CFileWatcherService watcher(settings);
+	CRig rig(tree, [&] (SLifecycleDesc& Lifecycle, SAssetRegistryDesc& Desc)
+	{
+		Lifecycle.bLive = true;
+		Lifecycle.Settings.MetaCreationDelayMs = 100u;
+		Desc.Watcher = &watcher;
+	});
+	std::error_code ec;
+	std::filesystem::create_directories(tree.Tree.Root / "Кошик", ec);
+	rig.Vcs.SetTrashFolder(tree.Tree.Root / "Кошик");
+	for (const SMount& mount : rig.Desc.Mounts->GetMounts())
+	{
+		watcher.AddMount(mount.ContentDir);
+	}
+	rig.Open();
+	rig.Settle();
+	const auto frames = [&] (const std::function<bool()>& Done)
+	{
+		return test::WaitUntil([&]
+		{
+			watcher.Pump();
+			rig.Pool.PumpCompletions();
+			rig.Registry->Pump();
+			return Done();
+		}, std::chrono::seconds(60));
+	};
+	Told_T told;
+	const auto run = [&] (AssetOpRequest_D Request)
+	{
+		const uint64 events = watcher.GetStats().Events;
+		const size_t count = told.Outcomes.size() + 1u;
+		(void)rig.Repairs().SubmitOp(std::move(Request));
+		EXPECT_TRUE(
+			frames([&] { return told.Outcomes.size() == count && watcher.IsIdle() && rig.Registry->IsIdle(); }));
+		EXPECT_EQ(told.Outcomes.back().State, AssetOpState_E::Applied) << told.Describe().CStr();
+		EXPECT_GT(watcher.GetStats().Events, events + settings.BurstEvents);
+		EXPECT_EQ(watcher.GetStats().Bursts, 0u);
+	};
+	const auto forEachFile =
+		[&] (std::vector<SAssetOpStep>& Steps, const std::function<SAssetOpStep(const FString&)>& Make)
+	{
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			const FString path = pathOf("Нова", file);
+			Steps.push_back(Make(path));
+			Steps.push_back(Make(GetMetaPath(path)));
+		}
+	};
+
+	run(MakeRequest(told, [&] (const CRegistryView&)
+	{
+		std::vector<SAssetOpStep> steps = { MakeFileStep(tree, EAssetOpStep::MakeFolder, "/Project/Нова") };
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			const FString from = pathOf("Стара", file);
+			const FString to = pathOf("Нова", file);
+			steps.push_back(MakeFileStep(tree, EAssetOpStep::Move, from, to));
+			steps.push_back(MakeFileStep(tree, EAssetOpStep::Move, GetMetaPath(from), GetMetaPath(to)));
+		}
+		steps.push_back(MakeFileStep(tree, EAssetOpStep::RemoveEmptyFolder, "/Project/Стара"));
+		return MakeQueueOp("move", std::move(steps));
+	}));
+	const AssetOpOutcome_D moved = told.Outcomes.back();
+	run(MakeUndoRequest(told, moved));
+	run(MakeUndoRequest(told, AssetOpOutcome_D(told.Outcomes.back())));
+	run(MakeRequest(told, [&] (const CRegistryView&)
+	{
+		std::vector<SAssetOpStep> steps;
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			const FString from = pathOf("Нова", file);
+			const FString to = FString::Format("/Project/Нова/{} копія.png", file);
+			steps.push_back(MakeFileStep(tree, EAssetOpStep::CopyFile, from, to));
+			SAssetOpStep& meta = steps.emplace_back();
+			meta.Kind = EAssetOpStep::WriteFile;
+			meta.Path = GetMetaPath(to);
+			const FString text = MetaText(SGuid::NewRandom().ToString());
+			meta.Bytes.assign(text.AsBytes().begin(), text.AsBytes().end());
+			meta.Prior = EAssetOpPrior::Absent;
+		}
+		return MakeQueueOp("duplicate", std::move(steps));
+	}));
+	// One that stopped halfway, and whose files the watcher expects no more by the time that a retry, or the next operation,
+	// writes the rest.
+	for (const bool bRetry : { true, false })
+	{
+		const size_t count = told.Outcomes.size();
+		const FStringView folder = bRetry ? "Далі" : "Згодом";
+		rig.Repairs().GetWriter()->SetStopAfterStepForTest(1u);
+		(void)rig.Repairs().SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+		{
+			std::vector<SAssetOpStep> steps = {
+				MakeFileStep(tree, EAssetOpStep::MakeFolder, FString::Format("/Project/{}", folder))
+			};
+			for (uint32 file = 0u; file < settings.BurstEvents + 50u; ++file)
+			{
+				SAssetOpStep& step = steps.emplace_back();
+				step.Kind = EAssetOpStep::WriteFile;
+				step.Path = FString::Format("/Project/{}/{}.txt", folder, file);
+				step.Bytes.assign(5u + file, uint8 { 'x' });
+				step.Prior = EAssetOpPrior::Absent;
+			}
+			return MakeQueueOp("write", std::move(steps));
+		}));
+		ASSERT_TRUE(frames([&] { return told.Outcomes.size() == count + 1u; }));
+		const AssetOpOutcome_D stopped = told.Outcomes.back();
+		ASSERT_EQ(stopped.State, AssetOpState_E::Unfinished) << told.Describe().CStr();
+		ForEachExpectedWrite(stopped.Op, [&] (FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)
+		{
+			watcher.ExpectWrite(rig.Desc.Mounts->FromMountPath(MountPath).value(), Hash, Size, 0u);
+		});
+		const uint64 events = watcher.GetStats().Events;
+		if (bRetry)
+		{
+			(void)rig.Repairs().SubmitRetry(ProjectMountId, stopped.Op.Id, told.Listen());
+		}
+		else
+		{
+			(void)rig.Repairs().SubmitOp(MakeRequest(told, [&] (const CRegistryView&)
+			{
+				return MakeQueueOp("folder", { MakeFileStep(tree, EAssetOpStep::MakeFolder, "/Project/Наступна") });
+			}));
+		}
+		EXPECT_TRUE(frames([&]
+		{
+			return told.Outcomes.size() == count + 3u && watcher.IsIdle() && rig.Registry->IsIdle();
+		})) << told.Describe().CStr();
+		EXPECT_EQ(told.Outcomes.back().State, AssetOpState_E::Applied) << told.Describe().CStr();
+		EXPECT_GT(watcher.GetStats().Events, events + settings.BurstEvents);
+		EXPECT_EQ(watcher.GetStats().Bursts, 0u) << (bRetry ? "retried" : "finished by the next one");
+	}
+	run(MakeRequest(told, [&] (const CRegistryView&)
+	{
+		std::vector<SAssetOpStep> steps;
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			for (const FString& path : { pathOf("Нова", file), FString::Format("/Project/Нова/{} копія.png", file) })
+			{
+				steps.push_back(MakeFileStep(tree, EAssetOpStep::Trash, path));
+				steps.push_back(MakeFileStep(tree, EAssetOpStep::Trash, GetMetaPath(path)));
+			}
+		}
+		return MakeQueueOp("delete", std::move(steps));
+	}));
+
+	// Another program's files are a checkout, once. The metas that they get are none.
+	for (uint32 file = 0u; file < 3u * kFiles; ++file)
+	{
+		tree.WritePng(FString::Format("Чужі/{}.png", file), 5u + file);
+	}
+	EXPECT_TRUE(frames([&]
+	{
+		return rig.Registry->GetCounters().RepairsApplied >= 3u * kFiles && watcher.IsIdle() && rig.Registry->IsIdle();
+	})) << rig.Registry->GetCounters().RepairsApplied;
+	EXPECT_EQ(watcher.GetStats().Bursts, 1u);
+	rig.Registry->ShutDown();
+	rig.Registry.reset();
+}
+
+// The same with the real git, whose folder is on a drive that answers nothing for a second: the frames go on.
+TEST(AssetRepairs, NoFrameWaitsForTheFolderOfGitAndACommandGoesOnOnceItAnswers)
+{
+	const std::filesystem::path program = platform::FindOnPath("git");
+	if (program.empty())
+	{
+		GTEST_SKIP() << "no git.exe on PATH";
+	}
+	CRepairTree tree("Повільний диск");
+	WritePair(tree, "a.png", GuidA);
+	ASSERT_EQ(test::RunGit(program, tree.Tree.ProjectDir(), { "init", "-q" }).ExitCode, 0);
+	CGitVcsProvider git;
+	ASSERT_TRUE(git.Detect(FString::FromPath(tree.Tree.ProjectContent())));
+	SFileWatcherSettings settings;
+	settings.SettleMs = 20u;
+	CFileWatcherService watcher(settings);
+	CRig rig(tree, [&] (SLifecycleDesc& Lifecycle, SAssetRegistryDesc& Desc)
+	{
+		Lifecycle.Providers = { { ProjectMountId, &git } };
+		Lifecycle.bLive = true;
+		Desc.Watcher = &watcher;
+	});
+	for (const SMount& mount : rig.Desc.Mounts->GetMounts())
+	{
+		watcher.AddMount(mount.ContentDir);
+	}
+	rig.Open();
+	rig.Settle();
+
+	uint32 count = 0u;
+	const auto frames = [&] (const std::function<bool()>& Done, std::chrono::milliseconds Limit)
+	{
+		return test::WaitUntil([&]
+		{
+			watcher.Pump();
+			rig.Pool.PumpCompletions();
+			rig.Registry->Pump();
+			++count;
+			return Done();
+		}, Limit);
+	};
+	std::atomic<bool> bHeld = true;
+	std::atomic<bool> bLooking = false;
+	git.SetBeforePeekForTest([&]
+	{
+		bLooking = true;
+		(void)test::WaitUntil([&] { return !bHeld.load(); });
+	});
+	ASSERT_TRUE(test::WaitUntil([&] { return !git.PeekRewritingTree().has_value() && bLooking; }))
+		<< "what a look before this one saw is old";
+	Told_T told;
+	tree.WritePng("Нова.png", 5u);
+	(void)rig.Repairs().SubmitOp(MakeRequest(
+		told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/a.png", "/Project/b.png"); }));
+	(void)frames([] { return false; }, std::chrono::seconds(1));
+	EXPECT_GT(count, 10u) << "frames in that second";
+	EXPECT_TRUE(told.Outcomes.empty()) << told.Describe().CStr();
+	EXPECT_FALSE(FindStoredFile(rig.View(), P("Нова.png")).has_value()) << "nobody is told of a tree half written";
+	bHeld = false;
+	EXPECT_TRUE(frames([&] { return !told.Outcomes.empty(); }, std::chrono::seconds(20)));
+	ASSERT_EQ(told.Outcomes.size(), 1u);
+	EXPECT_EQ(told.Outcomes[0].State, AssetOpState_E::Applied) << told.Describe().CStr();
+	EXPECT_TRUE(frames(
+		[&] { return tree.Exists("Нова.png.meta") && watcher.IsIdle() && rig.Registry->IsIdle(); },
+		std::chrono::seconds(20)));
+
+	const std::filesystem::path lock = git.GetGitDir() / "index.lock";
+	ASSERT_TRUE(platform::WriteFileText(lock, ""));
+	// Until the frames know of it: what they learned right before is good for a moment.
+	EXPECT_TRUE(frames([&] { return git.PeekRewritingTree() == true; }, std::chrono::seconds(20)));
+	(void)rig.Repairs().SubmitOp(MakeRequest(
+		told, [&] (const CRegistryView&) { return MakePairMove(tree, "/Project/b.png", "/Project/a.png"); }));
+	EXPECT_TRUE(frames([&] { return told.Outcomes.size() == 2u; }, std::chrono::seconds(20)));
+	ASSERT_EQ(told.Outcomes.size(), 2u);
+	EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Refused);
+	EXPECT_EQ(GetLastProblem(told.Outcomes[1]), "Git is changing the files right now: try again when it is done");
+	EXPECT_TRUE(tree.Exists("b.png"));
+	std::filesystem::remove(lock);
+	git.SetBeforePeekForTest({});
+	rig.Registry->ShutDown();
+	rig.Registry.reset();
+}
+
+// A merge that stops at a conflict while the metas of new files are being planned leaves no lock, and what a frame saw of git
+// before the plan is still young when the writes would start. They wait until the merge is over. (Fails where the writes go by
+// that older answer.)
+TEST(AssetRepairs, NoMetaIsWrittenIntoAMergeThatBeganWhileItWasPlanned)
+{
+	const std::filesystem::path program = platform::FindOnPath("git");
+	if (program.empty())
+	{
+		GTEST_SKIP() << "no git.exe on PATH";
+	}
+	CRepairTree tree("Злиття");
+	WritePair(tree, "a.png", GuidA);
+	ASSERT_EQ(test::RunGit(program, tree.Tree.ProjectDir(), { "init", "-q" }).ExitCode, 0);
+	CGitVcsProvider git;
+	ASSERT_TRUE(git.Detect(FString::FromPath(tree.Tree.ProjectContent())));
+	CRig rig(
+		tree,
+		[&] (SLifecycleDesc& Lifecycle, SAssetRegistryDesc&) { Lifecycle.Providers = { { ProjectMountId, &git } }; });
+	rig.Open();
+	rig.Settle();
+	CAssetRepairs& repairs = rig.Repairs();
+	const auto frame = [&]
+	{
+		rig.Pool.PumpCompletions();
+		rig.Registry->Pump();
+		repairs.Tick(rig.Now += 5u);
+	};
+	const auto pass = [&] (std::chrono::milliseconds Time)
+	{
+		const auto until = std::chrono::steady_clock::now() + Time;
+		return test::WaitUntil([&]
+		{
+			frame();
+			return std::chrono::steady_clock::now() >= until && !repairs.IsWorking();
+		});
+	};
+
+	tree.WritePng("Нова.png", 5u);
+	rig.Scan();
+	ASSERT_TRUE(pass(std::chrono::milliseconds(50)));
+	ASSERT_FALSE(tree.Exists("Нова.png.meta")) << "its delay is not over";
+	rig.Now += 5000u;
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		frame();
+		return repairs.IsWorking();
+	}));
+	const std::filesystem::path merge = git.GetGitDir() / "MERGE_HEAD";
+	ASSERT_TRUE(platform::WriteFileText(merge, ""));
+	ASSERT_TRUE(pass(std::chrono::milliseconds(600)));
+	EXPECT_FALSE(tree.Exists("Нова.png.meta"));
+	std::filesystem::remove(merge);
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		frame();
+		return tree.Exists("Нова.png.meta") && !repairs.IsWorking();
+	}));
+	rig.Registry->ShutDown();
+	rig.Registry.reset();
 }
 
 // An op that stopped halfway is told of at once, and once more when it has ended, whoever ended it: a retry, the next op

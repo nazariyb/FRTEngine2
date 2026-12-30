@@ -10,6 +10,7 @@
 
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/FileHash.h"
+#include "Assets/FileWatcherService.h"
 #include "Assets/Meta/LifecycleTypes.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
@@ -2337,6 +2338,15 @@ bool CAssetWriter::Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutRepo
 }
 
 
+namespace
+{
+[[nodiscard]] FString GetCopyTempPrefix (const SGuid& Id)
+{
+	return FString::Format(".{}-", Id.ToString());
+}
+}
+
+
 void ForEachExpectedWrite (
 	const SAssetOp& Op,
 	TFunctionRef<void(FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)> Visit,
@@ -2366,6 +2376,44 @@ void ForEachExpectedWrite (
 				Visit(step.ToPath, step.Hash, stat->Size);
 			}
 		}
+	}
+}
+
+void AddOwnPaths (const SAssetOp& Op, const CMountTable& Mounts, OwnPaths_T& OutPaths)
+{
+	const auto add = [&] (FStringView MountPath, bool bWithFolder)
+	{
+		if (const std::optional<std::filesystem::path> path = Mounts.FromMountPath(MountPath); path.has_value())
+		{
+			OutPaths.Add(*path);
+			if (bWithFolder)
+			{
+				OutPaths.Add(path->parent_path());
+			}
+		}
+	};
+	bool bCopies = false;
+	for (const SAssetOpStep& step : Op.Steps)
+	{
+		switch (step.Kind)
+		{
+			case EAssetOpStep::WriteFile: break;   // ForEachExpectedWrite
+			case EAssetOpStep::Move:
+				add(step.Path, false);
+				add(step.ToPath, true);   // a provider makes the folder that is missing
+				break;
+			case EAssetOpStep::CopyFile:
+				add(step.ToPath, false);
+				bCopies = true;
+				break;
+			case EAssetOpStep::Trash:
+			case EAssetOpStep::MakeFolder:
+			case EAssetOpStep::RemoveEmptyFolder: add(step.Path, false); break;
+		}
+	}
+	if (bCopies)
+	{
+		OutPaths.AddNames(GetCopyTempPrefix(Op.Id));
 	}
 }
 
@@ -2415,6 +2463,6 @@ void AddRolledForward (const SAssetOp& Op, const RolledOp_D& Rolled, SAssetWrite
 
 std::filesystem::path GetCopyTempPath (const std::filesystem::path& Target, const SGuid& Id, size_t Step)
 {
-	return Target.parent_path() / FString::Format(".{}-{}.tmp", Id.ToString(), Step).ToPath();
+	return Target.parent_path() / FString::Format("{}{}.tmp", GetCopyTempPrefix(Id), Step).ToPath();
 }
 }

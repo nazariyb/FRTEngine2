@@ -2,10 +2,15 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
+#include <stop_token>
+#include <thread>
 #include <vector>
 
 #include "Assets/Vcs/VcsProvider.h"
@@ -25,9 +30,11 @@
  * (a submodule under Content/) is its own: git lists its gitlink and never a file below it, so committed facts and status
  * of those files are asked of a provider of that repository, made on first use, and its locks make this one busy.
  *
- * IsBusy, IsRewritingTree and the path getters only stat or read what Detect resolved: they spawn nothing and are safe on
- * the owner thread. Every other call that asks git blocks on a process, so it belongs on a worker. All are thread-safe after
- * Detect, which happens once, before the provider is shared.
+ * IsBusy, IsRewritingTree and the path getters only stat or read what Detect resolved: they spawn nothing. But a stat waits
+ * with the whole volume while that stands still, for a second and more, so a frame asks PeekBusy and PeekRewritingTree: a
+ * thread of this provider's own looks, for the nested ones too, and starts with the first peek. Every other call that asks
+ * git blocks on a process, so it belongs on a worker. All are thread-safe after Detect, which happens once, before the
+ * provider is shared.
  */
 namespace frt::assets
 {
@@ -44,6 +51,8 @@ public:
 	virtual bool Detect (const FString& MountRoot) override;
 	virtual bool IsBusy () const override;
 	virtual bool IsRewritingTree () const override;
+	[[nodiscard]] virtual std::optional<bool> PeekBusy (VcsMoment_T NotBefore = {}) const override;
+	[[nodiscard]] virtual std::optional<bool> PeekRewritingTree (VcsMoment_T NotBefore = {}) const override;
 	virtual SVcsResult CheckOut (std::span<const FString> Files) override;
 
 	virtual SVcsResult Add (std::span<const FString> Files) override
@@ -85,6 +94,11 @@ public:
 	// this long without a break logs one warning naming the file. It never deletes it: only a person knows no git is running.
 	static constexpr uint32 StaleLockWarningMs = 30000u;
 	void SetStaleLockWarningMsForTest (uint32 Ms) { LockWarningMs = Ms; }
+
+	// What a peek learned is good for this long from when it came.
+	static constexpr uint32 kPeekGoodMs = 250u;
+	// Runs on the peeks' thread before each look of it, as a drive that does not answer would.
+	void SetBeforePeekForTest (std::function<void()> Before);
 
 private:
 	// Which of the two locks git holds: none, one that rewrites the tree, or index.lock kept by a commit that waits for its
@@ -181,5 +195,32 @@ private:
 	mutable int64 StashListedAt = 0;   // the git dir's write time that they were listed at; 0: list again
 	mutable StashFile_D Stash;         // the last one whose process was seen alive
 	mutable uint64 StashSeenMs = 0u;
+
+
+	struct Seen_D
+	{
+		bool bBusy = false;
+		bool bRewriting = false;
+	};
+
+
+	struct Peeks_T
+	{
+		std::mutex Mutex;
+		std::condition_variable_any Changed;
+		bool bWanted = false;   // until the look that was asked for has ended
+		std::optional<Seen_D> Last;
+		VcsMoment_T BeganAt;   // the look that Last is of
+		VcsMoment_T CameAt;
+		std::optional<VcsMoment_T> OwedSince;   // the last peek got no answer
+		std::function<void()> BeforeForTest;
+		std::jthread Thread;
+	};
+
+
+	[[nodiscard]] std::optional<Seen_D> Peek (VcsMoment_T NotBefore) const;
+	void RunPeeks (const std::stop_token& Stop) const;
+
+	mutable Peeks_T Peeks;   // the last member: its thread ends before what it reads goes
 };
 }

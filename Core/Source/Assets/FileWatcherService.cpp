@@ -452,6 +452,13 @@ struct CFileWatcherService::SState
 	};
 
 
+	struct OwnPaths_D
+	{
+		std::shared_ptr<const OwnPaths_T> Paths;
+		uint64 Deadline = 0u;
+	};
+
+
 	// Flush's fence of one root: entries of Root seen no later than Time are told regardless of the
 	// windows. Also what Ingest records of every fence event it sees (Name: the file's name).
 	struct SFence
@@ -486,6 +493,9 @@ struct CFileWatcherService::SState
 
 	std::vector<SRemoval> Removals;
 	std::unordered_map<FString, SExpected, SStringHash, SStringEqual> Expected;
+	std::vector<OwnPaths_D> OwnPaths;   // ExpectPaths': few, an operation or a batch of repairs each
+	const FString OwnFenceMark = FString::Format("{}{}-", FString(FencePrefix), platform::GetCurrentProcessId());
+	const FString OwnTempMark = FString::Format(".{}-", platform::GetCurrentProcessId());
 	// Fence events by the root that reported them: a fence in a root that lies inside another is
 	// reported by both, and each root's own events are ordered only with each other.
 	std::vector<SFence> SeenFences;
@@ -495,13 +505,15 @@ struct CFileWatcherService::SState
 	std::vector<std::filesystem::path> EnabledOnlyUnder;
 	std::vector<std::filesystem::path> Mounts;   // AddMount's, normalized
 
-	TUniqueFunction<bool()> VcsBusy;
+	TUniqueFunction<std::optional<bool>()> VcsBusy;
 	bool bVcsBusy = false;
+	bool bVcsUnknown = false;   // the last answer was none
 	uint64 LastVcsPoll = 0u;
 
-	bool bHolding = false;        // a burst, an overflow or a busy VCS: everything waits for quiet
-	uint32 ActivityEvents = 0u;   // events since the last SettleMs pause
-	uint64 LastEventTime = 0u;
+	bool bHolding = false;          // a burst, an overflow or a busy VCS: everything waits for quiet
+	uint32 ActivityEvents = 0u;     // events since the last SettleMs pause, but our own (IsOwnWrite)
+	uint64 LastActivityTime = 0u;   // of the last of them
+	uint64 LastEventTime = 0u;      // of any
 
 	SFileWatcherStats Stats;
 	std::vector<platform::SFileEvent> EventBuffer;
@@ -987,6 +999,34 @@ struct CFileWatcherService::SState
 		LeftBehind.clear();
 	}
 
+	// Whether this process made the change of Path that was seen at Time: announced, or by its name a fence or the temporary
+	// file that a write goes through (".<name>.<pid>-<n>.tmp", Platform/FileSystem.h). What happened to Root itself (no Path:
+	// it was lost, or its events were) is nobody's own.
+	[[nodiscard]] bool IsOwnWrite (const SRoot& Root, FStringView Path, uint64 Time) const
+	{
+		if (Path.IsEmpty())
+		{
+			return false;
+		}
+		const FStringView name = GetName(Path);
+		if (name.StartsWith(OwnFenceMark.View())
+			|| (name.StartsWith(".") && name.EndsWith(".tmp")
+				&& name.Find(OwnTempMark.View()) != FStringView::NotFound))
+		{
+			return true;
+		}
+		if (Expected.empty() && OwnPaths.empty())
+		{
+			return false;
+		}
+		const FString key = MakeExpectedKey(MakeFullPath(Root, Path));
+		const auto expected = Expected.find(key);
+		return (expected != Expected.end() && Time < expected->second.Deadline)
+			|| std::ranges::any_of(
+				OwnPaths,
+				[&] (const OwnPaths_D& Own) { return Time < Own.Deadline && Own.Paths->Contains(key, name); });
+	}
+
 	// KnownDirectory: what the disk said the entry of an event of unknown type is (classified on the
 	// pool); nullopt asks it now where that is needed.
 	void Ingest (const platform::SFileEvent& Event, std::optional<bool> KnownDirectory)
@@ -1000,12 +1040,17 @@ struct CFileWatcherService::SState
 		SRoot& root = *rootIt->second;
 		const uint64 time = Event.Timestamp != 0u ? Event.Timestamp : platform::ReadTimestamp();
 
-		// Activity: more than BurstEvents events without a SettleMs pause is a VCS operation.
-		if (Elapsed(LastEventTime, time) > SettleTicks)
+		// Activity: more than BurstEvents events without a SettleMs pause is a VCS operation. Our own are none, however many
+		// and however long they go on.
+		if (!IsOwnWrite(root, Event.Path, time))
 		{
-			ActivityEvents = 0u;
+			if (Elapsed(LastActivityTime, time) > SettleTicks)
+			{
+				ActivityEvents = 0u;
+			}
+			++ActivityEvents;
+			LastActivityTime = time > LastActivityTime ? time : LastActivityTime;
 		}
-		++ActivityEvents;
 		LastEventTime = time > LastEventTime ? time : LastEventTime;
 		if (!bHolding && ActivityEvents > Settings.BurstEvents)
 		{
@@ -1572,10 +1617,16 @@ struct CFileWatcherService::SState
 	bool UpdateHold (uint64 Now, bool& OutReleaseAll)
 	{
 		OutReleaseAll = false;
-		if (VcsBusy && Elapsed(LastVcsPoll, Now) >= VcsPollTicks && HasPending())
+		if (VcsBusy && (bVcsUnknown || Elapsed(LastVcsPoll, Now) >= VcsPollTicks) && (bHolding || HasPending()))
 		{
 			LastVcsPoll = Now;
-			bVcsBusy = VcsBusy();
+			const std::optional<bool> busy = VcsBusy();
+			bVcsUnknown = !busy.has_value();
+			if (bVcsUnknown)
+			{
+				return true;
+			}
+			bVcsBusy = *busy;
 			if (bVcsBusy)
 			{
 				StartHolding();
@@ -1585,7 +1636,7 @@ struct CFileWatcherService::SState
 		{
 			return false;
 		}
-		if (bVcsBusy || Elapsed(LastEventTime, Now) < VcsSettleTicks)
+		if (bVcsBusy || Elapsed(LastActivityTime, Now) < VcsSettleTicks)
 		{
 			return true;
 		}
@@ -2460,6 +2511,7 @@ struct CFileWatcherService::SState
 		const uint64 now = platform::ReadTimestamp();
 		PollRoots(now);
 		std::erase_if(Expected, [now] (const auto& Item) { return Item.second.Deadline <= now; });
+		std::erase_if(OwnPaths, [now] (const OwnPaths_D& Own) { return Own.Deadline <= now; });
 		// The checks earlier Pumps sent to the pool, then what has settled since: one delivery. The cap
 		// counts both, and the checks still in flight: a slow pool holds changes back instead of
 		// piling them into one Pump.
@@ -2472,6 +2524,23 @@ struct CFileWatcherService::SState
 		Deliver(ready);
 	}
 };
+
+
+void OwnPaths_T::Add (const std::filesystem::path& Path)
+{
+	Keys.insert(MakeExpectedKey(Path));
+}
+
+void OwnPaths_T::AddNames (FString Prefix)
+{
+	Prefixes.push_back(std::move(Prefix));
+}
+
+bool OwnPaths_T::Contains (const FString& Key, FStringView Name) const
+{
+	return Keys.contains(Key)
+		|| std::ranges::any_of(Prefixes, [Name] (const FString& Prefix) { return Name.StartsWith(Prefix.View()); });
+}
 
 
 CFileWatcherService::CFileWatcherService (
@@ -2796,11 +2865,19 @@ void CFileWatcherService::ExpectWrite (
 	ExpectWrite(Path, hash::HashContent(Bytes), Bytes.size(), platform::MakeDeadline(TimeoutSeconds));
 }
 
-void CFileWatcherService::SetVcsBusyQuery (TUniqueFunction<bool()> IsBusy)
+void CFileWatcherService::ExpectPaths (std::shared_ptr<const OwnPaths_T> Paths, uint64 Deadline)
+{
+	State->CheckOwner();
+	std::erase_if(State->OwnPaths, [&] (const SState::OwnPaths_D& Own) { return Own.Paths == Paths; });
+	State->OwnPaths.push_back({ std::move(Paths), Deadline });
+}
+
+void CFileWatcherService::SetVcsBusyQuery (TUniqueFunction<std::optional<bool>()> IsBusy)
 {
 	State->CheckOwner();
 	State->VcsBusy = std::move(IsBusy);
 	State->bVcsBusy = false;
+	State->bVcsUnknown = false;
 }
 
 SFileWatcherStats CFileWatcherService::GetStats () const
