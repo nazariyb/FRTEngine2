@@ -608,6 +608,25 @@ TEST(PlanFilesTest, WhatLiesWhereTheOthersAreCopiedToStaysBesideItsOriginal)
 	}
 }
 
+// The question promises as many files as the outcome counts: one that is there already with the same bytes is not copied again.
+TEST(PlanFilesTest, TheQuestionOfACopyCountsNoFileThatIsThereAlready)
+{
+	FileWorld_T world("Скільки разом");
+	world.WriteProject();
+	world.WriteAsset("/Project/Модель/Бочка.gltf", MakeGltfText("Ящик.bin", "Обруч.png"), 7u);
+	world.WriteAsset("/Project/Модель/Обруч.png", MakePngText(21u), 8u);
+	world.Tree.Write("/Project/Нове/Ящик.bin", "1234");
+	world.Open();
+	SAssetCommand copy = MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(7u, "/Project/Нове/Бочка.gltf") });
+	const AssetCommandPlan_D asked = world.Plan(copy);
+	EXPECT_EQ(asked.LeftBehind, std::vector<FString> { "/Project/Модель/Обруч.png" });
+	EXPECT_EQ(asked.GoAlong, std::vector<FString> { "/Project/Модель/Обруч.png" });
+	copy.Options.bMoveTogether = true;
+	const AssetCommandOutcome_D outcome = world.Do(copy);
+	EXPECT_TRUE(outcome.Text.Contains("1 more file is copied from '/Project/Модель' to '/Project/Нове'"))
+		<< outcome.Text.CStr();
+}
+
 // What a model names beside its folder, as "../Спільне/Дуб.png", keeps its place to the copy, as it does in a move.
 TEST(PlanFilesTest, WhatIsCopiedTogetherKeepsItsPlacesToEachOther)
 {

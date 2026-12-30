@@ -3069,8 +3069,8 @@ private:
 	// the copy gets its own. What has the name there already stays as it is, and FindLeftBehind says whether it will do.
 	void AddCompanions ()
 	{
-		ChosenCopies = Copies.size();
-		for (size_t index = 0u; index < ChosenCopies; ++index)
+		const size_t chosen = Copies.size();
+		for (size_t index = 0u; index < chosen; ++index)
 		{
 			const Copy_D copy = Copies[index];
 			const FStringView folder = GetMountPathParent(copy.From);
@@ -3651,19 +3651,21 @@ private:
 		SortUses();
 		if (!Command.Options.bMoveTogether && !Out.LeftBehind.empty())
 		{
-			// Counted from what was chosen, as TakeUsedAlong counts, so that the question and the outcome say the same number.
-			std::vector<FString> files;
-			for (const Copy_D& copy : std::span(Copies).first(ChosenCopies))
+			// What TakeUsedAlong would take, so that the question and the outcome say the same number.
+			Along_D along;
+			FString subject;
+			if (FindAlong(along, subject).IsEmpty())
 			{
-				files.push_back(copy.From);
+				for (auto& [from, to] : along.Files)
+				{
+					Out.GoAlong.push_back(std::move(from));
+				}
 			}
-			Out.GoAlong = FindUsed(std::move(files));
 		}
 	}
 
 	std::vector<std::pair<Item_D, AssetCommandItem_D>> Roots;
 	std::vector<Copy_D> Copies;
-	size_t ChosenCopies = 0u;   // the first of Copies: without the files that come along in any case
 	std::vector<FString> NewFolders;
 	std::vector<ReferenceChange_D> Changes;   // from each original to its copy
 	std::map<SGuid, const Copy_D*> CopyOf;    // by the original's GUID
