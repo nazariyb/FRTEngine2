@@ -325,13 +325,19 @@ private:
 		const std::function<void(const SAssetOp&)>& OnBegin,
 		SAssetWriteReport& OutReport,
 		FString* OutError);
-	[[nodiscard]] FString DescribeUndone (const SAssetOp& Op, const std::vector<bool>& Done) const;
+	[[nodiscard]] FString DescribeUndone (
+		const SAssetOp& Op,
+		const std::vector<bool>& Done,
+		bool* bOutCompared = nullptr) const;
 	// Of an op that waits for a person because of Why, which DescribeUndone has said: once, whether the VCS has files of it put
-	// away. Then the log keeps that as the reason, with numbers. Returns the reason.
+	// away. Then the log keeps that as the reason, with numbers. It keeps Why where files were compared for the reason
+	// (bCompared: by DescribeUndone), which may be gigabytes: no later start does that again, and the op waits also when
+	// somebody has put them back since. Not when this process ends meanwhile. Returns the reason.
 	[[nodiscard]] FString LookInStash (
 		const SAssetOp& Op,
 		const std::vector<bool>& Done,
 		FString Why,
+		bool bCompared,
 		uint32 LongestWaitMs,
 		SAssetWriteReport& OutReport);
 	[[nodiscard]] SVcsResult Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& Report, uint32 LongestWaitMs = ~0u);

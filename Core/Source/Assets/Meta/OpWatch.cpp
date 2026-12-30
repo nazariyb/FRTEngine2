@@ -313,8 +313,8 @@ FString OpWatch_T::PutBackOfEarlierRun (const std::vector<bool>& Done)
 		}
 	}
 	const std::vector<size_t> missing = FindMissing();
-	FString why = std::ranges::any_of(missing, [this] (size_t Step) { return HasLastBytes(Step); })
-		? BringBackAtRest(false)
+	FString why = bCutShort ? FString("this process ends")
+		: std::ranges::any_of(missing, [this] (size_t Step) { return HasLastBytes(Step); }) ? BringBackAtRest(false)
 		: FString();
 	// That was for the search. The steps run anew: a file that one moves again is watched until another one writes over it.
 	for (size_t index = 0u; index < Steps.size(); ++index)
@@ -350,6 +350,11 @@ void OpWatch_T::FindLost (const std::vector<bool>& Done, uint32 LongestMs)
 	AnswerUntilMs = LongestMs != ~0u ? GetClockMs() + LongestMs : AnswerUntilMs;
 	TakeNotes(Done);
 	Gone = FindMissing();
+	if (bCutShort)
+	{
+		Gone.clear();
+		return;
+	}
 	PutAway = FindPutAway(Gone);
 	std::erase_if(Gone, [this] (size_t Step)
 	{
@@ -449,6 +454,7 @@ bool OpWatch_T::HasLastBytesAtOldPlace (size_t Step, const platform::SFileStat& 
 	}
 	// The second name first: the file may have been saved after the operation was planned.
 	const hash::SContentHash& planned = Steps[Step].Step->Hash;
+	bCompared = true;
 	const bool bSame = named.has_value()
 		? HaveSameBytes(Steps[Step].From, name)
 		: !planned.IsValid() || HashFileStable(Steps[Step].From) == planned;
@@ -459,6 +465,7 @@ bool OpWatch_T::HasLastBytesAtOldPlace (size_t Step, const platform::SFileStat& 
 /**
  * Of a Move that nobody has noted, a file at the old place that is another one than the second name's may be what somebody has
  * saved since. Then it is his, and the older one is no loss. Only one that is as the VCS has it was put there by the VCS.
+ * The files may be large: when nobody waits any longer, no other one is read (bCutShort).
  */
 void OpWatch_T::MarkReplaced (IVcsProvider& Provider)
 {
@@ -476,8 +483,16 @@ void OpWatch_T::MarkReplaced (IVcsProvider& Provider)
 		const std::optional<platform::SFileStat> from =
 			state.bWrittenOver || StatFile(step.To).has_value() ? std::nullopt : StatFile(step.From);
 		const bool bMoved = state.bDone || state.bNoted;
-		if (!from.has_value() || (!bMoved && !StatFile(GetSecondName(index)).has_value())
-			|| HasLastBytesAtOldPlace(index, *from))
+		if (!from.has_value() || (!bMoved && !StatFile(GetSecondName(index)).has_value()))
+		{
+			continue;
+		}
+		if (IsEnding() || GetClockMs() >= AnswerUntilMs)
+		{
+			bCutShort = true;
+			return;
+		}
+		if (HasLastBytesAtOldPlace(index, *from))
 		{
 			continue;
 		}

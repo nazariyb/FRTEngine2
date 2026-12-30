@@ -61,13 +61,17 @@ FString GetPath (FStringView Folder, uint32 File)
 }
 
 
-// A file that another program has open: it can be read, but neither moved nor deleted. With text: written into, and closed.
+// A file that another program has open: it can be read, unless Share says otherwise, but neither moved nor deleted. With text:
+// written into, and closed.
 class HeldFile_T
 {
 public:
-	explicit HeldFile_T (const std::filesystem::path& Path, std::optional<FStringView> Text = std::nullopt)
+	explicit HeldFile_T (
+		const std::filesystem::path& Path,
+		std::optional<FStringView> Text = std::nullopt,
+		DWORD Share = FILE_SHARE_READ)
 		: Handle(CreateFileW(
-			Path.c_str(), Text.has_value() ? GENERIC_WRITE : GENERIC_READ, FILE_SHARE_READ, nullptr,
+			Path.c_str(), Text.has_value() ? GENERIC_WRITE : GENERIC_READ, Share, nullptr,
 			Text.has_value() ? TRUNCATE_EXISTING : OPEN_EXISTING, 0u, nullptr))
 	{
 		EXPECT_NE(Handle, INVALID_HANDLE_VALUE);
@@ -2478,6 +2482,97 @@ TEST_F(OpWatchTest_T, AStartAsksForTheStashOnlyOnce)
 	SAssetWriteReport started;
 	EXPECT_TRUE(Tree->Writer->FinishByItself(started));
 	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+}
+
+// The files that are back at their old place are compared with what had moved, which may be gigabytes, on the main thread.
+TEST_F(OpWatchTest_T, OnlyTheFirstStartComparesTheFilesOfAnUnfinishedMove)
+{
+	for (const bool bOlder : { false, true })
+	{
+		SCOPED_TRACE(bOlder);
+		SetBack();
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+		Tree->Writer->SetStopAfterStepForTest(4u);
+		EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+		for (uint32 file = 0u; file < 4u; ++file)
+		{
+			Take("BulkA", file, false);
+			Tree->Write(GetPath("Bulk", file), bOlder ? GetOlderText(file) : GetText(file));
+		}
+		const FStringView why = bOlder
+			? "files that it had moved are gone, with other versions at their old place, and \"Retry\" and \"Abandon\" both "
+				"bring back those that are nowhere else"
+			: "the files that it had moved are back at their old place";
+		uint32 questions = 0u;
+		Provider.OnAsk = [&questions] (const std::function<bool()>&) { ++questions; };
+		{
+			std::vector<std::unique_ptr<HeldFile_T>> held;
+			for (uint32 start = 0u; start < 3u; ++start)
+			{
+				SCOPED_TRACE(start);
+				Tree->Writer = Tree->MakeWriter(true, &Provider);
+				SAssetWriteReport started;
+				FString error;
+				EXPECT_FALSE(Tree->Writer->FinishByItself(started, &error));
+				EXPECT_EQ(error, why);
+				EXPECT_TRUE(started.bAsksPerson);
+				EXPECT_EQ(Tree->MakeWriter(false)->GetWhyItWaits(), why);
+				for (uint32 file = 0u; file < 4u && start == 0u; ++file)   // from now on nobody can read them
+				{
+					held.push_back(std::make_unique<HeldFile_T>(Tree->Abs(GetPath("Bulk", file)), std::nullopt, 0u));
+				}
+			}
+		}
+		EXPECT_EQ(questions, bOlder ? 1u : 0u) << "nothing is missing where the files are back";
+		SAssetWriteReport retried;
+		FString error;
+		EXPECT_TRUE(Tree->Writer->RollForward(retried, &error)) << error.CStr();
+		EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+	}
+}
+
+// A start waits for a moment only. It says what it knows by then, and keeps it; whoever retries hears of the stash.
+TEST_F(OpWatchTest_T, AStartWhoseTimeIsUpKeepsItsReasonWithoutNumbers)
+{
+	for (const bool bCloses : { false, true })
+	{
+		SCOPED_TRACE(bCloses);
+		SetBack();
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+		Tree->Writer->SetStopAfterStepForTest(4u);
+		EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+		for (uint32 file = 0u; file < 4u; ++file)
+		{
+			Take("BulkA", file, true);
+			Tree->Write(GetPath("Bulk", file), GetOlderText(file));
+		}
+		uint32 questions = 0u;
+		Provider.OnAsk = [&questions] (const std::function<bool()>&) { ++questions; };
+		std::atomic<bool> bEndsWaits = bCloses;
+		Tree->Writer = Tree->MakeWriter(true, &Provider, nullptr, &bEndsWaits);
+		const FStringView why =
+			"files that it had moved are gone, with other versions at their old place, and \"Retry\" and \"Abandon\" both "
+			"bring back those that are nowhere else";
+		SAssetWriteReport started;
+		FString error;
+		EXPECT_FALSE(Tree->Writer->FinishByItself(started, &error, bCloses ? ~0u : 0u));
+		EXPECT_EQ(error, why);
+		EXPECT_EQ(questions, 0u) << "it had no time to look at the files";
+
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+		EXPECT_FALSE(Tree->Writer->FinishByItself(started, &error));
+		EXPECT_EQ(
+			error,
+			bCloses
+				? "files that it had moved are gone, with other versions at their old place. 0 of 8 files are in BulkA, 4 are "
+					"in Git's stash"
+				: why);
+		EXPECT_EQ(questions, bCloses ? 1u : 0u) << "a process that ends keeps nothing";
+		EXPECT_FALSE(Tree->Writer->RollForward(started, &error));
+		EXPECT_EQ(error, "4 of 8 files are in Git's stash: take them out first (git stash pop), then retry");
+		SOpJournalEntry left;
+		EXPECT_TRUE(Tree->Writer->Abandon(left, started, &error)) << error.CStr();
+	}
 }
 
 // What the stash holds would be left out of a move that goes on, and come back at its old place afterwards.

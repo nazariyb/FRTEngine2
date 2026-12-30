@@ -152,9 +152,13 @@ public:
 
 
 	[[nodiscard]] WatchStop_E GetStop () const noexcept { return Stopped; }
-	// This process ends or the time was up, and the VCS has not said yet which of the missing files it has: nothing was put
-	// back, and the lists of steps say nothing.
+	// This process ends or the time was up, before all files were looked at or before the VCS has said which of the missing ones
+	// it has: nothing was put back, and the lists of steps say nothing.
 	[[nodiscard]] bool WasCutShort () const noexcept { return bCutShort; }
+	// Nobody waits for anything any more.
+	[[nodiscard]] bool IsEnding () const;
+	// Files were compared by their bytes, which may take long.
+	[[nodiscard]] bool HasCompared () const noexcept { return bCompared; }
 	// The lifecycle makes what gets lost again.
 	[[nodiscard]] bool IsOfNewMetasOnly () const noexcept { return bMetasOnly; }
 	[[nodiscard]] uint32 GetWaitedMs () const noexcept { return static_cast<uint32>(WaitedMs); }
@@ -231,7 +235,6 @@ private:
 	};
 
 
-	[[nodiscard]] bool IsEnding () const;
 	[[nodiscard]] std::vector<FString> ListPlaces (const IVcsProvider& Provider) const;
 	[[nodiscard]] Seen_D* FindSeen (size_t Step);
 	[[nodiscard]] bool Settle (Seen_D& Seen, bool bAtEnd);
@@ -304,7 +307,7 @@ private:
 	const std::atomic<bool>* bEndsWaits = nullptr;
 	uint32 LongestWaitMs = ~0u;
 	uint64 WaitedMs = 0u;
-	uint64 AnswerUntilMs = ~uint64(0u);     // by the clock: for the VCS to say what it has put away
+	uint64 AnswerUntilMs = ~uint64(0u);     // by the clock: to compare the files, and for the VCS to say what it has put away
 	std::optional<bool> bCanLink;           // not asked yet: none
 	platform::SFileIdentity UndoIdentity;   // of a file in UndoFolder: only its volume has a second name there
 	WatchStop_E Stopped = WatchStop_E::No;
@@ -313,6 +316,7 @@ private:
 	FString WhyNotBack;         // of the first file that BringBack could not give its place
 	bool bCameToRest = false;   // when what was lost was put back: nothing takes it again
 	bool bLooked = false;
+	bool bCompared = false;
 	bool bCutShort = false;
 	std::vector<size_t> PutBack;
 	std::vector<size_t> PutAway;

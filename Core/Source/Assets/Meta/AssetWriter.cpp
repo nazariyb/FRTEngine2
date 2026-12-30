@@ -2302,9 +2302,13 @@ constexpr FStringView kBothBringBack = ", and \"Retry\" and \"Abandon\" both bri
  * has to know that; an older state of it may be at its old place. Empty for none. A file that somebody has written into since,
  * or made under a name that the op has left, is neither: the op's work is still there. Nor is anything of an op of new metas
  * alone: nobody has to decide about those, and what is gone is made again where its file is still there.
+ * bOutCompared: files had to be compared by their bytes to find that out. For one that is gone none is read.
  */
-FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool>& Done) const
+FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool>& Done, bool* bOutCompared) const
 {
+	bool bUnused = false;
+	bool& bCompared = bOutCompared != nullptr ? *bOutCompared : bUnused;
+	bCompared = false;
 	if (std::ranges::all_of(Op.Steps, MakesNewMeta))
 	{
 		return {};
@@ -2315,7 +2319,7 @@ FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool
 		return Hash.IsValid() && hashes.Compare(Path, Hash) == FileContent_E::Same;
 	};
 	const std::filesystem::path undoFolder = GetUndoFolder(Desc.OwnerRoot, Op.Id);
-	bool bReplaced = false;
+	std::vector<std::pair<std::filesystem::path, std::filesystem::path>> back;   // at its old place, and its second name
 	for (size_t index = 0u; index < Op.Steps.size() && HasFolder(undoFolder); ++index)
 	{
 		const SAssetOpStep& step = Op.Steps[index];
@@ -2332,9 +2336,13 @@ FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool
 		{
 			return "files that it had moved are gone" + kBothBringBack;
 		}
-		bReplaced = bReplaced || (index < Done.size() && Done[index] && !HaveSameBytes(path, name));
+		if (index < Done.size() && Done[index])
+		{
+			back.emplace_back(path, name);
+		}
 	}
-	if (bReplaced)
+	bCompared = !back.empty();
+	if (std::ranges::any_of(back, [] (const auto& File) { return !HaveSameBytes(File.first, File.second); }))
 	{
 		return "files that it had moved are gone, with other versions at their old place" + kBothBringBack;
 	}
@@ -2357,10 +2365,12 @@ FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool
 					? IsSpelledOnDisk(path)
 					: Exists(path) && (!Exists(to) || holds(path, step.Hash)))
 				{
+					bCompared = bCompared || (Exists(to) && !IsCaseOnly(step.Path, step.ToPath));
 					return "the files that it had moved are back at their old place";
 				}
 				if (!Exists(to))
 				{
+					bCompared = false;
 					return "files that it had moved are gone";
 				}
 				break;
@@ -2374,11 +2384,13 @@ FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool
 					const bool bComesBack = bTwo
 						? Exists(GetSecondNamePath(undoFolder, index))
 						: provider->Look().Stamp != 0u || HasSecondNames(undoFolder);
+					bCompared = false;
 					return "files that it had written are gone" + (bComesBack ? kBothBringBack : FStringView());
 				}
 				const hash::SContentHash written = bTwo ? step.Hash : hash::HashContent(step.Bytes);
 				if (step.Prior == EAssetOpPrior::Holds && step.PriorHash != written && holds(target, step.PriorHash))
 				{
+					bCompared = true;
 					return "the files that it had written are as they were before";
 				}
 				break;
@@ -2386,6 +2398,7 @@ FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool
 			case EAssetOpStep::Trash:
 				if (Exists(path) && (!step.Hash.IsValid() || holds(path, step.Hash)))
 				{
+					bCompared = bCompared || step.Hash.IsValid();
 					return "the files that it had deleted are back";
 				}
 				break;
@@ -2400,6 +2413,7 @@ FString CAssetWriter::LookInStash (
 	const SAssetOp& Op,
 	const std::vector<bool>& Done,
 	FString Why,
+	bool bCompared,
 	uint32 LongestWaitMs,
 	SAssetWriteReport& OutReport)
 {
@@ -2407,19 +2421,28 @@ FString CAssetWriter::LookInStash (
 	{
 		return Why;
 	}
+	const auto keep = [this, &Op, &Why, &bCompared]
+	{
+		if (bCompared)
+		{
+			(void)Journal.Hold(Op.Id, Why, false);   // or the next start compares them again
+		}
+		return Why;
+	};
 	OpWatch_T watch(ListWatched(Op), GetUndoFolder(Desc.OwnerRoot, Op.Id), Journal.GetPath(), Desc.bEndsWaits);
 	const auto began = std::chrono::steady_clock::now();
 	watch.FindLost(Done, LongestWaitMs);
 	OutReport.WaitedMs = static_cast<uint32>(
 		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count());
+	bCompared = bCompared || watch.HasCompared();
 	if (watch.WasCutShort())
 	{
-		return Why;
+		return watch.IsEnding() ? Why : keep();
 	}
 	AskedStashFor = Op.Id;
 	if (watch.GetPutAway().empty())
 	{
-		return Why;
+		return keep();
 	}
 	VcsStop_D stop;
 	stop.Vcs = FString(watch.GetProvider(watch.GetPutAway().front())->GetName());
@@ -2586,10 +2609,11 @@ bool CAssetWriter::FinishLogged (
 	{
 		// What is gone is not put back here. A command of the VCS may have taken it, or a person who has tidied up, and nobody
 		// can tell the one from the other: every start and every op that wants to write comes here, and would bring it back.
-		FString why = !contents.Held.IsEmpty() ? contents.Held : DescribeUndone(entry.Op, contents.Done);
+		bool bCompared = false;
+		FString why = !contents.Held.IsEmpty() ? contents.Held : DescribeUndone(entry.Op, contents.Done, &bCompared);
 		if (contents.Held.IsEmpty() && !why.IsEmpty())
 		{
-			why = LookInStash(entry.Op, contents.Done, std::move(why), LongestWaitMs, OutReport);
+			why = LookInStash(entry.Op, contents.Done, std::move(why), bCompared, LongestWaitMs, OutReport);
 		}
 		if (!why.IsEmpty())
 		{
