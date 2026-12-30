@@ -25,6 +25,7 @@ namespace
 {
 constexpr double kNoticeSeconds = 8.0;    // as long as the line about a command that went well
 constexpr double kMadePatience = 2.0;     // for what a command made to come into the view
+constexpr double kGonePatience = 60.0;    // for what one deleted to go out of it: a slow drive is asked for all of it first
 constexpr double kMoveSeconds = 10.0;     // for the folders that a command moved, which may have many files
 constexpr double kTargetSeconds = 0.25;   // how old an answer about many assets may be
 constexpr size_t kFewTargets = 64u;       // so many are looked at in every frame
@@ -668,6 +669,7 @@ void AssetBrowser_T::DoFor (
 					AfterDeleted = Pane.FindNeighbour(Deleted);
 					DeletedAfter = LastTicket;
 					DeletedSince = ImGui::GetTime();
+					bDeletedDone = false;
 				}
 				Run(std::move(*command), Host);
 			}
@@ -807,6 +809,7 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 	}
 
 	bool bAtWork = false;
+	bool bFailed = false;
 	std::erase_if(Watched, [&] (CommandWatch_D& Watch)
 	{
 		if (Watch.bEnded)
@@ -826,10 +829,10 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 			bAtWork = true;
 			return false;
 		}
-		// They stay, and when somebody else deletes them later, nothing is selected in their place.
-		if (outcome.State != Applied && Watch.Ticket > DeletedAfter)
+		if (Watch.Ticket > DeletedAfter)
 		{
-			Deleted.clear();
+			bFailed = bFailed || outcome.State != Applied;
+			bDeletedDone = bDeletedDone || (outcome.State == Applied && !outcome.Text.IsEmpty());   // and it was no plan
 		}
 		// A plan that was made says nothing. Of a command that was at work when the browser refused something, only what
 		// went wrong is worth more than the reason of that.
@@ -867,9 +870,11 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 	{
 		awaited.Since = bAtWork || bAsked ? now : awaited.Since;
 	}
-	// Nobody answered yes, or what was deleted is there again.
+	// They stay, and when somebody else deletes them later, nothing is selected in their place: the deletion was refused (while
+	// something is asked or at work it may have been another command), nobody answered yes, or they are there again.
 	DeletedSince = bAtWork || bAsked ? now : DeletedSince;
-	if (now - DeletedSince > kMadePatience)
+	if ((bFailed && !bDeletedDone && !bAtWork && !bAsked)
+		|| now - DeletedSince > (bDeletedDone ? kGonePatience : kMadePatience))
 	{
 		Deleted.clear();
 	}

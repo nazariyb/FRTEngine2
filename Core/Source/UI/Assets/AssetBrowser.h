@@ -327,6 +327,7 @@ private:
 	assets::SelectionEntry_D AfterDeleted;           // which is selected then
 	uint64 DeletedAfter = 0u;                        // the last ticket that was given before that was asked for
 	double DeletedSince = 0.0;                       // since when nothing has been asked and no command been at work for it
+	bool bDeletedDone = false;                       // a command went well since: the view may hear of it much later
 	Notice_D Notice;
 
 	// ---- the targets of the menus and keys, as long as nothing changes ----

@@ -747,6 +747,33 @@ TEST(AssetBrowserTest, ADeletionThatDoesNotHappenSelectsNothingLater)
 	}
 }
 
+// The files are gone long before the view knows it, when the drive takes its time or much else is read first. Nor does the end of
+// another command say anything of a deletion that waits for its turn. (Fails when a deletion that was done is given up like one
+// that nobody confirmed, and when any refusal is taken for its own.)
+TEST(AssetBrowserTest, TheNextOneIsSelectedHoweverLateTheViewHearsOfTheDeletion)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.GoTo(kImages);
+	const Names_T names = world.Listed();
+	ASSERT_EQ(names.size(), 4u);
+	world.ClickOn(world.TileAt(kRock10));
+	world.bHoldCommands = true;
+	world.bHoldFiles = true;
+	world.Do(BrowserAction_E::Delete);
+	world.Run(3u);
+	// A save, which waits for no other command.
+	world.Outcomes.push_back({ .State = AssetCommandState_E::Refused, .Text = "Not saved." });
+	world.Run(3u);
+	world.Outcomes.pop_back();
+	world.Finish();
+	world.Run(500u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { "Rock10" })) << "nobody has looked yet";
+	world.ReadFiles();
+	world.Run(30u);
+	EXPECT_EQ(world.SelectedNames(), (Names_T { names[2] }));
+}
+
 TEST(AssetBrowserTest, ADragMovesAndWithCtrlItCopies)
 {
 	FRT_TEST_MEMORY_POOL();
