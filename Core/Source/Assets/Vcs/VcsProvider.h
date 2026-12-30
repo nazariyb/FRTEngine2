@@ -77,6 +77,9 @@ struct SVcsMove
 };
 
 
+using VcsMoment_T = std::chrono::steady_clock::time_point;
+
+
 // What a command of the VCS that somebody runs beside us does to the tree, as far as its own files tell.
 enum class VcsActivity_E : uint8
 {
@@ -148,8 +151,13 @@ public:
 
 	// The same two for the thread that draws the frames, which must not wait for the drive: nullopt while it is not known,
 	// and then it is soon. Whoever holds something back takes that for busy and asks again; nothing is refused for it.
-	[[nodiscard]] virtual std::optional<bool> PeekBusy () const { return IsBusy(); }
-	[[nodiscard]] virtual std::optional<bool> PeekRewritingTree () const { return IsRewritingTree(); }
+	// NotBefore: what was seen earlier is no answer, for whoever asks once more to learn what has happened since.
+	[[nodiscard]] virtual std::optional<bool> PeekBusy (VcsMoment_T /*NotBefore*/ = {}) const { return IsBusy(); }
+
+	[[nodiscard]] virtual std::optional<bool> PeekRewritingTree (VcsMoment_T /*NotBefore*/ = {}) const
+	{
+		return IsRewritingTree();
+	}
 
 	// For an operation that goes on while somebody runs a command of the VCS. Stats, as IsRewritingTree.
 	[[nodiscard]] virtual VcsLook_D Look () const { return {}; }

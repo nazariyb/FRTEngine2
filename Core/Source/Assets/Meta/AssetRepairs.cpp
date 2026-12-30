@@ -2154,8 +2154,8 @@ struct CAssetRepairs::SImpl
 
 	// The provider of a mount this process repairs is busy (edit [56]: a repair waits for its own mount's VCS). Another
 	// mount's never holds it: a read-only /Engine whose checkout is mid-rebase is no reason to leave a project's new file
-	// without its meta. nullopt: it is not known yet (never where bWaitsForVcs).
-	[[nodiscard]] std::optional<bool> IsAnyBusy () const
+	// without its meta. nullopt: it is not known yet (never where bWaitsForVcs). NotBefore: IVcsProvider::PeekBusy's.
+	[[nodiscard]] std::optional<bool> IsAnyBusy (VcsMoment_T NotBefore = {}) const
 	{
 		bool bKnown = true;
 		for (size_t i = 0u; i < Providers.size(); ++i)
@@ -2164,7 +2164,7 @@ struct CAssetRepairs::SImpl
 			{
 				continue;
 			}
-			const std::optional<bool> busy = bWaitsForVcs ? Providers[i]->IsBusy() : Providers[i]->PeekBusy();
+			const std::optional<bool> busy = bWaitsForVcs ? Providers[i]->IsBusy() : Providers[i]->PeekBusy(NotBefore);
 			if (busy.value_or(false))
 			{
 				return true;
@@ -2573,6 +2573,8 @@ struct CAssetRepairs::SImpl
 
 	// Twice for each job that writes: before it starts, for as long as its longest copy may take, and when it has ended, for
 	// as long as the watcher needs to tell of it. The second replaces the first, so an op that did not run hides nothing.
+	// With them goes what an op of this process has left undone, since every job first finishes what stands in the journal: a
+	// retry, the next op, a repair.
 	void ExpectWrites (const Announced_D& Announced, double Seconds) const
 	{
 		if (Desc.Watcher == nullptr || !Desc.Watcher->IsEnabled())
@@ -2580,11 +2582,22 @@ struct CAssetRepairs::SImpl
 			return;
 		}
 		const uint64 deadline = platform::MakeDeadline(Seconds);
-		for (const ExpectedWrite_D& write : Announced.Writes)
+		const auto expect = [&] (const Announced_D& Job)
 		{
-			Desc.Watcher->ExpectWrite(write.Path, write.Hash, write.Size, deadline);
+			for (const ExpectedWrite_D& write : Job.Writes)
+			{
+				Desc.Watcher->ExpectWrite(write.Path, write.Hash, write.Size, deadline);
+			}
+			Desc.Watcher->ExpectPaths(Job.Paths, deadline);
+		};
+		for (const SRoot& root : Roots)
+		{
+			if (root.Left != nullptr)
+			{
+				expect(root.Left->Announced);
+			}
 		}
-		Desc.Watcher->ExpectPaths(Announced.Paths, deadline);
+		expect(Announced);
 	}
 
 	// ---- Jobs ----
@@ -2620,6 +2633,7 @@ struct CAssetRepairs::SImpl
 			ApplyCycle(*output, output->RunMounts, {});
 			if (!output->Ops.empty() && !output->bHeld)
 			{
+				OpsPlannedAt = VcsMoment_T::clock::now();
 				StartOps(std::move(output->Ops));
 			}
 		});
@@ -2636,8 +2650,9 @@ struct CAssetRepairs::SImpl
 		{
 			return;
 		}
-		// Asked once more right before the writes start (edit [30]): the proposals wait, and are made again once it ends.
-		const std::optional<bool> busy = Lifecycle.Settings.bWaitForVcs ? IsAnyBusy() : false;
+		// Asked once more right before the writes start (edit [30]): the proposals wait, and are made again once it ends. What
+		// was seen for the plan does not answer that: a merge that stopped at a conflict may have come since.
+		const std::optional<bool> busy = Lifecycle.Settings.bWaitForVcs ? IsAnyBusy(OpsPlannedAt) : false;
 		const bool bBusy = busy.value_or(false);
 		if (bBusy || IsWatcherHolding())
 		{
@@ -2732,9 +2747,9 @@ struct CAssetRepairs::SImpl
 	{
 		QueuedKind_E Kind = QueuedKind_E::Op;
 		AssetOpRequest_D Request;
-		SGuid Unfinished;                                                        // Retry and Abandon: the op that is meant
-		std::shared_ptr<OwnPaths_T> OwnPaths = std::make_shared<OwnPaths_T>();   // Op: what its last run changes
-		AssetOpOutcome_D Outcome;                                                // grows with each run
+		SGuid Unfinished;           // Retry and Abandon: the op that is meant
+		Announced_D Announced;      // Op: what its last run changes
+		AssetOpOutcome_D Outcome;   // grows with each run
 		uint8 Root = NoRoot;
 		bool bDropped = false;                   // DropOps while its op was being made
 		std::shared_ptr<const LeftOp_D> Facts;   // Unfinished: what its end needs
@@ -2797,13 +2812,7 @@ struct CAssetRepairs::SImpl
 					EndActiveOp(AssetOpState_E::Refused);
 					continue;
 				}
-				Announced_D announced;
-				if (const std::shared_ptr<QueuedOp_T>& left = Roots[ActiveOp->Root].Left; left != nullptr)
-				{
-					announced.Paths = left->OwnPaths;   // known, since this process began the op
-				}
-				ExpectWrites(announced, kWriteDeadlineSeconds);
-				StartQueuedRun(std::move(announced));
+				StartQueuedRun();
 				return;
 			}
 			if (MadeWrites.has_value())
@@ -2926,14 +2935,14 @@ struct CAssetRepairs::SImpl
 			}
 			return;
 		}
-		op->OwnPaths = writes.Paths;
-		ExpectWrites(writes, kWriteDeadlineSeconds);
-		StartQueuedRun(std::move(writes));
+		op->Announced = std::move(writes);
+		StartQueuedRun();
 	}
 
 	// The op that was made, or a retry or an abandoning.
-	void StartQueuedRun (Announced_D&& Announced)
+	void StartQueuedRun ()
 	{
+		ExpectWrites(ActiveOp->Announced, kWriteDeadlineSeconds);
 		bWorking = true;
 		bRunning = true;
 		auto run = std::make_shared<QueuedRun_D>();
@@ -2949,11 +2958,11 @@ struct CAssetRepairs::SImpl
 				case QueuedKind_E::Retry: *run = RetryUnfinished(writers, op->Root, op->Unfinished); break;
 				case QueuedKind_E::Abandon: *run = AbandonUnfinished(writers, op->Root, op->Unfinished); break;
 			}
-		}, [this, run, announced = std::move(Announced)] ()
+		}, [this, run, op = ActiveOp] ()
 		{
 			bWorking = false;
 			bRunning = false;
-			ExpectWrites(announced, kWrittenDeadlineSeconds);
+			ExpectWrites(op->Announced, kWrittenDeadlineSeconds);
 			OnRun(*run);
 		});
 	}
@@ -3497,6 +3506,7 @@ struct CAssetRepairs::SImpl
 	uint64 Changes = 0u;
 
 	std::vector<SPlannedOp> OpsToStart;   // repairs that wait only for an answer of the VCS
+	VcsMoment_T OpsPlannedAt;             // when their plan was ready
 
 	std::vector<FString> PendingEvents;
 	TStringMap<uint64> Events;

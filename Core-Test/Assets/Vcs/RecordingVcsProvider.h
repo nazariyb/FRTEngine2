@@ -57,13 +57,13 @@ public:
 		return bRewriting;
 	}
 
-	[[nodiscard]] virtual std::optional<bool> PeekBusy () const override
+	[[nodiscard]] virtual std::optional<bool> PeekBusy (assets::VcsMoment_T /*NotBefore*/ = {}) const override
 	{
 		const std::lock_guard lock(Mutex);
 		return bUnknown ? std::nullopt : std::optional(bBusy);
 	}
 
-	[[nodiscard]] virtual std::optional<bool> PeekRewritingTree () const override
+	[[nodiscard]] virtual std::optional<bool> PeekRewritingTree (assets::VcsMoment_T /*NotBefore*/ = {}) const override
 	{
 		const std::lock_guard lock(Mutex);
 		return bUnknown ? std::nullopt : std::optional(bRewriting);

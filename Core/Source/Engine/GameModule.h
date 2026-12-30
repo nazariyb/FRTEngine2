@@ -1,7 +1,9 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "Core.h"
@@ -340,6 +342,8 @@ public:
 	// waited for and forgotten. Owner thread, as TakeNewerBuild, which says once that a look found a newer build.
 	void LookForNewerBuild (bool bNow = false);
 	[[nodiscard]] bool TakeNewerBuild ();
+	// Runs where a look runs, right before it asks for the files.
+	void SetBeforeBuildLookForTest (std::function<void()> Before) { BeforeBuildLookForTest = std::move(Before); }
 	// FRT_WITH_GAME_HOT_RELOAD: the DLL the build writes, which HasNewerBuild watches. Empty
 	// otherwise.
 	const std::filesystem::path& GetBuildPath () const { return SourcePath; }
@@ -386,6 +390,7 @@ private:
 	std::filesystem::path SourcePath;
 	std::filesystem::path LoadedPath;
 	int64 SourceWriteTime = 0;
+	std::function<void()> BeforeBuildLookForTest;
 	std::shared_ptr<BuildLook_T> BuildLook;   // LookForNewerBuild's; null: none is under way, and nothing is to be told
 };
 }

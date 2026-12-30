@@ -633,6 +633,7 @@ struct CGameModule::BuildLook_T
 {
 	std::filesystem::path Path;
 	int64 LoadedWriteTime = 0;
+	std::function<void()> BeforeForTest;
 	// Held while the files are asked: IsFileWriteFinished opens the DLL for itself alone, and a copy of it would fail then.
 	std::mutex Mutex;
 	bool bForgotten = false;
@@ -645,6 +646,10 @@ struct CGameModule::BuildLook_T
 		const std::scoped_lock lock(Mutex);
 		if (!bForgotten)
 		{
+			if (BeforeForTest)
+			{
+				BeforeForTest();
+			}
 			bNewer = IsNewerBuild(Path, LoadedWriteTime);
 			bDone.store(true, std::memory_order_release);
 		}
@@ -678,6 +683,7 @@ void CGameModule::LookForNewerBuild (bool bNow)
 	BuildLook = std::make_shared<BuildLook_T>();
 	BuildLook->Path = SourcePath;
 	BuildLook->LoadedWriteTime = SourceWriteTime;
+	BuildLook->BeforeForTest = BeforeBuildLookForTest;
 	if (bNow)
 	{
 		BuildLook->Run();
