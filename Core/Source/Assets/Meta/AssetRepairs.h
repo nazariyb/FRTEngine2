@@ -101,10 +101,11 @@ struct SLifecycleDesc
 
 
 /**
- * What RunNow may apply. RunLifecycle proposes everything it sees, so each verb names its own Kinds, and an action of another
- * kind is reported as a repair this run cannot make (its problem, with the action as its fix-it): `migrate metas` and `new-meta` take CreateMeta alone; `fix` and `validate --fix` take CreateMeta,
- * RestoreMeta, FixMetaCase and ReGuid, never MoveMeta (a relink) or KeepAliasB. With AutoResolveDuplicates off RunLifecycle
- * makes a duplicate a fix-it rather than a repair, so that ReGuid never reaches `fix`.
+ * What RunNow may apply. RunLifecycle proposes everything it sees, so each verb names its own Kinds, and an action of
+ * another kind is reported as a repair this run cannot make (its problem, with the action as its fix-it): `migrate metas`
+ * and `new-meta` take CreateMeta alone; `fix` and `validate --fix` take CreateMeta, RestoreMeta, FixMetaCase and ReGuid,
+ * never MoveMeta (a relink) or KeepAliasB. With AutoResolveDuplicates off RunLifecycle makes a duplicate a fix-it rather
+ * than a repair, so that ReGuid never reaches `fix`.
  */
 struct SRepairOptions
 {
@@ -250,8 +251,8 @@ struct UnfinishedOp_D
 	// SubmitRetry's and SubmitAbandon's. Invalid where the log cannot be read: a newer engine's, which stays, or a damaged one,
 	// which only SubmitAbandon ends.
 	SGuid Id;
-	// Empty where the log cannot be read; Why has the reason. An op that waits for a person (CAssetWriter::GetWhyItWaits) has none either, since
-	// Why says all of it then, the sentence for a narrow row first (DescribeWaitingOpInPanel).
+	// Empty where the log cannot be read; Why has the reason. An op that waits for a person (CAssetWriter::GetWhyItWaits)
+	// has none either, since Why says all of it then, the sentence for a narrow row first (DescribeWaitingOpInPanel).
 	FString Verb;
 	FString Why;
 	uint64 Ticket = 0u;   // SubmitOp's; 0: a repair, or an earlier process's
@@ -362,7 +363,8 @@ public:
 	// The registry's initial scan is complete: the first run covers every row not Paired (a warm start too).
 	void OnInitialScanComplete ();
 	// Leaves the watcher's busy query unset, drops what is queued and forgets what is kept for undos, once the job in flight
-	// has ended, which waits for no command of a VCS any more. Before the registry's own shut-down waits. No OnDone is called any more.
+	// has ended, which waits for no command of a VCS any more. Before the registry's own shut-down waits. No OnDone is
+	// called any more.
 	void ShutDown ();
 
 	// A live host's detection finishing (SLifecycleDesc::bProvidersPending); Provider is null for None. Or another one than the

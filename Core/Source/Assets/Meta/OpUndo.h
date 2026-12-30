@@ -26,9 +26,10 @@
  * that was left unfinished is finished also where the project folder has been moved to since.
  *
  * Every file that an op moves has a second name there as well, `second-<step>`, before it moves, an asset and its meta both
- * before the first of the two does, and a copy has one once it is made: a command of the version control system that runs beside the op may take such a file away without
- * having it, and then it gets its place back from there (OpWatch.h). Only under a provider that tells of its system, git's,
- * and where the file system has second names: a file is never copied for it, and one that cannot have one moves all the same.
+ * before the first of the two does, and a copy has one once it is made: a command of the version control system that runs
+ * beside the op may take such a file away without having it, and then it gets its place back from there (OpWatch.h). Only
+ * under a provider that tells of its system, git's, and where the file system has second names: a file is never copied for
+ * it, and one that cannot have one moves all the same.
  * What that changes:
  * - A move makes a folder here too. Its undo reads nothing from it.
  * - The file is one, whatever its names: a program that writes into it in place writes under both.

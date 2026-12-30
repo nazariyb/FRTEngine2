@@ -146,8 +146,8 @@ public:
 
 
 	[[nodiscard]] WatchStop_E GetStop () const noexcept { return Stopped; }
-	// This process ends or the time was up, and the VCS has not said yet which of the missing files it has: nothing was put back, and the lists of
-	// steps say nothing.
+	// This process ends or the time was up, and the VCS has not said yet which of the missing files it has: nothing was put
+	// back, and the lists of steps say nothing.
 	[[nodiscard]] bool WasCutShort () const noexcept { return bCutShort; }
 	// The lifecycle makes what gets lost again.
 	[[nodiscard]] bool IsOfNewMetasOnly () const noexcept { return bMetasOnly; }
