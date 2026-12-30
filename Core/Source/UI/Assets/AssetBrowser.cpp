@@ -25,6 +25,7 @@ namespace
 {
 constexpr double kNoticeSeconds = 8.0;    // as long as the line about a command that went well
 constexpr double kMadePatience = 2.0;     // for what a command made to come into the view
+constexpr double kGonePatience = 60.0;    // for what one deleted to go out of it: a slow drive is asked for all of it first
 constexpr double kMoveSeconds = 10.0;     // for the folders that a command moved, which may have many files
 constexpr double kTargetSeconds = 0.25;   // how old an answer about many assets may be
 constexpr size_t kFewTargets = 64u;       // so many are looked at in every frame
@@ -541,6 +542,7 @@ void AssetBrowser_T::TryFor (
 	constexpr FStringView kDots = "...";
 	const FStringView label = GetActionLabel(Action);
 	Say(FString::Format("{}: {}", label.EndsWith(kDots) ? label.Left(label.Len() - kDots.Len()) : label, reason), true);
+	Notice.Selected = !verdict.bShown ? std::optional(Host.Selection.GetRevision()) : std::nullopt;
 	if (!For.Touched.IsEmpty() && reason == For.Touched)
 	{
 		const auto touched = std::ranges::find_if(For.Entries, [&Host] (const assets::SelectionEntry_D& Entry)
@@ -665,6 +667,9 @@ void AssetBrowser_T::DoFor (
 					Trails = {};
 					TrailedSelection = ~0ull;
 					AfterDeleted = Pane.FindNeighbour(Deleted);
+					DeletedAfter = LastTicket;
+					DeletedSince = ImGui::GetTime();
+					bDeletedDone = false;
 				}
 				Run(std::move(*command), Host);
 			}
@@ -804,6 +809,7 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 	}
 
 	bool bAtWork = false;
+	bool bFailed = false;
 	std::erase_if(Watched, [&] (CommandWatch_D& Watch)
 	{
 		if (Watch.bEnded)
@@ -822,6 +828,11 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 		{
 			bAtWork = true;
 			return false;
+		}
+		if (Watch.Ticket > DeletedAfter)
+		{
+			bFailed = bFailed || outcome.State != Applied;
+			bDeletedDone = bDeletedDone || (outcome.State == Applied && !outcome.Text.IsEmpty());   // and it was no plan
 		}
 		// A plan that was made says nothing. Of a command that was at work when the browser refused something, only what
 		// went wrong is worth more than the reason of that.
@@ -858,6 +869,14 @@ void AssetBrowser_T::WatchCommands (const AssetBrowserHost_H& Host)
 	for (AwaitedPath_D& awaited : Awaited)
 	{
 		awaited.Since = bAtWork || bAsked ? now : awaited.Since;
+	}
+	// They stay, and when somebody else deletes them later, nothing is selected in their place: the deletion was refused (while
+	// something is asked or at work it may have been another command), nobody answered yes, or they are there again.
+	DeletedSince = bAtWork || bAsked ? now : DeletedSince;
+	if ((bFailed && !bDeletedDone && !bAtWork && !bAsked)
+		|| now - DeletedSince > (bDeletedDone ? kGonePatience : kMadePatience))
+	{
+		Deleted.clear();
 	}
 	// What the browser itself said leaves the line to the commands that came after it.
 	if (bNews)
@@ -1148,6 +1167,10 @@ void AssetBrowser_T::Draw (const AssetBrowserHost_H& Host)
 		ImGui::SameLine();
 	}
 	DrawAssetPane(Host, height, bOnlyList);
+	if (Notice.Selected.has_value() && Notice.Selected != Host.Selection.GetRevision())
+	{
+		Notice = {};   // it was about what was selected, or that nothing was
+	}
 	DrawStatus(Host, bOnlyList);
 	bButtonPressed = WasItemPressedByKey() && !Tree.IsPaneFocused() && !Pane.IsItemFocused();
 	NameField.EndFrame();

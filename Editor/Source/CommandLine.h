@@ -17,7 +17,7 @@ namespace frt::editor
  * browser's own status line. What is at work stays until it has ended, and what went well for kSeconds after that; what was
  * refused is red and stays until it is dismissed or the next command ends, and so does what the start finished for an editor
  * that had been interrupted. What is being prepared stands in the place of the last command's result until its question is
- * there.
+ * there, and what was given up before that for kSeconds, in front of what is at work if anything is.
  *
  * Main thread only.
  */
@@ -35,6 +35,14 @@ public:
 	void Update (const assets::AssetCommands_T* Commands, bool bInFinishing, double Now);
 	// What is not asked yet, as a whole text (CommandDialogs_T::GetPreparing); empty: nothing. For Update.
 	void SetPreparing (FString InPreparing) { Preparing = std::move(InPreparing); }
+
+	// A command that was given up while it was prepared, as a whole text (CommandDialogs_T::TakeCancelled). For Update.
+	void SetCancelled (FString InCancelled)
+	{
+		Cancelled = std::move(InCancelled);
+		bCancelledNow = true;
+	}
+
 	// Empty: there is nothing to say, and Draw draws nothing.
 	[[nodiscard]] const FString& GetText () const noexcept { return Text; }
 	[[nodiscard]] bool IsRefused () const noexcept { return !Text.IsEmpty() && Status.bRefused && !bPreparing; }
@@ -51,8 +59,11 @@ private:
 	double Since = 0.0;   // when Status became what it is
 	bool bRunning = false;
 	bool bFinishing = false;
-	bool bPreparing = false;   // Text is Preparing
+	bool bPreparing = false;   // Text is Preparing or Cancelled, and no command's
 	FString Preparing;
+	FString Cancelled;
+	double CancelledSince = 0.0;
+	bool bCancelledNow = false;   // since the last Update
 	FString Text;
 };
 }

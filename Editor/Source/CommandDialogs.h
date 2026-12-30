@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "CoreTypes.h"
@@ -107,11 +108,15 @@ public:
 	{
 		Commands.clear();
 		Preparing.Clear();
+		Cancelled.Clear();
 	}
 
 	// "Preparing: Delete 1 asset: Rock.png", for the line of the commands: what was asked for a moment ago, while no dialog says
 	// it. Empty: nothing is prepared, or not for long enough to be worth a word.
 	[[nodiscard]] const FString& GetPreparing () const noexcept { return Preparing; }
+	// "Not renamed: cancelled", once, for the same line: somebody gave up a command before there was anything to ask, so he did
+	// not see a question that says what became of it. Empty: nobody did.
+	[[nodiscard]] FString TakeCancelled () { return std::exchange(Cancelled, {}); }
 
 private:
 	// A file that a command is about, as the registry had it when the command was asked for.
@@ -160,5 +165,6 @@ private:
 
 	std::deque<Command_D> Commands;   // the first is worked on
 	FString Preparing;
+	FString Cancelled;
 };
 }

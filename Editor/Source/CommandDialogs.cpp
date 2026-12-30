@@ -49,6 +49,7 @@ constexpr FStringLiteral kDelete = "Delete";
 constexpr FStringLiteral kReplaceAndDelete = "Replace and delete";
 constexpr FStringLiteral kMove = "Move";
 constexpr FStringLiteral kMoveTogether = "Move together";
+constexpr FStringLiteral kCopyTogether = "Copy together";
 constexpr FStringLiteral kSaveAndContinue = "Save and continue";
 constexpr FStringLiteral kReplace = "Replace";
 constexpr FStringLiteral kReplaceTheRest = "Replace the rest";
@@ -418,6 +419,27 @@ void AddRefusals (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
 	return assets::GetMountPathParent(GetItemPath(View, item)) == assets::GetMountPathParent(item.To);
 }
 
+// Command as it will be carried out: without what its plan goes on without, which the plan's notes name.
+[[nodiscard]] SAssetCommand WithoutLeftOut (
+	const SAssetCommand& Command,
+	const AssetCommandPlan_D& Plan,
+	const CRegistryView& View)
+{
+	SAssetCommand done = Command;
+	if (!Plan.LeftOut.empty())
+	{
+		std::set<FString> leftOut;   // no two names in a folder differ in case alone
+		for (const FString& path : Plan.LeftOut)
+		{
+			leftOut.insert(path.FoldCase());
+		}
+		std::erase_if(
+			done.Items,
+			[&] (const AssetCommandItem_D& Item) { return leftOut.contains(GetItemPath(View, Item).FoldCase()); });
+	}
+	return done.Items.empty() ? Command : done;
+}
+
 [[nodiscard]] FString MakeTitle (const SAssetCommand& Command, const CRegistryView& View)
 {
 	const std::vector<AssetCommandItem_D>& items = Command.Items;
@@ -463,6 +485,28 @@ void AddRefusals (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
 		: FString::Format("{} {}", enum_::ToString(Command.Kind), JoinNames(View, items));
 }
 
+// "Not renamed: cancelled", in the words of a refusal of the same command.
+[[nodiscard]] FString DescribeCancelled (const SAssetCommand& Command, const CRegistryView& View)
+{
+	FStringView done = "applied";
+	switch (Command.Kind)
+	{
+		case AssetCommandKind_E::Move: done = IsRename(Command, View) ? "renamed" : "moved"; break;
+		case AssetCommandKind_E::RenameRow: done = "renamed"; break;
+		case AssetCommandKind_E::Duplicate: done = "duplicated"; break;
+		case AssetCommandKind_E::Delete:
+		case AssetCommandKind_E::DeleteRows: done = "deleted"; break;
+		case AssetCommandKind_E::Import:
+		case AssetCommandKind_E::ImportCsv: done = "imported"; break;
+		case AssetCommandKind_E::ReplaceReferences:
+		case AssetCommandKind_E::Consolidate: done = "replaced"; break;
+		case AssetCommandKind_E::ExtractMaterials: done = "extracted"; break;
+		case AssetCommandKind_E::ConfirmRename: done = "confirmed"; break;
+		default: break;
+	}
+	return FString::Format("Not {}: cancelled", done);
+}
+
 [[nodiscard]] bool AsksToSave (const SAssetCommand& Command, const AssetCommandPlan_D& Plan) noexcept
 {
 	return Plan.Refusals.empty() && !Plan.DirtyDocuments.empty() && !Command.Options.bSaveDirty;
@@ -495,7 +539,7 @@ void MakeDeleteDialog (
 			: FString::Format(
 				"Nothing {}uses {}.",
 				std::ranges::any_of(Plan.Notes, assets::IsAboutUnreadDocuments) ? "that can be read " : "",
-				Command.Items.size() == 1u ? "it" : "them");
+				WithoutLeftOut(Command, Plan, View).Items.size() == 1u ? "it" : "them");
 	}
 	else
 	{
@@ -547,6 +591,17 @@ void MakeImportDialog (const SAssetCommand& Command, const AssetCommandPlan_D& P
 	Dialog.Buttons = { { "Import" }, { kCancel } };
 }
 
+// The buttons where files would break: Together says how many more it takes along.
+void AddTogether (const AssetCommandPlan_D& Plan, FStringView Together, FStringView Anyway, EditorDialog_D& Dialog)
+{
+	if (const size_t along = Plan.GoAlong.size(); along != 0u)
+	{
+		Dialog.Notes.push_back(
+			FString::Format("\"{}\" takes {} more file{} along.", Together, along, along == 1u ? "" : "s"));
+	}
+	Dialog.Buttons = { { FString(Together) }, { FString(Anyway) }, { kCancel } };
+}
+
 void MakeMoveDialog (
 	const SAssetCommand& Command,
 	const AssetCommandPlan_D& Plan,
@@ -569,7 +624,7 @@ void MakeMoveDialog (
 		return;
 	}
 	Dialog.Text = FString::Format(
-		"Move {} to {}.", CountItems(View, Command.Items),
+		"Move {} to {}.", CountItems(View, WithoutLeftOut(Command, Plan, View).Items),
 		Command.Items.empty() ? FStringView() : assets::GetMountPathParent(Command.Items.front().To));
 	if (!uses.Lines.empty())
 	{
@@ -591,12 +646,7 @@ void MakeMoveDialog (
 	}
 	else
 	{
-		if (const size_t along = Plan.GoAlong.size(); along != 0u)
-		{
-			Dialog.Notes.push_back(
-				FString::Format("\"{}\" takes {} more file{} along.", kMoveTogether, along, along == 1u ? "" : "s"));
-		}
-		Dialog.Buttons = { { kMoveTogether }, { "Move anyway" }, { kCancel } };
+		AddTogether(Plan, kMoveTogether, "Move anyway", Dialog);
 	}
 }
 
@@ -643,13 +693,23 @@ void MakeDuplicateDialog (
 	const CRegistryView& View,
 	EditorDialog_D& Dialog)
 {
+	const std::vector<AssetCommandItem_D> copied = WithoutLeftOut(Command, Plan, View).Items;
 	uint32 files = 0u;
-	for (const AssetCommandItem_D& item : Command.Items)
+	for (const AssetCommandItem_D& item : copied)
 	{
 		files += IsFolder(View, item) ? CountFilesUnder(View, item.From) : 1u;
 	}
+	const bool bFolder = std::ranges::any_of(copied, [&View] (const auto& Item) { return IsFolder(View, Item); });
 	Dialog.Text = FString::Format("{}. References between them will point at the copies.", Count(files, "file"));
-	if (Command.Items.size() == 1u)
+	// One that lies there already names no place: its copy stands beside it.
+	const auto placed =
+		std::ranges::find_if(copied, [] (const AssetCommandItem_D& Item) { return !Item.To.IsEmpty(); });
+	if (!bFolder && !Plan.LeftBehind.empty() && placed != copied.end())
+	{
+		Dialog.Text =
+			FString::Format("Copy {} to {}.", CountItems(View, copied), assets::GetMountPathParent(placed->To));
+	}
+	else if (Command.Items.size() == 1u)
 	{
 		const AssetCommandItem_D& item = Command.Items.front();
 		const FStringView folder = assets::GetMountPathParent(item.To);
@@ -663,7 +723,7 @@ void MakeDuplicateDialog (
 	else
 	{
 		Dialog.Text =
-			FString::Format("Copy {}, each under the next free name: {}", JoinNames(View, Command.Items), Dialog.Text);
+			FString::Format("Copy {}, each under the next free name: {}", JoinNames(View, copied), Dialog.Text);
 	}
 	if (!Plan.Choices.empty())
 	{
@@ -676,6 +736,11 @@ void MakeDuplicateDialog (
 		Dialog.Lists.push_back(std::move(renamed));
 	}
 	Dialog.Buttons = { { "Duplicate" }, { kCancel } };
+	if (!Plan.LeftBehind.empty())
+	{
+		Dialog.Lists.push_back(ListPaths("These files are used by it and would stay behind:", Plan.LeftBehind));
+		AddTogether(Plan, kCopyTogether, "Copy anyway", Dialog);
+	}
 }
 
 void MakeReplaceDialog (
@@ -872,7 +937,7 @@ void MakeCsvDialog (
 	const CRegistryView& View)
 {
 	EditorDialog_D dialog;
-	dialog.Title = MakeTitle(Command, View);
+	dialog.Title = MakeTitle(WithoutLeftOut(Command, Plan, View), View);
 	AddRefusals(Plan, dialog);
 	dialog.Buttons = { { kClose } };
 	return dialog;
@@ -908,7 +973,8 @@ bool AsksSomething (const SAssetCommand& Command, const AssetCommandPlan_D& Plan
 		case AssetCommandKind_E::ConfirmRename:
 		case AssetCommandKind_E::ImportCsv: return true;
 		case AssetCommandKind_E::Duplicate:
-			return std::ranges::any_of(Command.Items, [&] (const auto& Item) { return IsFolder(View, Item); });
+			return !Plan.LeftBehind.empty()
+				|| std::ranges::any_of(Command.Items, [&] (const auto& Item) { return IsFolder(View, Item); });
 		case AssetCommandKind_E::Import:
 			return std::ranges::any_of(Plan.Choices, [&] (const PlanChoice_D& Choice)
 			{
@@ -935,7 +1001,7 @@ EditorDialog_D MakeCommandDialog (
 	const CsvPreview_D& Csv)
 {
 	EditorDialog_D dialog;
-	dialog.Title = MakeTitle(Command, View);
+	dialog.Title = MakeTitle(WithoutLeftOut(Command, Plan, View), View);
 	if (AsksToSave(Command, Plan))
 	{
 		MakeSaveDialog(Plan, dialog);
@@ -989,11 +1055,20 @@ void UpdateCommandDialog (const SAssetCommand& Command, const AssetCommandPlan_D
 		{
 			Dialog.Notes = { FString(kTextPaths) };
 			// A note of the plan says where the others lead.
-			const auto broken = static_cast<size_t>(
-				std::ranges::count_if(Plan.Uses, [] (const AssetUse_D& Use) { return Use.LeadsTo.IsEmpty(); }));
+			size_t broken = 0u;
+			size_t code = 0u;
+			for (const AssetUse_D& use : Plan.Uses)
+			{
+				(use.Kind == AssetUseKind_E::Code ? code : broken) += use.LeadsTo.IsEmpty() ? 1u : 0u;
+			}
 			if (broken != 0u && !bTicked)
 			{
 				Dialog.Notes.push_back(FString::Format("{} will be reported as REF001.", Count(broken, "reference")));
+			}
+			if (code != 0u && !bTicked)
+			{
+				Dialog.Notes.push_back(
+					FString::Format("{} use{} in code will be reported as REF008.", code, code == 1u ? "" : "s"));
 			}
 			// Where they lead is no matter once the picked one takes them over.
 			const std::vector<FString> leads =
@@ -1202,6 +1277,9 @@ std::optional<SAssetCommand> MakeAnsweredCommand (
 			}
 			break;
 		case AssetCommandKind_E::Move: answered.Options.bMoveTogether = IsPressed(Dialog, Button, kMoveTogether); break;
+		case AssetCommandKind_E::Duplicate:
+			answered.Options.bMoveTogether = IsPressed(Dialog, Button, kCopyTogether);
+			break;
 		case AssetCommandKind_E::ReplaceReferences:
 		{
 			const AssetCommandItem_D all = answered.Items.front();
@@ -1409,20 +1487,17 @@ bool CommandDialogs_T::TakePlan (const CommandDialogsHost_H& Host, DialogQueue_T
 	EditorDialog_D dialog = Command.bConfirmed && !Command.Plan.Refusals.empty()
 		? MakeRefusedDialog(Command.Command, Command.Plan, *Host.View)
 		: MakeCommandDialog(Command.Command, Command.Plan, *Host.View, csv);
-	if (shown == nullptr || bWaited)
+	if (shown != nullptr && !bWaited)
 	{
-		if (shown != nullptr)
-		{
-			Queue.Drop(Command.Dialog);
-		}
-		UpdateCommandDialog(Command.Command, Command.Plan, dialog);
-		TellChanges(Command.Changes, dialog);
+		KeepChanges(*shown, *Host.View, dialog);
+	}
+	UpdateCommandDialog(Command.Command, Command.Plan, dialog);
+	TellChanges(Command.Changes, dialog);
+	if (shown == nullptr)
+	{
 		Ask(Queue, Command, std::move(dialog));
 		return false;
 	}
-	KeepChanges(*shown, *Host.View, dialog);
-	UpdateCommandDialog(Command.Command, Command.Plan, dialog);
-	TellChanges(Command.Changes, dialog);
 	*shown = std::move(dialog);
 	return false;
 }
@@ -1447,6 +1522,10 @@ void CommandDialogs_T::Update (const CommandDialogsHost_H& Host, DialogQueue_T& 
 			const bool bSaves = answered && answered->Options.bSaveDirty && !command.Command.Options.bSaveDirty;
 			const bool bMore = answered && TakesMoreAlong(command.Command, *answered);
 			const bool bConfirmed = command.bConfirmed || bMore;
+			if (command.bWaits)
+			{
+				Cancelled = DescribeCancelled(command.Command, *Host.View);
+			}
 			Commands.pop_front();
 			if (bSaves || bMore)
 			{
@@ -1490,9 +1569,10 @@ void CommandDialogs_T::Update (const CommandDialogsHost_H& Host, DialogQueue_T& 
 		{
 			EditorDialog_D dialog;
 			dialog.Title = MakeTitle(command.Command, *Host.View);
-			dialog.Text = "...";
+			dialog.Text = FString::Format("Preparing: {}", dialog.Title);
 			dialog.Buttons = { { kCancel } };
 			dialog.bBusy = true;
+			dialog.bWaits = true;
 			command.bWaits = true;
 			Ask(Queue, command, std::move(dialog));
 		}

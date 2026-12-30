@@ -421,6 +421,29 @@ void AddToBatch (std::vector<SProviderBatch<T>>& Batches, IVcsProvider* Provider
 		: "it cannot be read, or another program is writing it";
 }
 
+// What a person can do something about, in the words that a command has for it before it begins (HashStepFiles).
+[[nodiscard]] SVcsResult MakeHeldFile (FStringView MountPath)
+{
+	return Failure(FString::Format("another program has '{}' open", ToDisplayText(MountPath)));
+}
+
+// Of Step's file, which is to be moved or deleted and which nobody can read just now.
+[[nodiscard]] SVcsResult MakeUnreadableSource (const SAssetOpStep& Step, const std::filesystem::path& File)
+{
+	return platform::ProbeOpenSharingReadOnly(File) == platform::EFileFailure::InUse
+		? MakeHeldFile(Step.Path)
+		: Failure(FString::Format(
+			"cannot {} '{}': {}", Step.Kind == EAssetOpStep::Move ? "move" : "delete", ToDisplayText(Step.Path),
+			DescribeUnreadable(File)));
+}
+
+// Whether Error, of platform::CanOpenForDelete, is that another handle does not share the file. A reader that shares reading
+// only is no obstacle to platform::ProbeOpenSharingReadOnly, so the system's number at the end of the words tells it.
+[[nodiscard]] bool IsHeldElsewhere (const FString& Error)
+{
+	return Error.EndsWith("(32)") || Error.EndsWith("(33)");
+}
+
 // Of a file that is to be written over and that nobody can read just now. It has not changed: whoever is told so would take
 // what the file holds in place of his own.
 [[nodiscard]] SVcsResult MakeUnreadableTarget (const SAssetOpStep& Step, const std::filesystem::path& File)
@@ -907,9 +930,7 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 			const FileContent_E held = Out.Hashes.Compare(planned.From, step.Hash);
 			if (held == FileContent_E::Unreadable)
 			{
-				return Failure(FString::Format(
-					"cannot {} '{}': {}", step.Kind == EAssetOpStep::Move ? "move" : "delete", ToDisplayText(step.Path),
-					DescribeUnreadable(planned.From)));
+				return MakeUnreadableSource(step, planned.From);
 			}
 			if (held != FileContent_E::Same)
 			{
@@ -1028,11 +1049,15 @@ SVcsResult CAssetWriter::CheckNothingStops (const SPlan& Plan, FStringView Verb)
 		if (!held.empty() && Exists(held) && !platform::CanOpenForDelete(held, &error))
 		{
 			const FString& path = bMove || bTrash ? step.Path : GetWriteTarget(step);
+			if (IsHeldElsewhere(error))
+			{
+				return MakeHeldFile(path);
+			}
 			error = ToDisplayText(error);
 			NameByMountPath(error, held, path);
 			return Failure(FString::Format(
-				"cannot {} '{}': another program holds it, or it may not be changed ({})",
-				bMove ? "move" : bTrash ? "delete" : "write", ToDisplayText(path), error));
+				"cannot {} '{}': it may not be changed ({})", bMove ? "move" : bTrash ? "delete" : "write",
+				ToDisplayText(path), error));
 		}
 		if (bTrash && Exists(held))
 		{
@@ -1513,9 +1538,7 @@ SVcsResult CAssetWriter::ExecuteMovesOrTrashes (
 			const FileContent_E held = Plan.Hashes.Compare(planned.From, step.Hash);
 			if (held == FileContent_E::Unreadable)
 			{
-				return Failure(FString::Format(
-					"cannot {} '{}': {}", bMoves ? "move" : "delete", ToDisplayText(step.Path),
-					DescribeUnreadable(planned.From)));
+				return MakeUnreadableSource(step, planned.From);
 			}
 			reasons[at - Begin] =
 				held == FileContent_E::Same ? FString() : FString("it was saved since the operation was planned");
@@ -1941,6 +1964,7 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op)
 SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 {
 	OutReport = SAssetWriteReport();
+	StepsDone.store(0u, std::memory_order_relaxed);   // whoever shows it sees the operation before this one no more
 	if (!Desc.bHoldsLock)
 	{
 		return Failure(FString::Format(
@@ -1969,6 +1993,7 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 					"{} has to be finished or abandoned first{}: {}", DescribeOp(contents.Unfinished->Op),
 					rolled.bAsksPerson ? "" : ", and it cannot be finished now", error));
 			}
+			StepsDone.store(0u, std::memory_order_relaxed);   // those were the earlier operation's
 			const bool bChanged = rolled.bChangedDisk;
 			OutReport.Rolled =
 				std::make_shared<const RolledOp_D>(RolledOp_D { *contents.Unfinished, std::move(rolled) });

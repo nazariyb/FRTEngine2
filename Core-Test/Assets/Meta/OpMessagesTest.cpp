@@ -5,6 +5,7 @@
 #include "BuildConfig.h"
 
 #if FRT_WITH_DEV_TOOLS
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -22,6 +23,7 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Platform/FileSystem.h"
+#include "Platform/Timestamp.h"
 
 #include <Windows.h>
 
@@ -133,12 +135,14 @@ TEST(OpMessagesTest, WhatTheVersionControlSystemStoppedSaysWhereTheFilesAreAndWh
 	EXPECT_TRUE(ListUnfinishedOperations(*world.Registry->GetRepairs()).empty());
 }
 
-// "Cannot be read" sends a person to look for a fault of the file or of the drive. Windows knows that it is open elsewhere.
+// "Cannot be read" sends a person to look for a fault of the file or of the drive. Windows knows that it is open elsewhere,
+// also of one that everybody may read (as most programs open a picture), and the reason is said once, without its number.
 TEST(OpMessagesTest, AFileThatAnotherProgramHoldsIsNotOneThatCannotBeRead)
 {
-	for (const bool bSaved : { true, false })
+	for (const auto& [bSaved, shares] : { std::pair(true, 0u), std::pair(false, 0u), std::pair(false, 1u) })
 	{
 		SCOPED_TRACE(bSaved ? "saved since the registry read it" : "as the registry read it");
+		SCOPED_TRACE(shares != 0u ? "others may read it" : "nobody may read it");
 		FileWorld_T world("Тримає");
 		world.WriteProject();
 		world.Open();
@@ -149,22 +153,14 @@ TEST(OpMessagesTest, AFileThatAnotherProgramHoldsIsNotOneThatCannotBeRead)
 			std::filesystem::last_write_time(held, std::filesystem::last_write_time(held) + std::chrono::seconds(2));
 		}
 		const HANDLE other =
-			CreateFileW(held.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+			CreateFileW(held.c_str(), GENERIC_READ, shares, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 		ASSERT_NE(other, INVALID_HANDLE_VALUE);
 		const AssetCommandOutcome_D moved =
 			world.Run(MakeCommand(AssetCommandKind_E::Move, { OfAsset(3u, "/Project/Зброя/Лук-2.frt") }));
 		const AssetCommandOutcome_D deleted = world.Run(MakeCommand(AssetCommandKind_E::Delete, { OfAsset(3u) }));
 		CloseHandle(other);
-		EXPECT_EQ(
-			moved.Text,
-			bSaved
-				? "Not renamed: another program has '/Project/Зброя/Bow.frt' open"
-				: "Not renamed: 'move' failed: cannot move '/Project/Зброя/Bow.frt': another program has it open");
-		EXPECT_EQ(
-			deleted.Text,
-			bSaved
-				? "Not deleted: another program has '/Project/Зброя/Bow.frt' open"
-				: "Not deleted: 'delete' failed: cannot delete '/Project/Зброя/Bow.frt': another program has it open");
+		EXPECT_EQ(moved.Text, "Not renamed: another program has '/Project/Зброя/Bow.frt' open");
+		EXPECT_EQ(deleted.Text, "Not deleted: another program has '/Project/Зброя/Bow.frt' open");
 		EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
 	}
 }
@@ -245,6 +241,161 @@ TEST(OpMessagesTest, ARefusalGoesByItselfWhenGitHasDoneWhatItNames)
 	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(3))) << taken.Text.CStr();
 }
 
+// A file that another program has open is free again when that one closes it: nobody has to dismiss what was said of it. It is
+// asked for by a worker, since a drive may take its time to say so.
+TEST(OpMessagesTest, ARefusalGoesByItselfWhenTheFileThatItNamesIsFree)
+{
+	FileWorld_T world("Тримає, доки не закриє");
+	world.WriteProject();
+	world.Open();
+	double longest = 0.0;
+	const auto isSaid = [&]
+	{
+		const uint64 before = platform::ReadTimestamp();
+		world.Commands->Pump();
+		longest = std::max(longest, platform::TimestampToSeconds(platform::ReadTimestamp() - before));
+		return world.Commands->GetStatus().bRefused;
+	};
+	const auto hold = [&world] (FStringView Path)
+	{
+		const HANDLE other = CreateFileW(
+			world.Tree.Abs(Path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+			nullptr);
+		EXPECT_NE(other, INVALID_HANDLE_VALUE);
+		return other;
+	};
+	const SAssetCommand rename = MakeCommand(AssetCommandKind_E::Move, { OfAsset(1u, "/Project/Кора.png") });
+	HANDLE other = hold("/Project/Дерево.png");
+	EXPECT_EQ(world.Run(rename).Text, "Not renamed: another program has '/Project/Дерево.png' open");
+	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(4))) << "it is true still";
+	CloseHandle(other);
+	EXPECT_TRUE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(15)));
+	EXPECT_EQ(world.Commands->GetStatus(), AssetCommandStatus_D {});
+	EXPECT_LT(longest, 0.5) << "no frame waits for the file";
+
+	// Free before anybody can have read it.
+	other = hold("/Project/Дерево.png");
+	(void)world.Run(rename);
+	CloseHandle(other);
+	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(1)));
+	EXPECT_TRUE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(15)));
+
+	// Of two files the operation names the first, and the other is no matter to what was said.
+	other = hold("/Project/Зброя/Лук.frt");
+	const AssetCommandOutcome_D folder = world.Run(MakeCommand(AssetCommandKind_E::Delete, { OfPath(kFrom) }));
+	EXPECT_EQ(folder.Text, "Not deleted: another program has '/Project/Зброя/Лук.frt' open");
+	// The next command that ends has the line, whoever still holds the first one's file.
+	(void)world.Do(MakeCommand(AssetCommandKind_E::NewFolder, { { .To = "/Project/Нова" } }));
+	EXPECT_FALSE(world.Commands->GetStatus().bRefused);
+	CloseHandle(other);
+	EXPECT_FALSE(test::WaitUntil(
+		[&] { return world.Commands->GetStatus().Text.IsEmpty() || isSaid(); }, std::chrono::seconds(4)))
+		<< world.Commands->GetStatus().Text.CStr();
+
+	// The process ends while it is being asked.
+	other = hold("/Project/Дерево.png");
+	(void)world.Run(rename);
+	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::milliseconds(2500)));
+	world.Close();
+	CloseHandle(other);
+}
+
+// Whoever writes a file and lets others delete it, as many programs do by default, does not stand in the way of a move itself, but
+// nobody can read what the file holds meanwhile. (Fails when the file counts for free as soon as it could be deleted.)
+TEST(OpMessagesTest, ARefusalStaysWhileTheFileThatItNamesIsBeingWritten)
+{
+	FileWorld_T world("Пише");
+	world.WriteProject();
+	world.Open();
+	const auto isSaid = [&world]
+	{
+		world.Commands->Pump();
+		return world.Commands->GetStatus().bRefused;
+	};
+	const HANDLE other = CreateFileW(
+		world.Tree.Abs("/Project/Дерево.png").c_str(), GENERIC_READ | GENERIC_WRITE,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(other, INVALID_HANDLE_VALUE);
+	OVERLAPPED begin = {};
+	EXPECT_TRUE(LockFileEx(other, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0u, MAXDWORD, 0u, &begin));
+	const AssetCommandOutcome_D outcome =
+		world.Run(MakeCommand(AssetCommandKind_E::Move, { OfAsset(1u, "/Project/Кора.png") }));
+	EXPECT_EQ(outcome.Text, "Not renamed: another program has '/Project/Дерево.png' open");
+	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(5))) << "it is true still";
+	CloseHandle(other);
+	EXPECT_TRUE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(15)));
+}
+
+// Before its first file an operation looks at all of them, and that takes a while for thousands: the line says so, and does not
+// begin with what the operation before it had done.
+TEST(OpMessagesTest, UntilTheFirstStepTheLineSaysThatTheFilesAreChecked)
+{
+	FileWorld_T world("Перевіряє");
+	world.WriteProject();
+	world.Open();
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Move, { OfPath(kFrom, kTo) }));
+	std::atomic<bool> bAsked = false;
+	std::atomic<bool> bGo = false;
+	world.Tree.Vcs.SetDuringNextCheckOut([&]
+	{
+		bAsked = true;
+		EXPECT_TRUE(test::WaitUntil([&] { return bGo.load(); }, std::chrono::seconds(30)));
+	});
+	const uint64 ticket = world.Commands->Submit(MakeCommand(AssetCommandKind_E::Move, { OfPath(kTo, kFrom) }));
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		world.Pool.PumpCompletions();
+		world.Registry->Pump();
+		world.Commands->Pump();
+		return bAsked.load();
+	}, std::chrono::seconds(20)));
+	EXPECT_EQ(world.Commands->GetOutcome(ticket).State, AssetCommandState_E::Running);
+	EXPECT_EQ(world.Commands->GetStatus().Text, "Renaming Каміння to Зброя: checking 3 files");
+	EXPECT_EQ(world.Commands->GetOutcome(ticket).FilesDone, 0u);
+	bGo = true;
+	EXPECT_EQ(world.Commands->WaitFor(ticket).State, AssetCommandState_E::Applied);
+}
+
+// An undo looks at its files too before the writer has it, and does not show the numbers of what it takes back meanwhile.
+TEST(OpMessagesTest, AnUndoBeginsWithNumbersOfItsOwn)
+{
+	FileWorld_T world("Повертає");
+	world.WriteProject();
+	world.Open();
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Move, { OfPath(kFrom, kTo) }));
+	const uint64 ticket = world.Commands->Undo();
+	FString first;
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		// Both threads of the pool stand here while the line is read, so the operation that has just begun waits behind them.
+		std::atomic<int32> standing = 0;
+		std::atomic<int32> gone = 0;
+		std::atomic<bool> bGo = false;
+		for (int32 thread = 0; thread < 2; ++thread)
+		{
+			world.Pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [&]
+			{
+				++standing;
+				EXPECT_TRUE(test::WaitUntil([&] { return bGo.load(); }, std::chrono::seconds(30)));
+				++gone;
+			});
+		}
+		EXPECT_TRUE(test::WaitUntil([&] { return standing == 2; }, std::chrono::seconds(30)));
+		world.Pool.PumpCompletions();
+		world.Registry->Pump();
+		world.Commands->Pump();
+		if (world.Commands->GetOutcome(ticket).State == AssetCommandState_E::Running)
+		{
+			first = world.Commands->GetStatus().Text;
+		}
+		bGo = true;
+		EXPECT_TRUE(test::WaitUntil([&] { return gone == 2; }, std::chrono::seconds(30)));
+		return !first.IsEmpty();
+	}, std::chrono::seconds(20)));
+	EXPECT_EQ(first, "Undoing: Rename Зброя to Каміння: checking 3 files");
+	EXPECT_EQ(world.Commands->WaitFor(ticket).State, AssetCommandState_E::Applied);
+}
+
 // A folder of thousands of files takes a while, and the line counts each of them.
 TEST(OpMessagesTest, EachFileIsCountedAsItIsMoved)
 {
@@ -278,6 +429,44 @@ TEST(OpMessagesTest, EachFileIsCountedAsItIsMoved)
 	EXPECT_EQ(lines[0], "Renaming Зброя to Каміння: 0 of 3");
 	EXPECT_EQ(lines[2], "Renaming Зброя to Каміння: 1 of 3");
 	EXPECT_EQ(lines[4], "Renaming Зброя to Каміння: 2 of 3");
+}
+
+// A copy writes the metas before the first of its files.
+TEST(OpMessagesTest, WhatGoesBeforeTheFirstFileIsNamedWhenItTakesLong)
+{
+	FileWorld_T world("Копіює метадані");
+	world.WriteProject();
+	world.Open();
+	const std::thread::id self = std::this_thread::get_id();
+	std::atomic<bool> bGo = false;
+	const auto countMetas = [&world]
+	{
+		uint32 count = 0u;
+		for (const FStringView name : { "Bow_1.frt.meta", "Rifle_1.frt.meta", "Лук_1.frt.meta" })
+		{
+			count += world.Tree.Exists(FString::Format("{}/{}", kTo, name)) ? 1u : 0u;
+		}
+		return count;
+	};
+	world.Tree.Vcs.SetDuringLook([&]
+	{
+		if (std::this_thread::get_id() != self && countMetas() == 1u)
+		{
+			EXPECT_TRUE(test::WaitUntil([&] { return bGo.load(); }, std::chrono::seconds(30)));
+		}
+	});
+	const uint64 ticket = world.Commands->Submit(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath(kFrom, kTo) }));
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		world.Pool.PumpCompletions();
+		world.Registry->Pump();
+		world.Commands->Pump();
+		return world.Commands->GetStatus().Text.Contains("writing");
+	}, std::chrono::seconds(20)));
+	EXPECT_EQ(world.Commands->GetStatus().Text, "Duplicating Зброя: 0 of 3, writing .meta files: 1 of 3");
+	bGo = true;
+	EXPECT_EQ(world.Commands->WaitFor(ticket).State, AssetCommandState_E::Applied);
+	world.Tree.Vcs.SetDuringLook(nullptr);
 }
 
 // Behind the last of them it writes their metas, each on the disk before the next one: as many files again, and as long.

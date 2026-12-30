@@ -3414,8 +3414,12 @@ refused by its name.
   next command ends. What the start finished for an editor that had been interrupted stays as long: "Finished what was
   interrupted: Rename Bulk to BulkA (400 files)." It has no undo. A command whose plan takes longer than a moment stands there
   too, "Preparing: Delete 1 folder: Tiles (3,000 assets)", until its question is there; after a second a dialog says it, with
-  "Cancel". A refusal that names something which passes by itself, as "Git is changing the files right now", goes when that is
-  over. A refusal begins with what was not done: "Not moved: ...", "Not deleted: ...", "Not undone: ...".
+  "Cancel". No button of that one has the keyboard, so an Enter or a space that was meant for the question does nothing, and
+  the question comes into the same dialog. Its usual button gets the keyboard when it can be pressed, so not while the
+  question is planned once more because the project changed meanwhile. Escape gives the command up, and the line says so,
+  beside what is at work if anything is: "Not deleted: cancelled". A refusal that names something which passes by itself goes
+  when that is over: "Git is changing the files right now", or "another program has '/Project/Rock.png' open", for which a
+  worker asks once a second. A refusal begins with what was not done: "Not moved: ...", "Not deleted: ...", "Not undone: ...".
   A deletion with "Replace with" is called what its button says: "Replaced and deleted M_Slot.frt.", in the undo history
   "Replace and delete M_Slot.frt", and "Not replaced: ..." when it is refused.
 - **What writes files runs in the order it was given**, a save included. An edit of an open document waits for no
@@ -3486,6 +3490,11 @@ More on some of them:
   "Move together" takes all of them along, what those name in turn, and so on, and it says beforehand how many files
   that is; "Move anyway" moves only what was chosen, and stands alone where nothing but the source code uses it. The
   dialog of a rename names the users too, and has "Rename anyway" alone: they keep working through the old path.
+- **Copying what uses files by their path**, as a glTF, into another folder asks the same, with "Copy together" and "Copy
+  anyway": the copy looks from its new place for what it names. A file that is no asset, as the glTF's `.bin`, is copied with
+  it in any case, as a move takes it along, and one that is there with the same bytes already will do: for that alone the
+  plan reads such files, where their sizes are the same. A copy beside its original shares those files with it, also one of
+  several that are taken to a folder where it lies already, and what uses the original goes on using that.
 - **In the middle of a merge** a `.meta` or a `.frt` document has the lines of both sides, and either may be right. No command
   writes or moves it, nor the asset that it belongs to, nor a folder around the two: "Rock.png.meta has merge conflicts:
   resolve them first". Of a document in that state the `.meta` can still be edited.
@@ -3543,10 +3552,11 @@ a crash the next start finishes the operation; each step can run twice without h
 - **While it writes** no scan of the registry begins, since one would find assets gone that are only on their way. The
   operation asks for a scan of all its folders when it is over, and those that waited are put in order with them. So the
   browser shows nothing of a long operation, nor of another change on disk, before its end; the status bar counts its
-  files, one by one. Behind its last file an operation writes the `.meta` files that change, those of moved assets with
-  their former paths. Each is on the disk before the next one begins, so thousands of them take as long as the files did.
-  When they take longer than a second, the line says so: "Renaming Tiles to Bricks: 3000 of 3000, writing .meta files: 812
-  of 3000".
+  files, one by one. Before the first step it looks at every file that the operation is about: "checking 3,000 files".
+  Behind its last file an operation writes the `.meta` files that change, those of moved assets with their former paths, and
+  a copy writes those of the new files before its first one. Each is on the disk before the next one begins, so thousands of
+  them take as long as the files do. When they take longer than a second, the line says so: "Renaming Tiles to Bricks: 3,000
+  of 3,000, writing .meta files: 812 of 3,000".
 - **A git command beside a running operation.** `git stash -u` lists the files that git does not know, stores them and then
   deletes every such file that is there by then, also one that an operation has moved in the meantime and that is not in the
   stash. So the operation looks at git before each file. While git is at work it waits, for half a minute at most. If its
@@ -3794,8 +3804,8 @@ the slider's left end, as a list. The README's table of the editor's keys has it
   nothing. Nothing is moved between the project and the engine: such a drag is refused without Ctrl, and with Ctrl it
   copies. Into a folder that is read-only neither works. A copy comes to where it was let go, under its own name or the
   next free one. More than 20 assets, or a folder, go through the Move dialog; where files that the asset uses by path
-  would stay behind, it names them and says how many "Move together" takes along. Files from the Explorer are imported;
-  those that already lie in the project are moved.
+  would stay behind, it names them and says how many "Move together" takes along, with Ctrl "Copy together". Files from the
+  Explorer are imported; those that already lie in the project are moved.
 - **The letter on a tile** is the state of the source and its `.meta` together, as `$Vcs` says it. It comes with the next
   answer of version control, at most one in `VcsSettleMs`, so after a command, and longer after a row of them, it can be
   the one from before.

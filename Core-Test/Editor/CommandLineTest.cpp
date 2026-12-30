@@ -2,12 +2,13 @@
 // - what went well is said for kSeconds; what is at work as long as it takes; what was refused, and what the start finished for
 //   an editor that had been interrupted, until it is dismissed or the next command ends;
 // - "Details" shows every reason, "x" takes the line away, and while the editor waits for the commands "Close now" is there;
-// - the line keeps to its width, however long its text is.
+// - the line keeps to its width, however long its text is, and its tooltip, which has all of it, to the window.
 #include <gtest/gtest.h>
 
 #include "BuildConfig.h"
 
 #if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -51,6 +52,7 @@ struct LineWorld_T
 		Dismiss = ImGui::GetID(ui::kClearText);
 		Close = ImGui::GetID("Close now");
 		ImGui::PopID();
+		TextAt = ImGui::GetCursorScreenPos();
 		ImGui::BeginGroup();
 		Line.Draw(World.Commands.get(), Width);
 		ImGui::EndGroup();
@@ -79,6 +81,7 @@ struct LineWorld_T
 	bool bClosedNow = false;
 	float Width = 800.0f;
 	float Drawn = 0.0f;
+	ImVec2 TextAt;
 	ImGuiID Details = 0;
 	ImGuiID Dismiss = 0;
 	ImGuiID Close = 0;
@@ -159,6 +162,67 @@ TEST(CommandLineTest, WhatIsBeingPreparedIsSaidUntilItsQuestionIsThere)
 	(void)world.World.Commands->WaitFor(save);
 }
 
+// Who gives a command up before its question was there is told that nothing was done. It is no refusal, takes no other one away,
+// and leaves the line to whatever comes next.
+TEST(CommandLineTest, WhatWasGivenUpWhileItWasPreparedIsSaidForAWhile)
+{
+	constexpr double kSeconds = editor::CommandLine_T::kSeconds;
+	LineWorld_T world("Передумали");
+	world.RefuseASave();
+	const FString refusal = world.At(0.0);
+	world.Line.SetPreparing("Preparing: Delete 1 asset: Меч.frt");
+	(void)world.At(1.0);
+	world.Line.SetPreparing({});
+	world.Line.SetCancelled("Not deleted: cancelled");
+	EXPECT_EQ(world.At(2.0), "Not deleted: cancelled");
+	EXPECT_FALSE(world.Line.IsRefused());
+	world.Press(world.Details);
+	EXPECT_FALSE(world.Asked.has_value());
+	EXPECT_EQ(world.At(2.0 + kSeconds - 0.1), "Not deleted: cancelled");
+	EXPECT_EQ(world.At(2.0 + kSeconds + 0.1), refusal);
+
+	// The next one is prepared, and is given up too, or runs.
+	world.Line.SetCancelled("Not deleted: cancelled");
+	(void)world.At(20.0);
+	world.Line.SetPreparing("Preparing: Delete 1 asset: Лук.frt");
+	EXPECT_EQ(world.At(21.0), "Preparing: Delete 1 asset: Лук.frt");
+	world.Line.SetPreparing({});
+	EXPECT_EQ(world.At(22.0), refusal) << "that was the one before it";
+	world.Line.SetCancelled("Not deleted: cancelled");
+	EXPECT_EQ(world.At(23.0), "Not deleted: cancelled");
+	world.World.SetDamage(1u, "24");
+	world.World.bBusy = true;
+	const uint64 save = world.World.Save({ 1u });
+	EXPECT_EQ(world.At(24.0), "Saving Меч.frt");
+
+	// While something else is at work it is said beside that, however far that comes meanwhile.
+	world.Line.SetCancelled("Not deleted: cancelled");
+	EXPECT_EQ(world.At(25.0), "Not deleted: cancelled. Saving Меч.frt");
+	world.World.SetDamage(0u, "26");
+	const uint64 second = world.World.Save({ 0u });
+	const FString both = world.At(26.0);
+	EXPECT_TRUE(both.View().StartsWith("Not deleted: cancelled. Saving Меч.frt (")) << both.CStr();
+	EXPECT_EQ(world.At(25.0 + kSeconds + 0.1), both.View().RightChop(FStringView("Not deleted: cancelled. ").Len()));
+	world.Line.SetCancelled("Not deleted: cancelled");
+	(void)world.At(40.0);
+	world.World.bBusy = false;
+	(void)world.World.Commands->WaitFor(save);
+	(void)world.World.Commands->WaitFor(second);
+	(void)world.At(41.0);
+
+	// It ends while that is said: its result has the rest of its time.
+	world.World.SetDamage(1u, "27");
+	world.World.bBusy = true;
+	const uint64 last = world.World.Save({ 1u });
+	EXPECT_EQ(world.At(60.0), "Saving Меч.frt");
+	world.Line.SetCancelled("Not deleted: cancelled");
+	(void)world.At(61.0);
+	world.World.bBusy = false;
+	(void)world.World.Commands->WaitFor(last);
+	EXPECT_EQ(world.At(64.0), "Not deleted: cancelled");
+	EXPECT_EQ(world.At(61.0 + kSeconds + 0.1), "Saved Меч.frt.");
+}
+
 TEST(CommandLineTest, WhatTheStartFinishedStaysUntilItIsDismissed)
 {
 	test::files::FileWorld_T world("Початок рядка");
@@ -234,5 +298,81 @@ TEST(CommandLineTest, ItKeepsToItsWidth)
 	world.Frames.Run([&world] { world.Draw(); }, 2u);
 	EXPECT_LE(world.Drawn, 250.5f);
 	EXPECT_GT(world.Drawn, 200.0f) << "it uses the room that it has";
+}
+
+// What the line has no room for is read in its tooltip, so that wraps, and ends at the edge of the window with any scale of the
+// text. (Fails for one line as wide as the text is.)
+TEST(CommandLineTest, TheTooltipOfWhatIsCutStaysInTheWindow)
+{
+	for (const float scale : { 1.0f, 1.5f, 2.0f })
+	{
+		SCOPED_TRACE(scale);
+		LineWorld_T world("Підказка");
+		ImGui::GetStyle().FontScaleMain = scale;
+		FString text = "Preparing: Move";
+		for (uint32 i = 0u; i < 40u; ++i)
+		{
+			text += FString::Format(" /Project/Дуже/Довга/Дорога/Файл_{}.png", i);
+		}
+		world.Line.SetPreparing(text);
+		ASSERT_EQ(world.At(1.0), text);
+		world.Width = 250.0f;
+		const auto draw = [&world] { world.Draw(); };
+		world.Frames.Run(draw, 2u);
+		ImGui::GetIO().AddMousePosEvent(world.TextAt.x + 100.0f, world.TextAt.y + 5.0f);
+		world.Frames.Run(draw, 120u);
+		const ImGuiWindow* tooltip = nullptr;
+		for (const ImGuiWindow* const window : ImGui::GetCurrentContext()->Windows)
+		{
+			if (window->Active && !window->Hidden && (window->Flags & ImGuiWindowFlags_Tooltip) != 0)
+			{
+				tooltip = window;
+			}
+		}
+		ASSERT_NE(tooltip, nullptr);
+		const ImVec2 display = ImGui::GetIO().DisplaySize;
+		EXPECT_GE(tooltip->Pos.x, 0.0f);
+		EXPECT_GE(tooltip->Pos.y, 0.0f);
+		EXPECT_LE(tooltip->Pos.x + tooltip->Size.x, display.x);
+		EXPECT_LE(tooltip->Pos.y + tooltip->Size.y, display.y);
+		EXPECT_LE(tooltip->ContentSize.x, tooltip->Size.x) << "nothing of it is cut";
+		EXPECT_GT(tooltip->ContentSize.y, 3.0f * ImGui::GetTextLineHeight());
+	}
+}
+
+// The file is named in the text already. A second line that says the same looks like a second reason.
+TEST(CommandLineTest, TheDetailsOfARefusalSayNothingTwice)
+{
+	test::files::FileWorld_T world("Двічі");
+	world.WriteProject();
+	world.Open();
+	std::optional<editor::EditorDialog_D> asked;
+	editor::CommandLine_T line(
+		[&asked] (editor::EditorDialog_D Dialog, editor::DialogQueue_T::Answer_T) { asked = std::move(Dialog); },
+		[] {});
+	{
+		const std::ifstream holder(world.Tree.Abs("/Project/Дерево.png"), std::ios::binary);
+		ASSERT_TRUE(holder.is_open());
+		(void)world.Run(
+			test::files::MakeCommand(AssetCommandKind_E::Move, { test::files::OfAsset(1u, "/Project/Кора.png") }));
+	}
+	line.Update(world.Commands.get(), false, 1.0);
+	EXPECT_EQ(line.GetText(), "Not renamed: another program has '/Project/Дерево.png' open");
+	test::ImGuiFrames_T frames;
+	ImGuiID details = 0u;
+	const auto draw = [&]
+	{
+		ImGui::Begin("Панель");
+		ImGui::PushID("##CommandLine");
+		details = ImGui::GetID("Details");
+		ImGui::PopID();
+		line.Draw(world.Commands.get(), 800.0f);
+		ImGui::End();
+	};
+	frames.Run(draw, 2u);
+	frames.Activate(details, draw);
+	ASSERT_TRUE(asked.has_value());
+	EXPECT_EQ(asked->Text, line.GetText());
+	EXPECT_TRUE(asked->Lines.empty());
 }
 #endif

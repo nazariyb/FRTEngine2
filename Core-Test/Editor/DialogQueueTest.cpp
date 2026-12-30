@@ -452,6 +452,34 @@ TEST(DialogQueueTest, NothingIsPressedWhileTheDialogIsBusy)
 	EXPECT_EQ(world.Answers.back(), "Перенести: Так");
 }
 
+// Nobody can have an answer to what is still being found out: no key does anything in it but Esc, neither to a button nor to what
+// stands above them, and the usual button has the keyboard as soon as it can be pressed.
+TEST(DialogQueueTest, ADialogThatBeginsBusyTakesNoKeyUntilItIsReady)
+{
+	DialogWorld_T world;
+	EditorDialog_D dialog = MakeDialog("Замінити");
+	dialog.bBusy = true;
+	dialog.Check = editor::DialogCheck_D { "Також у коді", false };
+	world.Ask(dialog);
+	world.Run(3u);
+	for (const ImGuiKey key :
+		{ ImGuiKey_Enter, ImGuiKey_Space, ImGuiKey_DownArrow, ImGuiKey_Space, ImGuiKey_Tab, ImGuiKey_Enter })
+	{
+		world.Press(key);
+		ASSERT_TRUE(world.Answers.empty()) << ImGui::GetKeyName(key);
+		ASSERT_FALSE(world.Queue.Find(1u)->Check->bSet) << ImGui::GetKeyName(key);
+	}
+	world.Queue.Find(1u)->bBusy = false;
+	world.Run(2u);
+	world.Press(ImGuiKey_Enter);
+	EXPECT_EQ(world.Answers, (Answers_T { "Замінити: Так" }));
+
+	world.Ask(dialog);
+	world.Run(3u);
+	world.Press(ImGuiKey_Escape);
+	EXPECT_EQ(world.Answers.back(), "Замінити: Скасувати");
+}
+
 TEST(DialogQueueTest, AScriptedAnswerFillsInTheFields)
 {
 	DialogWorld_T world;

@@ -20,6 +20,7 @@
 #include <cgltf.h>
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/FileHash.h"
 #include "Assets/Discovery/BuiltinExcludes.h"
 #include "Assets/Discovery/MountScanner.h"
 #include "Assets/Discovery/Mounts.h"
@@ -39,6 +40,7 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/DocumentImporter.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
+#include "Assets/Pipeline/Importers/ImporterUtils.h"
 #include "Assets/Pipeline/Importers/LegacyMaterialTree.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/RegistryRecords.h"
@@ -3047,6 +3049,10 @@ public:
 		{
 			return false;
 		}
+		if (Command.Options.bMoveTogether && !TakeUsedAlong())
+		{
+			return false;
+		}
 		for (const auto& [item, asked] : Roots)
 		{
 			if (item.bFolder)
@@ -3057,6 +3063,10 @@ public:
 			{
 				PlaceFile(item, asked);
 			}
+		}
+		if (Out.Refusals.empty())
+		{
+			AddCompanions();
 		}
 		if (Out.Refusals.empty())
 		{
@@ -3150,6 +3160,213 @@ private:
 			return;
 		}
 		Copies.push_back(Copy_D { Item.Path, *to, Item.Record, FindMeta(Item.Path), {}, {}, {} });
+	}
+
+	// The files without a record that the asset's importer reads keep their place beside it, as in a move: in another folder
+	// the copy gets its own. What has the name there already stays as it is, and FindLeftBehind says whether it will do.
+	void AddCompanions ()
+	{
+		const size_t chosen = Copies.size();
+		for (size_t index = 0u; index < chosen; ++index)
+		{
+			const Copy_D copy = Copies[index];
+			const FStringView folder = GetMountPathParent(copy.From);
+			const FStringView newFolder = GetMountPathParent(copy.To);
+			if (!copy.Folder.IsEmpty() || !copy.Record.has_value() || folder == newFolder)
+			{
+				continue;
+			}
+			Context.View->ForEachCompanion(*copy.Record, [&] (FStringView Path)
+			{
+				const std::optional<FString> companion = FindFile(Path);
+				if (!companion.has_value() || !IsMountPathAtOrBelow(*companion, folder, false)
+					|| FindRecord(*companion).has_value())
+				{
+					return;
+				}
+				const FString wanted = Rebase(*companion, folder, newFolder);
+				const bool bTaken = std::ranges::any_of(
+					Copies, [&wanted] (const Copy_D& Other) { return Other.To.FoldCase() == wanted.FoldCase(); });
+				if (bTaken || FindEntry(wanted) != nullptr)
+				{
+					return;
+				}
+				if (std::optional<FString> to = TakeTarget(wanted, false, *companion))
+				{
+					Copies.push_back(Copy_D { *companion, std::move(*to), {}, FindMeta(*companion), {}, {}, {} });
+				}
+			});
+		}
+	}
+
+	// ---- Copy together ----
+
+
+	// What comes along with the copies that go to another folder.
+	struct Along_D
+	{
+		FString Common;                                   // the lowest folder that all of it lies in, the originals too
+		FString Destination;                              // what the copies have in the place of that one
+		std::vector<std::pair<FString, FString>> Files;   // from and to, without what is there already
+	};
+
+
+	/**
+	 * What the copied files name by path, and what that names in turn, is copied with them to the one new folder, with its
+	 * places to them kept. What names them goes on naming the originals. What is copied beside itself shares it with its
+	 * original, and stays where it was asked for.
+	 */
+	[[nodiscard]] bool TakeUsedAlong ()
+	{
+		Along_D along;
+		FString subject;
+		if (FString problem = FindAlong(along, subject); !problem.IsEmpty() || !Out.Refusals.empty())
+		{
+			if (!problem.IsEmpty())
+			{
+				Refuse(subject, std::move(problem));
+			}
+			return false;
+		}
+		for (auto& [item, asked] : Roots)
+		{
+			if (!StaysInFolder(item, asked))
+			{
+				asked.To = JoinChild(
+					Rebase(GetMountPathParent(item.Path), along.Common, along.Destination), GetMountPathLeaf(asked.To));
+			}
+		}
+		for (const auto& [from, to] : along.Files)
+		{
+			AssetCommandItem_D asked;
+			asked.To = to;
+			Roots.emplace_back(Item_D { from, FindRecord(from), false }, std::move(asked));
+		}
+		if (const size_t count = along.Files.size(); count != 0u)
+		{
+			Note(FString::Format(
+				"{} more {} copied from '{}' to '{}', '{}' the first", count, count == 1u ? "file is" : "files are",
+				unicode::ToDisplayText(along.Common), unicode::ToDisplayText(along.Destination),
+				unicode::ToDisplayText(GetMountPathLeaf(along.Files.front().first))));
+		}
+		return true;
+	}
+
+	[[nodiscard]] static bool StaysInFolder (const Item_D& Item, const AssetCommandItem_D& Asked)
+	{
+		return Asked.To.IsEmpty() || GetMountPathParent(Asked.To) == GetMountPathParent(Item.Path);
+	}
+
+	// Why it cannot come along, which is about OutSubject; empty: it can. A folder that cannot be listed is refused.
+	[[nodiscard]] FString FindAlong (Along_D& OutAlong, FString& OutSubject)
+	{
+		static constexpr FStringLiteral kOtherFolder =
+			"what it uses by its path can only be copied along to another folder";
+		OutSubject = Roots.front().first.Path;
+		std::vector<FString> waiting;
+		for (const auto& [item, asked] : Roots)
+		{
+			if (StaysInFolder(item, asked))
+			{
+				continue;
+			}
+			const FStringView folder = GetMountPathParent(asked.To);
+			if (OutAlong.Destination.IsEmpty())
+			{
+				OutSubject = item.Path;
+				OutAlong.Destination = FString(folder);
+				OutAlong.Common = FString(GetMountPathParent(item.Path));
+			}
+			if (folder.IsEmpty() || folder != OutAlong.Destination)
+			{
+				OutSubject = item.Path;
+				return kOtherFolder;
+			}
+			OutAlong.Common = FString(GetCommonFolder(OutAlong.Common, GetMountPathParent(item.Path)));
+			if (!item.bFolder)
+			{
+				waiting.push_back(item.Path);
+				continue;
+			}
+			Tree_D tree;
+			(void)ListTree(item.Path, tree);
+			waiting.insert(waiting.end(), tree.Files.begin(), tree.Files.end());
+		}
+		if (OutAlong.Destination.IsEmpty())
+		{
+			return kOtherFolder;
+		}
+		const std::vector<FString> used = FindUsed(std::move(waiting));
+		for (const FString& path : used)
+		{
+			OutAlong.Common = FString(GetCommonFolder(OutAlong.Common, GetMountPathParent(path)));
+		}
+		if (OutAlong.Common.IsEmpty())
+		{
+			return "what it uses by its path lies in another mount: it cannot be copied along";
+		}
+		if (OutAlong.Common == OutAlong.Destination)
+		{
+			return FString::Format(
+				"what it uses by its path lies in '{}' already: only another folder can take all of it",
+				unicode::ToDisplayText(OutAlong.Destination));
+		}
+		for (const FString& path : used)
+		{
+			if (FString to = Rebase(path, OutAlong.Common, OutAlong.Destination); !HasSameBytes(to, path))
+			{
+				OutAlong.Files.emplace_back(path, std::move(to));
+			}
+		}
+		return {};
+	}
+
+	// What the files that wait name by path, and what that names in turn, without those files themselves.
+	[[nodiscard]] std::vector<FString> FindUsed (std::vector<FString> Waiting)
+	{
+		std::vector<FString> used;
+		std::unordered_set<FString> seen(Waiting.begin(), Waiting.end());
+		while (!Waiting.empty())
+		{
+			const FString path = std::move(Waiting.back());
+			Waiting.pop_back();
+			ForEachLink(path, [&] (const FString& Other, bool bUser, FStringView, SRecordId)
+			{
+				if (!bUser && seen.insert(Other).second && FindFile(Other) == Other)
+				{
+					used.push_back(Other);
+					Waiting.push_back(Other);
+				}
+			});
+		}
+		std::ranges::sort(used);
+		return used;
+	}
+
+	// Whether a file is at Place that has the bytes of the one at Original: a copy that looks for it there is served. Files of
+	// one size alone are read for that.
+	[[nodiscard]] bool HasSameBytes (FStringView Place, FStringView Original) const
+	{
+		SFileData there;
+		SFileData original;
+		const std::optional<uint32> row = Context.View->FindFileExact(Place);
+		const std::optional<uint32> originalRow = Context.View->FindFileExact(Original);
+		if (!row.has_value() || !originalRow.has_value() || !Context.View->GetFile(*row, there)
+			|| !Context.View->GetFile(*originalRow, original) || there.Size != original.Size)
+		{
+			return false;
+		}
+		const auto read = [this] (const SFileData& File) -> std::optional<hash::SContentHash>
+		{
+			if (File.ContentHash.IsValid())
+			{
+				return File.ContentHash;
+			}
+			const std::optional<std::filesystem::path> file = GetAbsolute(File.MountPath);
+			return file.has_value() ? HashFileStable(*file) : std::nullopt;
+		};
+		const std::optional<hash::SContentHash> hash = read(there);
+		return hash.has_value() && hash == read(original);
 	}
 
 	void PlaceFolder (const FString& From, const AssetCommandItem_D& Asked)
@@ -3501,28 +3718,47 @@ private:
 		return found != CopyOf.end() ? found->second : nullptr;
 	}
 
-	// What a copy finds by a path from its own folder and does not find any more.
+	// What an original finds by a path from its own folder, and its copy does not: neither what the original has nor a copy of
+	// that lies there.
 	void FindLeftBehind ()
 	{
-		std::unordered_map<FString, FString> moves;
+		std::set<std::pair<FString, FString>> copied;
 		for (const Copy_D& copy : Copies)
 		{
-			moves.emplace(copy.From, copy.To);
+			copied.emplace(copy.From, copy.To);
 		}
 		for (const Copy_D& copy : Copies)
 		{
+			const FStringView newFolder = GetMountPathParent(copy.To);
 			ForEachLink(copy.From, [&] (const FString& Other, bool bUser, FStringView, SRecordId)
 			{
-				const bool bComes = moves.contains(Other);
-				if (!bUser && !bComes && FindFile(Other)
-					&& GetRelativeName(GetMountPathParent(copy.From), Other)
-						!= GetRelativeName(GetMountPathParent(copy.To), Other))
+				if (bUser || !FindFile(Other))
+				{
+					return;
+				}
+				const FString name = GetRelativeName(GetMountPathParent(copy.From), Other);
+				const std::optional<FString> wanted = importers::ResolveFolderReference(newFolder, name);
+				if (!wanted.has_value()
+					|| (*wanted != Other && !copied.contains({ Other, *wanted }) && !HasSameBytes(*wanted, Other)))
 				{
 					Out.LeftBehind.push_back(Other);
 				}
 			});
 		}
 		SortUses();
+		if (!Command.Options.bMoveTogether && !Out.LeftBehind.empty())
+		{
+			// What TakeUsedAlong would take, so that the question and the outcome say the same number.
+			Along_D along;
+			FString subject;
+			if (FindAlong(along, subject).IsEmpty())
+			{
+				for (auto& [from, to] : along.Files)
+				{
+					Out.GoAlong.push_back(std::move(from));
+				}
+			}
+		}
 	}
 
 	std::vector<std::pair<Item_D, AssetCommandItem_D>> Roots;

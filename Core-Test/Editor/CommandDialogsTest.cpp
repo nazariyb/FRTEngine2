@@ -229,7 +229,7 @@ TEST(CommandDialogsTest, ADeletionSaysWhoUsesItAndOffersAReplacement)
 		dialog.Notes,
 		(Names_T {
 			"Paths written as plain text in code are not found.",
-			"4 references will be reported as REF001.",
+			"3 references will be reported as REF001.", "1 use in code will be reported as REF008.",
 			"The files go to the Recycle Bin. Undo brings them back."
 		}));
 	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Delete", "Cancel" }));
@@ -347,6 +347,23 @@ TEST(CommandDialogsTest, ADeletionCountsOnlyTheReferencesThatFindNothing)
 	dialog.Pick->bTicked = true;
 	UpdateCommandDialog(command, plan, dialog);
 	EXPECT_EQ(dialog.Notes, (Names_T { texts, along, bin })) << "the picked one takes them all over";
+
+	// What the code asks for has a code of its own, and is counted apart.
+	const FString one =
+		"1 reference leads to '/Project/Images/Rock2.png' from then on: the id ledger says that it took the "
+		"place of what goes";
+	plan.Uses[1].LeadsTo.Clear();
+	plan.Uses[2].LeadsTo.Clear();
+	plan.Uses.push_back(world.MakeUse("Source/Game.cpp", "52:7", AssetUseKind_E::Code));
+	EXPECT_EQ(
+		show(one).Notes,
+		(Names_T {
+			texts, "1 reference will be reported as REF001.", "2 uses in code will be reported as REF008.", one, along,
+			bin
+		}));
+	plan.Uses = { world.MakeUse("Source/Game.cpp", "41:7", AssetUseKind_E::Code) };
+	plan.Notes.clear();
+	EXPECT_EQ(world.Show(command, plan).Notes, (Names_T { texts, "1 use in code will be reported as REF008.", bin }));
 }
 
 TEST(CommandDialogsTest, AnImportAsksWhatToDoWithEachNameThatIsTaken)
@@ -1312,6 +1329,60 @@ TEST(CommandDialogsTest, SeveralFoldersAreCopiedAfterAQuestionToo)
 	EXPECT_EQ(MakeAnsweredCommand(copy, dialog, 0u), copy);
 }
 
+// A copy that would not find what its model names asks what a move asks. (Fails when only the line afterwards says it.)
+TEST(CommandDialogsTest, ACopyThatLeavesFilesBehindAsksAsAMoveDoes)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	SAssetCommand copy = world.Make(Duplicate, { "/Project/Models/Crate.gltf" });
+	copy.Items[0].To = "/Project/Data/Crate.gltf";
+	AssetCommandPlan_D plan;
+	EXPECT_FALSE(AsksSomething(copy, plan, world.View()));
+	plan.LeftBehind = { "/Project/Models/Кора.png", "/Project/Models/Лак.png" };
+	plan.GoAlong = plan.LeftBehind;
+	ASSERT_TRUE(AsksSomething(copy, plan, world.View()));
+	EditorDialog_D dialog = world.Show(copy, plan);
+	EXPECT_EQ(dialog.Title, "Duplicate Crate.gltf");
+	EXPECT_EQ(dialog.Text, "Copy 1 asset to /Project/Data.");
+	EXPECT_FALSE(dialog.Name) << "it goes under the first name that is free";
+	ASSERT_EQ(dialog.Lists.size(), 1u);
+	EXPECT_EQ(dialog.Lists[0].Text, "These files are used by it and would stay behind:");
+	EXPECT_EQ(LinesOf(dialog.Lists[0]).size(), 2u);
+	EXPECT_EQ(dialog.Notes, (Names_T { "\"Copy together\" takes 2 more files along." }));
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Copy together", "Copy anyway", "Cancel" }));
+	EXPECT_TRUE(MakeAnsweredCommand(copy, dialog, 0u)->Options.bMoveTogether);
+	EXPECT_EQ(MakeAnsweredCommand(copy, dialog, 1u), copy);
+
+	// One of several lies in that folder already and is copied beside itself: it has no place of its own to name.
+	SAssetCommand several = world.Make(Duplicate, { kBrick, "/Project/Models/Crate.gltf" });
+	several.Items[1].To = "/Project/Images/Crate.gltf";
+	EXPECT_EQ(world.Show(several, plan).Text, "Copy 2 assets to /Project/Images.");
+
+	// A folder keeps the field for its name.
+	SAssetCommand folder = world.Make(Duplicate);
+	folder.Items = { { {}, "/Project/Images", "/Project/Data/Images" } };
+	EXPECT_EQ(ButtonsOf(world.Show(folder, {})), (Names_T { "Duplicate", "Cancel" }));
+	dialog = world.Show(folder, plan);
+	EXPECT_TRUE(dialog.Name);
+	EXPECT_EQ(dialog.Lists.size(), 1u);
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Copy together", "Copy anyway", "Cancel" }));
+
+	// The answer is planned once more, and asks nothing else.
+	world.Plan = [&plan] (const SAssetCommand& Command)
+	{
+		return Command.Options.bMoveTogether ? AssetCommandPlan_D {} : plan;
+	};
+	world.Dialogs.Open(copy);
+	world.Step(3u);
+	ASSERT_NE(world.GetShown(), nullptr);
+	world.PressKey(ImGuiKey_Enter);
+	world.Step(3u);
+	ASSERT_EQ(world.Submitted.size(), 1u);
+	EXPECT_TRUE(world.Submitted[0].Options.bMoveTogether);
+	EXPECT_EQ(world.Submitted[0].Items, copy.Items);
+	EXPECT_FALSE(world.Dialogs.IsWorking());
+}
+
 TEST(CommandDialogsTest, AFolderThatWasDroppedElsewhereIsCopiedThere)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -1395,10 +1466,13 @@ TEST(CommandDialogsTest, APlanThatTakesLongIsWaitedForAndCanBeGivenUp)
 	EXPECT_EQ(world.Dialogs.GetPreparing(), "Preparing: Delete 1 asset: Цегла.png");
 	world.Step(10u);
 	ASSERT_NE(world.GetShown(), nullptr);
-	EXPECT_EQ(world.GetShown()->Text, "...");
+	EXPECT_EQ(world.GetShown()->Text, "Preparing: Delete 1 asset: Цегла.png");
 	EXPECT_EQ(world.Dialogs.GetPreparing(), "") << "the dialog says it now";
+	EXPECT_EQ(world.Dialogs.TakeCancelled(), "");
 	world.PressKey(ImGuiKey_Escape);
 	world.Step(2u);
+	EXPECT_EQ(world.Dialogs.TakeCancelled(), "Not deleted: cancelled");
+	EXPECT_EQ(world.Dialogs.TakeCancelled(), "") << "it is said once";
 	EXPECT_FALSE(world.Dialogs.IsWorking());
 	world.bHoldPlans = false;
 	world.Step(5u);
@@ -1426,5 +1500,169 @@ TEST(CommandDialogsTest, APlanThatTakesLongIsWaitedForAndCanBeGivenUp)
 	ASSERT_NE(world.GetShown(), nullptr);
 	EXPECT_EQ(world.GetShown()->Text, "Nothing uses it.");
 	EXPECT_EQ(world.Dialogs.GetPreparing(), "");
+}
+
+// Whoever presses Enter for the question that he expects has not seen it yet: until it is there no button has the keyboard, and
+// the key that he holds down is not its answer.
+TEST(CommandDialogsTest, WhatIsPressedBeforeThePlanIsThereAnswersNothing)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	world.Plan = [&world] (const SAssetCommand&)
+	{
+		AssetCommandPlan_D plan;
+		plan.Uses = { world.MakeUse("/Project/Models/Crate.gltf", "images[1]", AssetUseKind_E::Path) };
+		return plan;
+	};
+	world.bHoldPlans = true;
+	SAssetCommand rename = world.Make(Move, { kBrick });
+	rename.Items[0].To = "/Project/Images/Стіна.png";
+	world.Dialogs.Open(rename);
+	world.Step(65u);
+	ASSERT_NE(world.Queue.Find(1u), nullptr);
+	EXPECT_EQ(world.Queue.Find(1u)->Text, "Preparing: Rename Цегла.png to Стіна.png");
+	for (const ImGuiKey key : {
+		ImGuiKey_Enter, ImGuiKey_KeypadEnter, ImGuiKey_Space, ImGuiKey_Tab, ImGuiKey_Enter, ImGuiKey_LeftArrow,
+		ImGuiKey_Space
+	})
+	{
+		world.PressKey(key);
+		ASSERT_TRUE(world.Dialogs.IsWorking()) << ImGui::GetKeyName(key);
+		ASSERT_NE(world.Queue.Find(1u), nullptr) << ImGui::GetKeyName(key);
+	}
+
+	ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
+	world.Step(2u);
+	world.bHoldPlans = false;
+	world.Step(3u);
+	const EditorDialog_D* const shown = world.Queue.Find(1u);
+	ASSERT_NE(shown, nullptr) << "it is the same dialog";
+	EXPECT_EQ(shown->Lists.size(), 1u);
+	EXPECT_EQ(ButtonsOf(*shown), (Names_T { "Rename anyway", "Cancel" }));
+	EXPECT_TRUE(world.Submitted.empty());
+	ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, false);
+	world.Step(3u);
+	EXPECT_TRUE(world.Submitted.empty()) << "it was pressed before the question was there";
+	EXPECT_TRUE(world.Dialogs.IsWorking());
+	world.PressKey(ImGuiKey_Enter);
+	ASSERT_EQ(world.Submitted.size(), 1u);
+	EXPECT_EQ(world.Submitted[0], rename);
+	EXPECT_FALSE(world.Dialogs.IsWorking());
+
+	// Of what deletes something Cancel has it, as always.
+	world.bHoldPlans = true;
+	world.Dialogs.Open(world.Make(Delete, { kBrick }));
+	world.Step(65u);
+	world.PressKey(ImGuiKey_Enter);
+	ASSERT_NE(world.Queue.Find(2u), nullptr);
+	world.bHoldPlans = false;
+	world.Step(3u);
+	ASSERT_NE(world.Queue.Find(2u), nullptr);
+	EXPECT_EQ(ButtonsOf(*world.Queue.Find(2u)), (Names_T { "Delete", "Cancel" }));
+	world.PressKey(ImGuiKey_Enter);
+	EXPECT_EQ(world.Submitted.size(), 1u);
+	EXPECT_FALSE(world.Dialogs.IsWorking());
+	EXPECT_EQ(world.Dialogs.TakeCancelled(), "") << "its question said what it is about";
+
+	// Whoever does not want to wait presses Esc, or the button with the mouse.
+	world.bHoldPlans = true;
+	world.Dialogs.Open(rename);
+	world.Step(65u);
+	world.PressKey(ImGuiKey_Escape);
+	EXPECT_FALSE(world.Dialogs.IsWorking());
+	EXPECT_EQ(world.Dialogs.TakeCancelled(), "Not renamed: cancelled");
+	rename.Items[0].To = "/Project/Models/Цегла.png";
+	world.Dialogs.Open(rename);
+	world.Step(65u);
+	world.PressKey(ImGuiKey_Escape);
+	EXPECT_EQ(world.Dialogs.TakeCancelled(), "Not moved: cancelled");
+	EXPECT_EQ(world.Submitted.size(), 1u);
+}
+
+// The registry moves on while a plan is made, most of all where one takes long: then the question is there, and is planned once
+// more before anybody can answer it. The keyboard waits for that plan too, and does not go to Cancel, the one button that can be
+// pressed meanwhile. (Fails when the question that comes gets the keyboard at once.)
+TEST(CommandDialogsTest, AQuestionThatIsPlannedOnceMoreGetsTheKeyboardAfterThat)
+{
+	FRT_TEST_MEMORY_POOL();
+	// Whether a dialog said before that the plan is being made.
+	for (const bool bWaits : { true, false })
+	{
+		SCOPED_TRACE(bWaits);
+		CommandWorld_T world;
+		world.Plan = [&world] (const SAssetCommand&)
+		{
+			AssetCommandPlan_D plan;
+			plan.Uses = { world.MakeUse("/Project/Models/Crate.gltf", "images[1]", AssetUseKind_E::Path) };
+			return plan;
+		};
+		world.bHoldPlans = true;
+		SAssetCommand rename = world.Make(Move, { kBrick });
+		rename.Items[0].To = "/Project/Images/Стіна.png";
+		world.Dialogs.Open(rename);
+		world.Step(bWaits ? 65u : 5u);
+		EXPECT_EQ(world.GetShown() != nullptr, bWaits);
+		SRegistryDelta delta;
+		registry_test::AddTexture(delta, "/Project/Images/Новий.png");
+		world.Store.Commit(std::move(delta));
+		world.bHoldPlans = false;
+		world.Step();
+		world.bHoldPlans = true;
+		world.Step(3u);
+		ASSERT_NE(world.GetShown(), nullptr);
+		EXPECT_FALSE(world.GetShown()->bWaits);
+		EXPECT_TRUE(world.GetShown()->bBusy);
+		EXPECT_EQ(world.Requested.size(), 2u);
+		for (const ImGuiKey key : { ImGuiKey_Enter, ImGuiKey_Space })
+		{
+			world.PressKey(key);
+			ASSERT_TRUE(world.Dialogs.IsWorking()) << ImGui::GetKeyName(key);
+		}
+		world.bHoldPlans = false;
+		world.Step(3u);
+		ASSERT_NE(world.GetShown(), nullptr);
+		EXPECT_EQ(ButtonsOf(*world.GetShown()), (Names_T { "Rename anyway", "Cancel" }));
+		EXPECT_TRUE(world.Submitted.empty());
+		world.PressKey(ImGuiKey_Enter);
+		ASSERT_EQ(world.Submitted.size(), 1u) << "its usual button has the keyboard";
+		EXPECT_EQ(world.Submitted[0], rename);
+	}
+}
+
+// What the plan goes on without is not done, so nothing counts or names it: the note alone says why.
+TEST(CommandDialogsTest, WhatIsLeftOutIsNotCounted)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	AssetCommandPlan_D plan;
+	plan.LeftOut = { FString(kTree) };
+	plan.Notes = { "'Дерево.png' is there already. Дерево.png is left out" };
+	SAssetCommand move = world.Make(Move, { kBrick, kTree });
+	for (AssetCommandItem_D& item : move.Items)
+	{
+		item.To = "/Project/Models/x.png";
+	}
+	EditorDialog_D dialog = world.Show(move, plan);
+	EXPECT_EQ(dialog.Title, "Move 1 asset");
+	EXPECT_EQ(dialog.Text, "Move 1 asset to /Project/Models.");
+	EXPECT_EQ(dialog.Notes, plan.Notes);
+	EXPECT_EQ(MakeAnsweredCommand(move, dialog, 0u)->Items.size(), 2u) << "it is planned again as it was asked for";
+
+	SAssetCommand copy = move;
+	copy.Kind = Duplicate;
+	copy.Items.push_back({ {}, "/Project/Images", "/Project/Models/Images" });
+	dialog = world.Show(copy, plan);
+	EXPECT_EQ(dialog.Title, "Duplicate 1 folder and 1 asset");
+	EXPECT_EQ(
+		dialog.Text,
+		"Copy Цегла.png, Images, each under the next free name: 5 files. References between them will point at the "
+		"copies.");
+	plan.LeftOut = { "/Project/Images" };
+	EXPECT_EQ(world.Show(copy, plan).Title, "Duplicate 2 assets") << "a folder is left out by its own path";
+
+	const SAssetCommand deletion = world.Make(Delete, { kBrick, kTree });
+	plan.LeftOut = { FString(kBrick) };
+	EXPECT_EQ(world.Show(deletion, plan).Title, "Delete 1 asset: Дерево.png");
+	EXPECT_EQ(world.Show(deletion, {}).Title, "Delete 2 assets: Цегла.png, Дерево.png");
 }
 #endif

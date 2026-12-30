@@ -499,6 +499,170 @@ TEST(PlanFilesTest, WhatMovesTogetherIsAllThatOneLinkAfterAnotherLeadsTo)
 	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
 }
 
+// The copy of a model finds by its URIs what lies beside it, so in another folder it needs its buffer and its textures there, as
+// a model that is moved does; beside the original it shares them. (Fails when only a move looks after them.)
+TEST(PlanFilesTest, ACopyOfAModelElsewhereTakesWhatItNamesAsAMoveDoes)
+{
+	FileWorld_T world("Копія моделі");
+	world.WriteProject();
+	world.Tree.Write("/Project/Чуже/Ящик.bin", "9876");
+	world.Open();
+	const Files_D before = world.Capture();
+	const std::vector<FString> problems = world.GetProblems();   // of the file that is nobody's
+	SAssetCommand copy = MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(5u, "/Project/Нове/Ящик.gltf") });
+	copy.Items.front().OnTaken = OnTaken_E::KeepBoth;
+	const AssetCommandPlan_D alone = world.Plan(copy);
+	EXPECT_EQ(alone.LeftBehind, std::vector<FString> { "/Project/Модель/Текстури/Кора.png" });
+	EXPECT_EQ(alone.GoAlong, (std::vector<FString> { "/Project/Модель/Текстури/Кора.png", "/Project/Модель/Ящик.bin" }))
+		<< "as many as the outcome says";
+	EXPECT_EQ(
+		GetSteps(alone),
+		(std::vector<FString> {
+			"MakeFolder /Project/Нове", "WriteFile /Project/Нове/Ящик.gltf.meta",
+			"CopyFile /Project/Модель/Ящик.gltf -> /Project/Нове/Ящик.gltf",
+			"CopyFile /Project/Модель/Ящик.bin -> /Project/Нове/Ящик.bin"
+		}));
+
+	copy.Options.bMoveTogether = true;
+	const AssetCommandPlan_D together = world.Plan(copy);
+	EXPECT_TRUE(together.Refusals.empty()) << world.Describe(together).CStr();
+	EXPECT_EQ(together.LeftBehind, std::vector<FString> {});
+	EXPECT_EQ(together.GoAlong, std::vector<FString> {});
+	const AssetCommandOutcome_D outcome = world.Do(copy);
+	EXPECT_TRUE(outcome.Text.Contains("2 more files are copied from '/Project/Модель' to '/Project/Нове'"))
+		<< outcome.Text.CStr();
+	EXPECT_EQ(
+		DescribeDifference(before, world.Capture()),
+		"new: /Project/Нове/\nnew: /Project/Нове/Текстури/\nnew: /Project/Нове/Текстури/Кора.png\n"
+		"new: /Project/Нове/Текстури/Кора.png.meta\nnew: /Project/Нове/Ящик.bin\nnew: /Project/Нове/Ящик.gltf\n"
+		"new: /Project/Нове/Ящик.gltf.meta\n");
+	EXPECT_NE(world.GuidAt("/Project/Нове/Текстури/Кора.png"), MakeId(6u)) << "an asset of its own";
+	EXPECT_EQ(world.GetProblems(), problems);
+
+	// Once more: what is there already with the same bytes serves the second copy too.
+	const Files_D once = world.Capture();
+	copy.Options.bMoveTogether = false;
+	EXPECT_EQ(world.Plan(copy).LeftBehind, std::vector<FString> {});
+	copy.Options.bMoveTogether = true;
+	(void)world.Do(copy);
+	EXPECT_EQ(
+		DescribeDifference(once, world.Capture()),
+		"new: /Project/Нове/Ящик_1.gltf\nnew: /Project/Нове/Ящик_1.gltf.meta\n");
+	world.Undo();
+	world.Undo();
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+
+	// Something else has the buffer's name there.
+	SAssetCommand other = MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(5u, "/Project/Чуже/Ящик.gltf") });
+	EXPECT_EQ(
+		world.Plan(other).LeftBehind,
+		(std::vector<FString> { "/Project/Модель/Текстури/Кора.png", "/Project/Модель/Ящик.bin" }));
+	other.Options.bMoveTogether = true;
+	const AssetCommandPlan_D taken = world.Plan(other);
+	ASSERT_FALSE(taken.Refusals.empty());
+	EXPECT_EQ(taken.Refusals.front().Message, "'/Project/Чуже/Ящик.bin' exists");
+
+	// Beside the original.
+	SAssetCommand beside = MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(5u) });
+	EXPECT_EQ(world.Plan(beside).LeftBehind, std::vector<FString> {});
+	EXPECT_EQ(
+		GetSteps(world.Plan(beside)),
+		(std::vector<FString> {
+			"WriteFile /Project/Модель/Ящик_1.gltf.meta",
+			"CopyFile /Project/Модель/Ящик.gltf -> /Project/Модель/Ящик_1.gltf"
+		}));
+	beside.Options.bMoveTogether = true;
+	EXPECT_FALSE(world.Plan(beside).Refusals.empty()) << "there is no other folder to take them to";
+}
+
+// Several are taken to a folder where one of them lies already. That one is copied beside itself, and the model's files come along
+// as they do for the model alone. (Fails when each item has to come from elsewhere.)
+TEST(PlanFilesTest, WhatLiesWhereTheOthersAreCopiedToStaysBesideItsOriginal)
+{
+	FileWorld_T world("Одне вже там");
+	world.WriteProject();
+	world.Open();
+	const Files_D before = world.Capture();
+	for (const FStringView place : { FStringView(), FStringView("/Project/Дерево_1.png") })
+	{
+		for (const bool bFirst : { true, false })
+		{
+			SCOPED_TRACE(bFirst);
+			SAssetCommand copy =
+				MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(1u, place), OfAsset(5u, "/Project/Ящик.gltf") });
+			if (!bFirst)
+			{
+				std::swap(copy.Items[0], copy.Items[1]);
+			}
+			const AssetCommandPlan_D asked = world.Plan(copy);
+			EXPECT_EQ(asked.LeftBehind, std::vector<FString> { "/Project/Модель/Текстури/Кора.png" });
+			EXPECT_EQ(asked.GoAlong.size(), 2u);
+			copy.Options.bMoveTogether = true;
+			const AssetCommandPlan_D together = world.Plan(copy);
+			ASSERT_TRUE(together.Refusals.empty()) << world.Describe(together).CStr();
+			const AssetCommandOutcome_D outcome = world.Do(copy);
+			EXPECT_TRUE(outcome.Text.Contains("2 more files are copied from '/Project/Модель' to '/Project'"))
+				<< outcome.Text.CStr();
+			EXPECT_EQ(
+				DescribeDifference(before, world.Capture()),
+				"new: /Project/Дерево_1.png\nnew: /Project/Дерево_1.png.meta\nnew: /Project/Текстури/\n"
+				"new: /Project/Текстури/Кора.png\nnew: /Project/Текстури/Кора.png.meta\nnew: /Project/Ящик.bin\n"
+				"new: /Project/Ящик.gltf\nnew: /Project/Ящик.gltf.meta\n");
+			world.Undo();
+			EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+		}
+	}
+}
+
+// The question promises as many files as the outcome counts: one that is there already with the same bytes is not copied again.
+TEST(PlanFilesTest, TheQuestionOfACopyCountsNoFileThatIsThereAlready)
+{
+	FileWorld_T world("Скільки разом");
+	world.WriteProject();
+	world.WriteAsset("/Project/Модель/Бочка.gltf", MakeGltfText("Ящик.bin", "Обруч.png"), 7u);
+	world.WriteAsset("/Project/Модель/Обруч.png", MakePngText(21u), 8u);
+	world.Tree.Write("/Project/Нове/Ящик.bin", "1234");
+	world.Open();
+	SAssetCommand copy = MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(7u, "/Project/Нове/Бочка.gltf") });
+	const AssetCommandPlan_D asked = world.Plan(copy);
+	EXPECT_EQ(asked.LeftBehind, std::vector<FString> { "/Project/Модель/Обруч.png" });
+	EXPECT_EQ(asked.GoAlong, std::vector<FString> { "/Project/Модель/Обруч.png" });
+	copy.Options.bMoveTogether = true;
+	const AssetCommandOutcome_D outcome = world.Do(copy);
+	EXPECT_TRUE(outcome.Text.Contains("1 more file is copied from '/Project/Модель' to '/Project/Нове'"))
+		<< outcome.Text.CStr();
+}
+
+// What a model names beside its folder, as "../Спільне/Дуб.png", keeps its place to the copy, as it does in a move.
+TEST(PlanFilesTest, WhatIsCopiedTogetherKeepsItsPlacesToEachOther)
+{
+	FileWorld_T world("Копія поруч");
+	world.WriteProject();
+	world.WriteAsset("/Project/Меблі/Столи/Стіл.gltf", MakeGltfText("Стіл.bin", "../Спільне/Дуб.png"), 7u);
+	world.Tree.Write("/Project/Меблі/Столи/Стіл.bin", "abcd");
+	world.WriteAsset("/Project/Меблі/Спільне/Дуб.png", MakePngText(30u), 8u);
+	world.Open();
+	SAssetCommand copy = MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(7u, "/Project/Нове/Парта.gltf") });
+	EXPECT_EQ(world.Plan(copy).LeftBehind, std::vector<FString> { "/Project/Меблі/Спільне/Дуб.png" });
+	copy.Options.bMoveTogether = true;
+	(void)world.Do(copy);
+	for (const char* const file : { "Столи/Парта.gltf", "Столи/Стіл.bin", "Спільне/Дуб.png" })
+	{
+		EXPECT_TRUE(world.Tree.Exists(FString::Format("/Project/Нове/{}", FStringView(file)))) << file;
+	}
+	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
+
+	// A folder with what its files name outside it.
+	SAssetCommand folder =
+		MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Project/Меблі/Столи", "/Project/Інше/Глибше/Столи") });
+	EXPECT_EQ(world.Plan(folder).LeftBehind, std::vector<FString> { "/Project/Меблі/Спільне/Дуб.png" });
+	folder.Options.bMoveTogether = true;
+	(void)world.Do(folder);
+	EXPECT_TRUE(world.Tree.Exists("/Project/Інше/Глибше/Столи/Стіл.gltf"));
+	EXPECT_TRUE(world.Tree.Exists("/Project/Інше/Глибше/Спільне/Дуб.png"));
+	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
+}
+
 // A glTF writes "Моя діжка.bin" as "%D0%9C...%20...bin", and the registry keeps both names, in case a file with the other one
 // comes.
 TEST(PlanFilesTest, OnlyWhatIsThereStaysBehind)
@@ -1766,7 +1930,7 @@ TEST(PlanFilesTest, WhatThePlanHadToSayIsSaidWhenItIsDone)
 	const AssetCommandOutcome_D copy =
 		world.Run(MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(5u, "/Project/Інше/Ящик.gltf") }));
 	expect(copy, "'/Project/Модель/Текстури/Кора.png' is not copied along");
-	EXPECT_EQ(copy.Problems.size(), 2u) << "its buffer neither";
+	EXPECT_EQ(copy.Problems.size(), 1u) << "its buffer is, as with a move";
 }
 
 // A file that no importer takes is copied and is in no list of the assets: the line about the import says so, once for the

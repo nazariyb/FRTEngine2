@@ -124,8 +124,8 @@ struct AssetCommandPlan_D
 {
 	std::vector<SDiagnostic> Refusals;     // not empty: it cannot be done, and Submit refuses with them
 	std::vector<AssetUse_D> Uses;          // who uses what the command touches
-	std::vector<FString> LeftBehind;       // mount paths: used by path by what moves, and not moving along
-	std::vector<FString> GoAlong;          // Move, where something breaks: what bMoveTogether would take along
+	std::vector<FString> LeftBehind;       // mount paths: used by path by what moves or is copied, and not coming along
+	std::vector<FString> GoAlong;          // where something breaks by that: what bMoveTogether would take along
 	std::vector<FString> DirtyDocuments;   // mount paths: open with unsaved changes, and to be saved first
 	std::vector<FString> Notes;            // sentences: what the command does beside what its name says
 	std::vector<FString> LeftOut;          // mount paths: items that it goes on without; a note says why

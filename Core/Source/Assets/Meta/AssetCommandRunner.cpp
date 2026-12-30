@@ -29,6 +29,7 @@
 #include "Assets/Vcs/VcsProvider.h"
 #include "Assets/Vcs/VcsStatusTable.h"
 #include "Jobs/WorkerPool.h"
+#include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Platform/Timestamp.h"
@@ -69,7 +70,9 @@ constexpr double kMaxPlanWaitSeconds = 1.0;
 // How long a refusal stands at least that goes by itself: somebody has to read why nothing happened.
 constexpr double kMinPassingSeconds = 2.0;
 constexpr double kPassingPollSeconds = 0.25;
-// How long an operation writes .meta files behind its last file before the line says so.
+// How long after an answer about the files that other programs hold a worker asks again.
+constexpr double kHeldPollSeconds = 1.0;
+// How long an operation writes .meta files before its first file, or behind its last, before the line says so.
 constexpr double kMetasUntoldSeconds = 1.0;
 
 
@@ -213,15 +216,54 @@ enum class Stage_E : uint8
 };
 
 
-// A refusal for nothing but a state that ends without anybody's doing. Then it is about nothing any more, and goes.
+// A refusal for nothing but a state that ends without anybody's doing here. Then it is about nothing any more, and goes.
 struct Passing_D
 {
 	uint64 Ticket = 0u;
-	size_t Problems = 0u;             // of the ticket that are of this kind
-	FString Why;                      // as the status line and a document have it
-	MountId Mount = InvalidMountId;   // its version control system was changing the files
-	uint64 StaysUntil = 0u;           // a deadline
+	size_t Problems = 0u;                       // of the ticket that are of this kind
+	FString Why;                                // as the status line and a document have it
+	MountId Mount = InvalidMountId;             // its version control system was changing the files
+	std::vector<std::filesystem::path> Files;   // that another program had open
+	bool bFilesFree = false;                    // a worker found that none has any more
+	uint64 StaysUntil = 0u;                     // a deadline
 };
+
+
+// Asks whether the files of refusals are free. On a worker: a file that is held is waited for a second, and a drive may take
+// longer to say anything at all.
+struct HeldJob_T : Job_T
+{
+	std::vector<Passing_D> Refusals;
+};
+
+
+// As a command asks for them: whoever writes a file may let others delete it, but what it holds cannot be known meanwhile.
+[[nodiscard]] bool AreFree (const std::vector<std::filesystem::path>& Files)
+{
+	return std::ranges::all_of(Files, [] (const std::filesystem::path& File)
+	{
+		return !platform::Stat(File).has_value()
+			|| (platform::CanOpenForDelete(File)
+				&& platform::ProbeOpenSharingReadOnly(File) != platform::EFileFailure::InUse);
+	});
+}
+
+
+// "another program has '...' open", as the writer and HashStepFiles say it of the asset at Problem.Subject or of its meta. The
+// mount path of the file; empty: Problem says something else.
+[[nodiscard]] FString FindHeldFile (const SDiagnostic& Problem)
+{
+	for (const FStringView extension : { FStringView(), FStringView(MetaFileSuffix) })
+	{
+		const FString path = Problem.Subject + extension;
+		if (!Problem.Subject.IsEmpty()
+			&& Problem.Message == FString::Format("another program has '{}' open", unicode::ToDisplayText(path)))
+		{
+			return path;
+		}
+	}
+	return {};
+}
 
 
 struct Ticket_T
@@ -256,13 +298,15 @@ struct Ticket_T
 
 	uint32 OpsLeft = 0u;
 	std::vector<uint64> OpTickets;
-	std::set<uint64> EndedOps;     // those of them that were told of
-	std::vector<bool> FileSteps;   // of the operation that runs: which of its steps are a file that a person counts
-	std::vector<bool> MetaSteps;   // and which, behind the last of those, write a .meta
-	uint64 TellsMetasFrom = 0u;    // a timestamp, once the last of those files is done; 0: it is not
-	uint32 FilesBefore = 0u;       // of the operations before it
-	bool bGivenUp = false;         // an operation of it was planned over changing files, or stopped halfway
-	bool bAsksPerson = false;      // it stopped because of the version control system: its first problem says it all
+	std::set<uint64> EndedOps;           // those of them that were told of
+	std::vector<bool> FileSteps;         // of the operation that runs: which of its steps are a file that a person counts
+	std::vector<bool> FirstMetaSteps;    // which, before the first of those, write a .meta
+	std::vector<bool> MetaSteps;         // and which behind the last of them
+	uint64 TellsMetasFrom = 0u;          // a timestamp, once it writes such .meta files; 0: it does not
+	std::optional<uint32> StepsBefore;   // what the writer counts until it begins this one: the steps of the one before
+	uint32 FilesBefore = 0u;             // of the operations before it
+	bool bGivenUp = false;               // an operation of it was planned over changing files, or stopped halfway
+	bool bAsksPerson = false;            // it stopped because of the version control system: its first problem says it all
 	std::vector<SAssetOp> Inverses;
 	Passing_D Passing;
 	FString Remark;           // said after its success
@@ -440,6 +484,18 @@ constexpr Words_D kWords[] = {
 	return name.IsEmpty() || Problem.Message.Contains(name)
 		? Problem.Message
 		: FString::Format("{}: {}", name, Problem.Message);
+}
+
+// "3,000"
+[[nodiscard]] FString GroupDigits (uint32 Count)
+{
+	FString text = FString::Format("{}", Count);
+	for (uint32 at = text.Len(); at > 3u;)
+	{
+		at -= 3u;
+		text = FString::Format("{},{}", text.View().Left(at), text.View().RightChop(at));
+	}
+	return text;
 }
 
 [[nodiscard]] SDiagnostic MakeRefusal (FStringView MountPath, FString Message)
@@ -1933,8 +1989,20 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		ticket->Outcome.State = AssetCommandState_E::Running;
 		ticket->Written.clear();
 		ticket->FileSteps.clear();
+		ticket->FirstMetaSteps.assign(Op.Steps.size(), false);
 		ticket->MetaSteps.assign(Op.Steps.size(), false);
 		ticket->TellsMetasFrom = 0u;
+		// The operation's own mount: an undo has none, and a save may write anywhere.
+		const CAssetWriter* writer = nullptr;
+		if (!Op.Steps.empty())
+		{
+			const SAssetOpStep& step = Op.Steps.front();
+			writer = Desc.Repairs->GetWriterOf(FindMount(step.ToPath.IsEmpty() ? step.Path : step.ToPath));
+		}
+		const uint32 before =
+			writer != nullptr ? std::min(writer->GetStepsDone(), static_cast<uint32>(Op.Steps.size())) : 0u;
+		ticket->StepsBefore = before != 0u ? std::optional(before) : std::nullopt;
+		bool bHasFile = false;
 		for (const SAssetOpStep& step : Op.Steps)
 		{
 			ForEachWritten(step, [ticket] (const FString& MountPath) { ticket->Written.insert(MountPath); });
@@ -1942,6 +2010,10 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			const bool bMeta = GetMetaSource(step.ToPath.IsEmpty() ? step.Path : step.ToPath).has_value();
 			if (!bFolder && !bMeta)
 			{
+				if (!std::exchange(bHasFile, true))
+				{
+					ticket->FirstMetaSteps = ticket->MetaSteps;
+				}
 				std::ranges::fill(ticket->MetaSteps, false);
 			}
 			ticket->MetaSteps[ticket->FileSteps.size()] =
@@ -2402,8 +2474,26 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		return bFree;
 	}
 
+	// A file that another program has open: when it is closed there, nothing is left to say.
+	void NoteHeldFile (Ticket_T& Ticket, const SDiagnostic& Problem) const
+	{
+		const FString path = FindHeldFile(Problem);
+		const SMount* const mount = !path.IsEmpty() ? FindMountOf(path) : nullptr;
+		FStringView mountName;
+		FStringView relative;
+		const std::optional<std::filesystem::path> file =
+			mount != nullptr && SplitMountPath(path, mountName, relative) ? mount->ToAbsolute(relative) : std::nullopt;
+		if (!file.has_value())
+		{
+			return;
+		}
+		Ticket.Passing.Files.push_back(*file);
+		Ticket.Passing.Why = Problem.Message;
+		++Ticket.Passing.Problems;
+	}
+
 	// Why an operation of Ticket did not run, or not to its end.
-	static void AddProblems (Ticket_T& Ticket, const AssetOpOutcome_D& Outcome)
+	void AddProblems (Ticket_T& Ticket, const AssetOpOutcome_D& Outcome) const
 	{
 		Ticket.bGivenUp = Ticket.bGivenUp || Outcome.State != AssetOpState_E::Refused;
 		std::vector<SDiagnostic>& problems = Ticket.Outcome.Problems;
@@ -2418,6 +2508,10 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			// A file that somebody saved meanwhile is no error to the writer, but the command has not done its work.
 			problems.push_back(problem);
 			problems.back().Severity = bHasError ? problem.Severity : ESeverity::Error;
+			if (Outcome.State == AssetOpState_E::Refused && IsError(problems.back()))
+			{
+				NoteHeldFile(Ticket, problem);
+			}
 		}
 		if (Outcome.HeldMount != InvalidMountId)
 		{
@@ -3343,9 +3437,66 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 	}
 
+	// Whether the line or a document still says it.
+	[[nodiscard]] bool IsShown (const Passing_D& Refusal) const
+	{
+		if (Status.bRefused && Status.Ticket == Refusal.Ticket)
+		{
+			return true;
+		}
+		return Desc.Documents != nullptr
+			&& std::ranges::any_of(
+				Desc.Documents->GetDocuments(),
+				[&Refusal] (const CDataDocument* Document) { return Document->GetStatus().Contains(Refusal.Why); });
+	}
+
+	// A worker asks for the files of what is shown: once a second at most, and never for two answers at a time.
+	void AskForHeldFiles (uint64 Now)
+	{
+		if (HeldAsk != nullptr)
+		{
+			if (!HeldAsk->bFinished.load(std::memory_order_acquire))
+			{
+				return;
+			}
+			for (Passing_D& refusal : Passing)
+			{
+				const auto asked = std::ranges::find(HeldAsk->Refusals, refusal.Ticket, &Passing_D::Ticket);
+				refusal.bFilesFree = refusal.bFilesFree || (asked != HeldAsk->Refusals.end() && asked->bFilesFree);
+			}
+			HeldAsk.reset();
+			NextHeldAsk = platform::MakeDeadline(kHeldPollSeconds);
+		}
+		auto job = std::make_shared<HeldJob_T>();
+		if (Now >= NextHeldAsk)
+		{
+			std::ranges::copy_if(Passing, std::back_inserter(job->Refusals), [Now] (const Passing_D& Refusal)
+			{
+				return !Refusal.Files.empty() && !Refusal.bFilesFree && Now >= Refusal.StaysUntil;
+			});
+		}
+		if (job->Refusals.empty())
+		{
+			return;
+		}
+		HeldAsk = job;
+		Desc.WorkerPool->Submit(
+			jobs::EWorkPriority::Normal, CancelGroup, [guard = FinishGuard_T(job), asked = job.get()] ()
+		{
+			for (Passing_D& refusal : asked->Refusals)
+			{
+				refusal.bFilesFree = AreFree(refusal.Files);
+			}
+		});
+	}
+
 	// nullopt: it is not known yet.
 	[[nodiscard]] std::optional<bool> IsOver (const Passing_D& Refusal) const
 	{
+		if (!Refusal.Files.empty() && !Refusal.bFilesFree)
+		{
+			return false;   // or nobody knows yet, and AskForHeldFiles hears of it in its own time
+		}
 		if (Refusal.Mount == InvalidMountId)
 		{
 			return true;
@@ -3363,6 +3514,9 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			return;
 		}
 		NextPassingPoll = platform::MakeDeadline(kPassingPollSeconds);
+		std::erase_if(
+			Passing, [this] (const Passing_D& Refusal) { return !Refusal.Files.empty() && !IsShown(Refusal); });
+		AskForHeldFiles(now);
 		std::erase_if(Passing, [&] (const Passing_D& Refusal)
 		{
 			const std::optional<bool> over = now < Refusal.StaysUntil ? false : IsOver(Refusal);
@@ -3486,16 +3640,48 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			return std::nullopt;
 		}
-		const size_t steps = std::min<size_t>(running.StepsDone, Which.size());
+		const size_t steps =
+			running.StepsDone != Ticket.StepsBefore ? std::min<size_t>(running.StepsDone, Which.size()) : 0u;
 		return static_cast<uint32>(std::count(Which.begin(), Which.begin() + static_cast<ptrdiff_t>(steps), true));
 	}
 
-	// An operation writes the .meta files that change behind its last file. Thousands of them take as long as the files did, and
-	// the count of those stands still meanwhile.
-	void NoteLastFile (Ticket_T& Ticket) const
+	// The .meta files that the operation of Ticket writes now: those before its first file, as a copy has them, or those behind
+	// its last. Null: a file of it is done, and another is not.
+	[[nodiscard]] const std::vector<bool>* FindMetaSteps (const Ticket_T& Ticket) const
 	{
-		if (Ticket.TellsMetasFrom == 0u && std::ranges::find(Ticket.MetaSteps, true) != Ticket.MetaSteps.end()
-			&& CountDone(Ticket, Ticket.FileSteps) == static_cast<uint32>(std::ranges::count(Ticket.FileSteps, true)))
+		const std::optional<uint32> files = CountDone(Ticket, Ticket.FileSteps);
+		if (!files.has_value())
+		{
+			return nullptr;
+		}
+		if (*files == static_cast<uint32>(std::ranges::count(Ticket.FileSteps, true)))
+		{
+			return &Ticket.MetaSteps;
+		}
+		return *files == 0u && CountDone(Ticket, Ticket.FirstMetaSteps).value_or(0u) != 0u
+			? &Ticket.FirstMetaSteps
+			: nullptr;
+	}
+
+	// How far the operation of Ticket is. Thousands of .meta files take as long as the files do, and the count of those stands
+	// still meanwhile.
+	void NoteSteps (Ticket_T& Ticket) const
+	{
+		if (Ticket.StepsBefore.has_value() && Desc.Repairs != nullptr)
+		{
+			const RunningOp_D running = Desc.Repairs->GetRunningOp();
+			if (running.StepsDone != Ticket.StepsBefore && running.Ticket != 0u
+				&& std::ranges::find(Ticket.OpTickets, running.Ticket) != Ticket.OpTickets.end())
+			{
+				Ticket.StepsBefore.reset();
+			}
+		}
+		const std::vector<bool>* const metas = FindMetaSteps(Ticket);
+		if (metas == nullptr || std::ranges::find(*metas, true) == metas->end())
+		{
+			Ticket.TellsMetasFrom = 0u;
+		}
+		else if (Ticket.TellsMetasFrom == 0u)
 		{
 			Ticket.TellsMetasFrom = platform::MakeDeadline(kMetasUntoldSeconds);
 		}
@@ -3507,10 +3693,23 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			return {};
 		}
-		const std::optional<uint32> done = CountDone(Ticket, Ticket.MetaSteps);
-		return done.has_value()
-			? FString::Format(", writing .meta files: {} of {}", *done, std::ranges::count(Ticket.MetaSteps, true))
+		const std::vector<bool>* const metas = FindMetaSteps(Ticket);
+		return metas != nullptr
+			? FString::Format(
+				", writing .meta files: {} of {}", GroupDigits(CountDone(Ticket, *metas).value_or(0u)),
+				GroupDigits(static_cast<uint32>(std::ranges::count(*metas, true))))
 			: FString();
+	}
+
+	// "0 of 3,000". Before its first step an operation looks at every file that it is about.
+	[[nodiscard]] FString DescribeProgress (const Ticket_T& Ticket) const
+	{
+		const std::vector<bool> any(Ticket.FileSteps.size(), true);
+		return Ticket.FilesBefore == 0u && CountDone(Ticket, any) == 0u
+			? FString::Format("checking {} files", GroupDigits(Ticket.Outcome.FilesTotal))
+			: FString::Format(
+				"{} of {}{}", GroupDigits(CountFilesDone(Ticket)), GroupDigits(Ticket.Outcome.FilesTotal),
+				DescribeMetas(Ticket));
 	}
 
 	[[nodiscard]] AssetCommandStatus_D GetStatus () const
@@ -3541,8 +3740,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		if (head->Outcome.State == AssetCommandState_E::Running && head->Outcome.FilesTotal > 1u)
 		{
-			status.Text +=
-				FString::Format(": {} of {}{}", CountFilesDone(*head), head->Outcome.FilesTotal, DescribeMetas(*head));
+			status.Text += FString::Format(": {}", DescribeProgress(*head));
 		}
 		if (waiting != 0u)
 		{
@@ -3573,7 +3771,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			{
 				continue;
 			}
-			NoteLastFile(ticket);
+			NoteSteps(ticket);
 			if (ticket.Planned != nullptr && ticket.Planned->bFinished.load(std::memory_order_acquire))
 			{
 				bMoved = true;
@@ -3620,7 +3818,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			{
 				return (Ticket.Planned == nullptr || Ticket.Planned->bFinished.load(std::memory_order_acquire))
 					&& (Ticket.CheckOut == nullptr || Ticket.CheckOut->bFinished.load(std::memory_order_acquire));
-			});
+			}) && (HeldAsk == nullptr || HeldAsk->bFinished.load(std::memory_order_acquire));
 		});
 		for (const std::shared_ptr<SaveJob_T>& save : SavesUnderWay)
 		{
@@ -3663,6 +3861,8 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 	AssetCommandStatus_D Unseen;       // what went well behind one, for when it goes by itself
 	std::vector<Passing_D> Passing;
 	uint64 NextPassingPoll = 0u;                             // a timestamp
+	std::shared_ptr<HeldJob_T> HeldAsk;                      // under way, or its answer is not taken yet
+	uint64 NextHeldAsk = 0u;                                 // a timestamp
 	std::shared_ptr<int> Alive = std::make_shared<int>(0);   // what the queue still holds of ours asks it
 	bool bQuiesced = false;                                  // from then on nothing of Desc is touched
 };

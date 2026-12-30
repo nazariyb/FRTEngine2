@@ -151,6 +151,7 @@ private:
 		uint64 After = 0u;         // of a refusal: the last ticket that was given before it
 		// Of a refusal because a command was at work on this entry: when none is any more, the notice goes.
 		std::optional<assets::SelectionEntry_D> Waits;
+		std::optional<uint64> Selected;   // of a refusal because of what was selected: the selection's revision then
 	};
 
 
@@ -324,6 +325,9 @@ private:
 	int DrawnFrame = -2;                             // the last one
 	std::vector<assets::SelectionEntry_D> Deleted;   // that are about to go, if nobody refuses it
 	assets::SelectionEntry_D AfterDeleted;           // which is selected then
+	uint64 DeletedAfter = 0u;                        // the last ticket that was given before that was asked for
+	double DeletedSince = 0.0;                       // since when nothing has been asked and no command been at work for it
+	bool bDeletedDone = false;                       // a command went well since: the view may hear of it much later
 	Notice_D Notice;
 
 	// ---- the targets of the menus and keys, as long as nothing changes ----

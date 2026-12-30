@@ -153,6 +153,7 @@ bool CDocumentSet::Close (const SAssetId& Id, bool bDiscard)
 	LastEdits.erase(Id.Guid);
 	CheckOuts.erase(Id.Guid);   // a check-out in flight finishes on its own state; its answer is dropped
 	ReconciledHashes.erase(Id.Guid);
+	FailedReverts.erase(Id.Guid);
 	const SAssetId closed = MainOf(Id);   // Id may be the document's own
 	Documents.erase(found);
 	DropSteps(closed);
@@ -241,6 +242,19 @@ uint32 CDocumentSet::ReconcileWithDisk (TFunctionRef<hash::SContentHash(FStringV
 		const bool bUndoneSinceFlagged = !bNewHash && last->second.bFlagged && !document->IsDirty();
 		SReconciled& entry = reconciled[guid];
 		entry.Hash = registry;
+		if (registry == document->GetDiskHash())
+		{
+			// The file was broken and is mended to what the document has: nothing is left to read, so no revert says so.
+			const auto failed = FailedReverts.find(guid);
+			if (failed != FailedReverts.end())
+			{
+				if (document->IsStatusError() && document->GetStatus() == failed->second)
+				{
+					document->SetStatus({}, false);
+				}
+				FailedReverts.erase(failed);
+			}
+		}
 		if (registry == document->GetDiskHash() || (!bNewHash && !bUndoneSinceFlagged))
 		{
 			entry.bFlagged = !bNewHash && last->second.bFlagged && document->IsDirty();
@@ -473,6 +487,14 @@ uint32 CDocumentSet::ApplyPending ()
 				break;
 		}
 		EndRequest(request, !bOk, error);
+		if (request.Kind == ERequest::Revert)
+		{
+			FailedReverts.erase(request.Document.Guid);
+			if (!bOk)
+			{
+				FailedReverts.emplace(request.Document.Guid, error);
+			}
+		}
 		if (!bOk)
 		{
 			document->SetStatus(std::move(error), true);
