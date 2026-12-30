@@ -1195,7 +1195,8 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 		const AssetStepResult_E done = Report.Results[Plan.Steps[index].Origin];
 		const bool bMovesOrTrashes =
 			steps[index].Kind == EAssetOpStep::Move || steps[index].Kind == EAssetOpStep::Trash;
-		if (result.Error != EVcsError::None && !bMovesOrTrashes && !Report.bStale && !Report.bLeftUnfinished
+		// A step that gives the op back stale is Skipped, and is not tried again.
+		if (result.Error != EVcsError::None && !bMovesOrTrashes && !Report.bLeftUnfinished
 			&& done == AssetStepResult_E::NotRun && watch.OnFailure(index) == VcsFailure_E::TryAgain)
 		{
 			continue;

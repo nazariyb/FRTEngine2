@@ -716,6 +716,42 @@ TEST_F(OpWatchTest_T, AMoveThatFailsWhileACommandRunsIsTriedAgain)
 	}
 }
 
+// Nor does a file that somebody has deleted since keep a retry from it.
+TEST_F(OpWatchTest_T, AWriteThatFailsWhileACommandRunsIsTriedAgainByARetryToo)
+{
+	Tree->Write("/Project/n.txt", "old");
+	SAssetOp op = MakeMoves();
+	op.Steps.push_back(RewriteStep("/Project/n.txt", "new", "old"));
+	Tree->Writer->SetStopAfterStepForTest(0u);
+	EXPECT_NE(Run(op).Error, EVcsError::None);
+	Take("Bulk", 0u, false);
+	std::optional<HeldFile_T> held;
+	Provider.OnLook = [&, looks = 0u] () mutable
+	{
+		if (Where() != "-NNNNNNN")
+		{
+			return;
+		}
+		++looks;
+		if (looks == 1u)
+		{
+			held.emplace(Tree->Abs("/Project/n.txt"));   // right before it is written
+		}
+		else if (looks == 2u)
+		{
+			Provider.Play(VcsActivity_E::Locked, 3u, [&] { held.reset(); });
+		}
+	};
+	SAssetWriteReport retried;
+	FString error;
+	EXPECT_TRUE(Tree->Writer->RollForward(retried, &error)) << error.CStr();
+	EXPECT_FALSE(held.has_value());
+	held.reset();
+	EXPECT_EQ(retried.Changed, (std::vector<FString> { "/Project/Bulk/0.txt" }));
+	EXPECT_EQ(Tree->Read("/Project/n.txt"), "new");
+	EXPECT_STREQ(Where().CStr(), "-NNNNNNN");
+}
+
 TEST_F(OpWatchTest_T, ABatchThatGoesBackStopsWhereACommandHasChangedFiles)
 {
 	std::optional<HeldFile_T> held;
