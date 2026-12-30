@@ -2224,6 +2224,13 @@ bool CAssetWriter::FinishByItself (
 	return FinishLogged(false, LongestWaitMs, OnBegin, OutReport, OutError);
 }
 
+
+namespace
+{
+constexpr FStringView kBothBringBack = ", and \"Retry\" and \"Abandon\" both bring back those that are nowhere else";
+}
+
+
 /**
  * Of the steps of Op that were done, by Done, one that is undone now, in words: what it took away is back, or what it made is
  * gone. Before all others one whose file is nowhere but in the undo folder, also where nothing was noted: whoever ends the op
@@ -2253,14 +2260,13 @@ FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool
 		}
 		if (!Exists(path))
 		{
-			return "files that it had moved are gone, and \"Retry\" and \"Abandon\" both bring back those that are nowhere else";
+			return "files that it had moved are gone" + kBothBringBack;
 		}
 		bReplaced = bReplaced || (index < Done.size() && Done[index] && !HaveSameBytes(path, name));
 	}
 	if (bReplaced)
 	{
-		return "files that it had moved are gone, with other versions at their old place, and \"Retry\" and \"Abandon\" both "
-			"bring back those that are nowhere else";
+		return "files that it had moved are gone, with other versions at their old place" + kBothBringBack;
 	}
 	for (size_t index = 0u; index < Op.Steps.size() && index < Done.size(); ++index)
 	{
@@ -2314,6 +2320,42 @@ FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool
 		}
 	}
 	return {};
+}
+
+FString CAssetWriter::LookInStash (
+	const SAssetOp& Op,
+	const std::vector<bool>& Done,
+	FString Why,
+	uint32 LongestWaitMs,
+	SAssetWriteReport& OutReport)
+{
+	if (AskedStashFor == Op.Id)
+	{
+		return Why;
+	}
+	OpWatch_T watch(ListWatched(Op), GetUndoFolder(Desc.OwnerRoot, Op.Id), Desc.bEndsWaits);
+	const auto began = std::chrono::steady_clock::now();
+	watch.FindLost(Done, LongestWaitMs);
+	OutReport.WaitedMs = static_cast<uint32>(
+		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count());
+	if (watch.WasCutShort())
+	{
+		return Why;
+	}
+	AskedStashFor = Op.Id;
+	if (watch.GetPutAway().empty())
+	{
+		return Why;
+	}
+	VcsStop_D stop;
+	stop.Vcs = FString(watch.GetProvider(watch.GetPutAway().front())->GetName());
+	stop.Reason = Why.EndsWith(kBothBringBack) ? Why.LeftChop(kBothBringBack.Len()) : Why;
+	stop.Done = watch.FindDone();
+	stop.PutAway = watch.GetPutAway().size();
+	stop.Gone = watch.GetGone().size();
+	FString why = DescribeStoppedOp(Op, stop);
+	(void)Journal.Hold(Op.Id, why, false);   // or the next start looks again
+	return why;
 }
 
 FString CAssetWriter::GetWhyItWaits (SAssetOp* OutOp) const
@@ -2380,6 +2422,10 @@ bool CAssetWriter::FinishLogged (
 		// What is gone is not put back here. A command of the VCS may have taken it, or a person who has tidied up, and nobody
 		// can tell the one from the other: every start and every op that wants to write comes here, and would bring it back.
 		FString why = !contents.Held.IsEmpty() ? contents.Held : DescribeUndone(entry.Op, contents.Done);
+		if (contents.Held.IsEmpty() && !why.IsEmpty())
+		{
+			why = LookInStash(entry.Op, contents.Done, std::move(why), LongestWaitMs, OutReport);
+		}
 		if (!why.IsEmpty())
 		{
 			return wait(std::move(why));

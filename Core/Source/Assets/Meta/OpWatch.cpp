@@ -323,8 +323,9 @@ FString OpWatch_T::PutBackAtEnd (const std::vector<bool>& Done, bool bLookedThen
 	return BringBackAtRest(true);
 }
 
-void OpWatch_T::FindLost (const std::vector<bool>& Done)
+void OpWatch_T::FindLost (const std::vector<bool>& Done, uint32 LongestMs)
 {
+	AnswerUntilMs = LongestMs != ~0u ? GetClockMs() + LongestMs : AnswerUntilMs;
 	TakeNotes(Done);
 	Gone = FindMissing();
 	PutAway = FindPutAway(Gone);
@@ -1016,8 +1017,9 @@ SVcsResult OpWatch_T::AskPutAway (
 	const std::vector<VcsMissing_D>& Files,
 	std::vector<bool>& Out)
 {
-	SVcsResult result = Provider.FindPutAway(Files, Since, Out, [this] { return IsEnding(); });
-	bCutShort = bCutShort || (!Files.empty() && IsEnding());
+	const auto shouldStop = [this] { return IsEnding() || GetClockMs() >= AnswerUntilMs; };
+	SVcsResult result = Provider.FindPutAway(Files, Since, Out, shouldStop);
+	bCutShort = bCutShort || (!Files.empty() && shouldStop());
 	Out.resize(Files.size(), false);
 	return result;
 }

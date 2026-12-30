@@ -791,4 +791,35 @@ TEST(OpMessagesTest, ClosingTheEditorDoesNotWaitForGit)
 	EXPECT_EQ(CountFilesIn(world, kTo), 6u);
 	EXPECT_EQ(world.Commands->GetStatus().Text, "Finished what was interrupted: Rename Зброя to Каміння (6 files).");
 }
+
+// The editor was gone when the stash took the files. The row says from the start on where they are.
+TEST(OpMessagesTest, AStartNamesTheStashThatTookTheFiles)
+{
+	FileWorld_T world("Після стешу");
+	world.WriteProject();
+	world.Open();
+	LeaveARenameUnfinished(world);
+	world.Close();
+	std::vector<FString> taken;
+	for (const auto& [path, bytes] : world.Capture())
+	{
+		if (path.View().StartsWith(kTo) && !path.View().EndsWith('/'))
+		{
+			taken.push_back(FString::FromPath(world.Tree.Abs(path)));
+			platform::RemoveFile(world.Tree.Abs(path));
+		}
+	}
+	ASSERT_EQ(taken.size(), 3u);
+	world.Tree.Vcs.SetPutAway(taken);
+	world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 7u, 60000u });
+	world.Open();
+	const std::vector<SProblemEntry> lines = ListUnfinishedOperations(*world.Registry->GetRepairs());
+	ASSERT_EQ(lines.size(), 1u);
+	EXPECT_EQ(
+		lines[0].Problem.Message,
+		"Files of a move are gone. The move of /Project/Зброя to /Project/Каміння (6 files) is not finished: files that it "
+		"had moved are gone. 0 of 6 files are in Каміння, 3 are in Recording's stash. Take the files out of the stash first "
+		"(git stash pop). \"Retry\" goes on with what is there now, \"Abandon\" ends it where it stands and puts back files "
+		"that got lost on the way");
+}
 #endif

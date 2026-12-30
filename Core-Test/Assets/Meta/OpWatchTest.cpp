@@ -2057,6 +2057,80 @@ TEST_F(OpWatchTest_T, NewMetasThatACommandTakesLeaveNothingToDecide)
 	}
 }
 
+// Nobody saw what the command did: the editor was closed, or its process had ended. The start is the first to look.
+TEST_F(OpWatchTest_T, AStartSaysThatFilesAreInTheStash)
+{
+	std::atomic<bool> bCloses = false;
+	Tree->Writer = Tree->MakeWriter(true, &Provider, nullptr, &bCloses);
+	Provider.OnFile = [&] (size_t File)
+	{
+		if (File == 4u)
+		{
+			Provider.Write(VcsActivity_E::Rewriting);
+			bCloses = true;
+		}
+	};
+	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+	Stash(3u);
+	Provider.OnFile = nullptr;
+	Provider.Write(VcsActivity_E::Quiet);
+	ASSERT_STREQ(Where().CStr(), "--------");
+
+	uint32 questions = 0u;
+	Provider.OnAsk = [&questions] (const std::function<bool()>&) { ++questions; };
+	Tree->Writer = Tree->MakeWriter(true, &Provider);
+	SAssetWriteReport started;
+	FString error;
+	EXPECT_FALSE(Tree->Writer->FinishByItself(started, &error));
+	const FStringView why =
+		"files that it had moved are gone. 0 of 8 files are in BulkA, 7 are in Git's stash, 1 is gone";
+	EXPECT_TRUE(started.bAsksPerson);
+	EXPECT_EQ(error, why);
+	EXPECT_EQ(Tree->Writer->GetWhyItWaits(), why);
+	EXPECT_EQ(questions, 1u);
+
+	// Popped: then the person decides.
+	Provider.PutAway.clear();
+	for (const uint32 file : { 0u, 1u, 2u, 4u, 5u, 6u, 7u })
+	{
+		Tree->Write(GetPath(file < 3u ? "BulkA" : "Bulk", file), GetText(file));
+	}
+	EXPECT_TRUE(Tree->Writer->RollForward(started, &error)) << error.CStr();
+	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+}
+
+// Without a stash the reason is what the files say, and that is over once a person has put them where they were.
+TEST_F(OpWatchTest_T, AStartAsksForTheStashOnlyOnce)
+{
+	Tree->Writer->SetStopAfterStepForTest(4u);
+	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+	Take("BulkA", 1u, false);
+	uint32 questions = 0u;
+	Tree->Writer = Tree->MakeWriter(true, &Provider);
+	// A start shows nothing meanwhile. An answer that takes longer is left to whoever asks next.
+	Provider.OnAsk = [] (const std::function<bool()>& ShouldStop)
+	{
+		(void)test::WaitUntil(ShouldStop, std::chrono::seconds(3));
+	};
+	SAssetWriteReport hurried;
+	const auto began = PlayedProvider_T::Clock_T::now();
+	EXPECT_FALSE(Tree->Writer->FinishByItself(hurried, nullptr, 100u));
+	EXPECT_LT(PlayedProvider_T::Clock_T::now() - began, std::chrono::seconds(2));
+	EXPECT_GE(hurried.WaitedMs, 100u);
+	Provider.OnAsk = [&questions] (const std::function<bool()>&) { ++questions; };
+	for (uint32 time = 0u; time < 3u; ++time)
+	{
+		SAssetWriteReport started;
+		EXPECT_FALSE(Tree->Writer->FinishByItself(started));
+		EXPECT_TRUE(started.WhyUnfinished.View().StartsWith("files that it had moved are gone, and \"Retry\""));
+	}
+	EXPECT_EQ(questions, 1u);
+	Tree->Write(GetPath("BulkA", 1u), GetText(1u));
+	SAssetWriteReport started;
+	EXPECT_TRUE(Tree->Writer->FinishByItself(started));
+	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+}
+
 // What the stash holds would be left out of a move that goes on, and come back at its old place afterwards.
 TEST_F(OpWatchTest_T, ARetryIsRefusedWhileTheStashHoldsFilesOfTheMove)
 {

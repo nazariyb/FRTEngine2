@@ -296,6 +296,7 @@ private:
 	std::unique_ptr<CNoneVcsProvider> NoneProvider;
 	COpJournal Journal;
 	std::atomic<uint32> StepsDone = 0u;
+	SGuid AskedStashFor;   // the logged op whose files were looked for in the VCS's stash already
 	uint32 StopAfterStep = ~0u;
 	uint32 StopInCopy = ~0u;
 	TUniqueFunction<void()> OnStopForTest;
@@ -323,6 +324,14 @@ private:
 		SAssetWriteReport& OutReport,
 		FString* OutError);
 	[[nodiscard]] FString DescribeUndone (const SAssetOp& Op, const std::vector<bool>& Done) const;
+	// Of an op that waits for a person because of Why, which DescribeUndone has said: once, whether the VCS has files of it put
+	// away. Then the log keeps that as the reason, with numbers. Returns the reason.
+	[[nodiscard]] FString LookInStash (
+		const SAssetOp& Op,
+		const std::vector<bool>& Done,
+		FString Why,
+		uint32 LongestWaitMs,
+		SAssetWriteReport& OutReport);
 	[[nodiscard]] SVcsResult Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& Report, uint32 LongestWaitMs = ~0u);
 	[[nodiscard]] SVcsResult StopForVcs (SPlan& Plan, bool bReplay, bool bMayWait, SAssetWriteReport& Report);
 	// For a watch that looks for the files of a logged op.

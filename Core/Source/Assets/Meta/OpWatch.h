@@ -122,8 +122,8 @@ public:
 	// Not empty as well when such a command does not come to an end. A lock that stays is none: a git that crashed leaves one.
 	[[nodiscard]] FString PutBackAtEnd (const std::vector<bool>& Done, bool bLooked);
 	// Of an operation that stands still, by what the journal has of it (Done): fills the lists of the steps whose file is at none
-	// of its places, GetPutAway() where the VCS has it, and GetGone().
-	void FindLost (const std::vector<bool>& Done);
+	// of its places, GetPutAway() where the VCS has it, and GetGone(). LongestMs: how long the VCS has for its answer.
+	void FindLost (const std::vector<bool>& Done, uint32 LongestMs = ~0u);
 	// Looks at the files as they are, and gives a second name to those that an earlier run has moved. Before the first step.
 	void Begin (bool bReplay);
 	// Whether the operation may go on with Step, a Move with its second name. Waits while the VCS is at work; false once the
@@ -146,7 +146,7 @@ public:
 
 
 	[[nodiscard]] WatchStop_E GetStop () const noexcept { return Stopped; }
-	// This process ends, and the VCS has not said yet which of the missing files it has: nothing was put back, and the lists of
+	// This process ends or the time was up, and the VCS has not said yet which of the missing files it has: nothing was put back, and the lists of
 	// steps say nothing.
 	[[nodiscard]] bool WasCutShort () const noexcept { return bCutShort; }
 	// The lifecycle makes what gets lost again.
@@ -260,7 +260,7 @@ private:
 	[[nodiscard]] std::filesystem::path FindKeptFile (const hash::SContentHash& Hash) const;
 	// Those of Lost, which are in order, whose file the VCS has put away.
 	[[nodiscard]] std::vector<size_t> FindPutAway (const std::vector<size_t>& Lost);
-	// Sets bCutShort when this process ends meanwhile.
+	// Sets bCutShort when this process ends meanwhile, or the time is up.
 	[[nodiscard]] SVcsResult AskPutAway (
 		IVcsProvider& Provider,
 		const std::vector<VcsMissing_D>& Files,
@@ -294,6 +294,7 @@ private:
 	const std::atomic<bool>* bEndsWaits = nullptr;
 	uint32 LongestWaitMs = ~0u;
 	uint64 WaitedMs = 0u;
+	uint64 AnswerUntilMs = ~uint64(0u);     // by the clock: for the VCS to say what it has put away
 	std::optional<bool> bCanLink;           // not asked yet: none
 	platform::SFileIdentity UndoIdentity;   // of a file in UndoFolder: only its volume has a second name there
 	WatchStop_E Stopped = WatchStop_E::No;
