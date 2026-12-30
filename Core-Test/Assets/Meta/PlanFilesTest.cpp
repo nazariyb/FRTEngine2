@@ -2055,6 +2055,66 @@ TEST(PlanFilesTest, AMetaKeepsWhateverAnEditDoesNotName)
 	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
 }
 
+// Git writes the metas of old places again, with what others have changed in them: the settings go to the assets, which keep who
+// they are and were, and those metas go, of many assets in one operation. (Fails when the asset takes the former paths too, and
+// when a meta goes that is something else by now.)
+TEST(PlanFilesTest, WhatTheMetasOfOldPlacesSayGoesToTheirAssets)
+{
+	FileWorld_T world("Старі місця");
+	world.WriteProject();
+	world.WriteAsset(
+		"/Project/Дерево.png", MakePngText(10u), 1u,
+		"Labels:\n  - Моя\nFormerNames:\n  - Oak\nAliases:\n  - 7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061\n"
+		"FormerPaths:\n  - /Project/Ліс/Дерево.png\n");
+	const FString old = "/Project/Ліс/Дерево.png.meta";
+	const FString oldBow = "/Project/Ліс/Лук.frt.meta";
+	const auto writeOld = [&] (const FString& Path, uint8 Number, FStringView Rest)
+	{
+		world.Tree.Write(Path, FString::Format("FormatVersion: 1\nGuid: {}\n{}", MakeId(Number).ToString(), Rest));
+	};
+	writeOld(old, 1u, "Labels:\n  - Їхня\nFormerPaths:\n  - /Project/Давно.png\nCook: Never\n");
+	writeOld(oldBow, 4u, "Labels:\n  - Друга\n");
+	world.Tree.Write("/Project/Ліс/Пень.txt", "лишається");
+	world.Open();
+	const SAssetMeta before = world.MetaOf("/Project/Дерево.png");
+	const Files_D files = world.Capture();
+	SAssetCommand take = MakeCommand(AssetCommandKind_E::SetMeta, { OfAsset(1u), OfAsset(4u) });
+	take.Items[0].From = old;
+	take.Items[1].From = oldBow;
+	const AssetCommandPlan_D plan = world.Plan(take);
+	EXPECT_EQ(plan.Op.Steps.size(), 4u) << world.Describe(plan).CStr();
+	(void)world.Do(take);
+	EXPECT_EQ(DescribeAssetCommand(take), "Replace settings with those of 2 metas");
+	SAssetMeta wanted = before;
+	wanted.Labels = { "Їхня" };
+	wanted.Cook = ECookRule::Never;
+	FString wantedText;
+	ASSERT_TRUE(EmitMeta(wanted, wantedText));
+	EXPECT_EQ(world.Tree.Read("/Project/Дерево.png.meta"), wantedText);
+	EXPECT_EQ(world.MetaOf("/Project/Зброя/Лук.frt").Labels, std::vector<FString> { "Друга" });
+	EXPECT_FALSE(world.Tree.Exists(old) || world.Tree.Exists(oldBow));
+	world.Undo();
+	EXPECT_EQ(DescribeDifference(files, world.Capture()), "");
+
+	take.Items.pop_back();
+	EXPECT_EQ(DescribeAssetCommand(take), "Replace settings with those of Дерево.png.meta");
+	const auto expectRefusal = [&] (FStringView Reason)
+	{
+		const AssetCommandPlan_D refused = world.Plan(take);
+		ASSERT_EQ(refused.Refusals.size(), 1u) << world.Describe(refused).CStr();
+		EXPECT_TRUE(refused.Refusals[0].Message.Contains(Reason)) << refused.Refusals[0].Message.CStr();
+	};
+	world.Tree.Write("/Project/Ліс/Дерево.png", MakePngText(11u));
+	expectRefusal("'/Project/Ліс/Дерево.png.meta' has changed since: look again");
+	std::filesystem::remove(world.Tree.Abs("/Project/Ліс/Дерево.png"));
+	writeOld(old, 9u, "");
+	expectRefusal("'/Project/Ліс/Дерево.png.meta' is the meta of another asset");
+	world.Tree.Write(old, MakeConflictedMeta(1u));
+	expectRefusal("has merge conflicts");
+	std::filesystem::remove(world.Tree.Abs(old));
+	expectRefusal("'/Project/Ліс/Дерево.png.meta' has changed since: look again");
+}
+
 // Of the metas that an edit writes, the ones that lose a `#` comment by it, and none that it leaves as it is. A repair, which
 // writes metas as well, names them the same way. (Fails when either does not say it.)
 TEST(PlanFilesTest, AnEditAndARepairNameTheMetasThatLoseTheirComments)

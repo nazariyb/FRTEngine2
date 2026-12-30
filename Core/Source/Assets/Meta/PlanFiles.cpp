@@ -825,6 +825,13 @@ namespace
 }
 
 
+// SetMeta: the meta whose settings Item's asset takes over (see SAssetCommand); empty: it is an edit.
+[[nodiscard]] FStringView GetLeftMeta (const AssetCommandItem_D& Item)
+{
+	return Item.Asset.IsValid() && IsMetaPath(Item.From) ? Item.From.View() : FStringView();
+}
+
+
 /**
  * What the planners of whole files share: the folders as the disk lists them, what stands in the way of a new name, and the
  * folders that a new file needs. A path that it gives or takes is a mount path; Refuse says why the command cannot run, and
@@ -1628,7 +1635,10 @@ public:
 		{
 			const Item_D& item = std::invoke(GetItem, thing);
 			done.Items.push_back(*item.Asked);
-			done.Items.back().From = item.Path;
+			if (GetLeftMeta(*item.Asked).IsEmpty())
+			{
+				done.Items.back().From = item.Path;
+			}
 		}
 		Out.TextWithoutThem = DescribeAssetCommand(done);
 	}
@@ -2820,6 +2830,33 @@ void PlanNewDocument (FilePlanner_T& Planner, FStringView Path)
 	return false;
 }
 
+// Meta, of the asset at Path, with what the meta at From says: one that git wrote again at a place which the asset has left.
+[[nodiscard]] bool TakeLeftSettings (FilePlanner_T& Planner, const FString& Path, const FString& From, SAssetMeta& Meta)
+{
+	if (!IsMetaPath(From) || !Planner.FindFile(From).has_value() || Planner.FindSource(From).has_value())
+	{
+		Planner.Refuse(Path, FString::Format("'{}' has changed since: look again", unicode::ToDisplayText(From)));
+		return false;
+	}
+	if (!ResolveIn(*Planner.Context.Writer, From).has_value())
+	{
+		Planner.Refuse(Path, "These files are in engine and project: do it in two steps");
+		return false;
+	}
+	std::optional<SAssetMeta> left = Planner.ReadMeta(From);
+	if (!left.has_value())
+	{
+		return false;
+	}
+	if (left->Guid != Meta.Guid)
+	{
+		Planner.Refuse(Path, FString::Format("'{}' is the meta of another asset", unicode::ToDisplayText(From)));
+		return false;
+	}
+	TakeSettings(Meta, std::move(*left));
+	return true;
+}
+
 void PlanMetaEdit (FilePlanner_T& Planner, const FilePlanner_T::Item_D& Item)
 {
 	const std::optional<FString> path = Item.bFolder ? std::nullopt : Planner.FindMeta(Item.Path);
@@ -2836,24 +2873,38 @@ void PlanMetaEdit (FilePlanner_T& Planner, const FilePlanner_T::Item_D& Item)
 	{
 		return;
 	}
-	FString problem;
-	if (!ApplyMetaEdit(*meta, Planner.Command.Edit, problem))
+	const FString left(GetLeftMeta(*Item.Asked));
+	if (!left.IsEmpty())
+	{
+		if (!TakeLeftSettings(Planner, Item.Path, left, *meta))
+		{
+			return;
+		}
+	}
+	else if (FString problem; !ApplyMetaEdit(*meta, Planner.Command.Edit, problem))
 	{
 		Planner.Refuse(*path, std::move(problem));
 		return;
 	}
 	std::optional<SAssetOpStep> step = MakeMetaStep(Planner, Item.Path, *meta);
-	if (!step.has_value() || std::ranges::equal(step->Bytes, *bytes))
+	if (!step.has_value())
 	{
 		return;
 	}
-	step->Path = *path;
-	step->Prior = EAssetOpPrior::Holds;
-	step->PriorHash = hash::HashContent(*bytes);
-	Planner.Out.Op.Steps.push_back(std::move(*step));
-	if (HasComments(*bytes))
+	if (!std::ranges::equal(step->Bytes, *bytes))
 	{
-		Planner.Commented.push_back(*path);
+		step->Path = *path;
+		step->Prior = EAssetOpPrior::Holds;
+		step->PriorHash = hash::HashContent(*bytes);
+		Planner.Out.Op.Steps.push_back(std::move(*step));
+		if (HasComments(*bytes))
+		{
+			Planner.Commented.push_back(*path);
+		}
+	}
+	if (!left.IsEmpty())
+	{
+		Planner.Out.Op.Steps.push_back(MakeStep(EAssetOpStep::Trash, left));
 	}
 }
 

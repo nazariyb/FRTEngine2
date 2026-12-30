@@ -86,7 +86,8 @@ FRT_CORE_API bool KeepForUndo (
 	FString& OutWhy);
 
 // The mount path of a file that has taken the identity which Op would bring back meanwhile: a meta that Op copies to where
-// none is has the GUID of an asset that View knows at another path (a file restored by hand under a new name). Empty: none.
+// none is has the GUID of an asset that View knows at another path (a file restored by hand under a new name). Empty: none. A
+// meta that comes back alone, as it was, takes nothing: its asset lay somewhere else already.
 [[nodiscard]] FRT_CORE_API FString FindTakenIdentity (
 	const SAssetOp& Op,
 	const CMountTable& Mounts,

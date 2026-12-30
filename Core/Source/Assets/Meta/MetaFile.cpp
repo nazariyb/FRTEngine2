@@ -693,6 +693,15 @@ bool HasSameSettings (const SAssetMeta& A, const SAssetMeta& B)
 	return a.has_value() && a == toText(B);
 }
 
+void TakeSettings (SAssetMeta& Meta, SAssetMeta From)
+{
+	From.Guid = Meta.Guid;
+	From.Aliases = std::move(Meta.Aliases);
+	From.FormerPaths = std::move(Meta.FormerPaths);
+	From.FormerNames = std::move(Meta.FormerNames);
+	Meta = std::move(From);
+}
+
 FString DescribeMovedOrphan (FStringView Source, FStringView Asset, std::optional<bool> bSameSettings)
 {
 	return FString::Format(

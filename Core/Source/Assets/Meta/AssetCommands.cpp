@@ -319,7 +319,10 @@ FString DescribeAssetCommand (const SAssetCommand& Command)
 	switch (Command.Kind)
 	{
 		case AssetCommandKind_E::Edit: return DescribeEdit(Command.Edit);
-		case AssetCommandKind_E::SetMeta: return FString::Format("{} of {}", DescribeEdit(Command.Edit), things);
+		case AssetCommandKind_E::SetMeta:
+			return bAssetsOnly && GetMetaSource(from).has_value()
+				? FString::Format("Replace settings with those of {}", DescribeThings(count, from, "a meta", "metas"))
+				: FString::Format("{} of {}", DescribeEdit(Command.Edit), things);
 		case AssetCommandKind_E::AddRow: return FString::Format("Add {}", DescribeThings(count, to, "a row", "rows"));
 		case AssetCommandKind_E::RenameRow:
 			return FString::Format(

@@ -228,9 +228,9 @@ struct AssetCommandOptions_D
  *
  * Every other kind names what it is about in Items, and in Options what it needs beside them. What one item holds, by kind:
  *
- *   Edit, SetMeta, Save, ConvertTable,       Asset. A Save without items: every unsaved document
- *   Rebuild, RetryBuild, EditSource,
- *   CheckOut
+ *   Edit, SetMeta, Save, ConvertTable,       Asset. A Save without items: every unsaved document. SetMeta with From, a meta with
+ *   Rebuild, RetryBuild, EditSource,         the asset's Guid and without its file: no Edit, but all that it says besides who
+ *   CheckOut                                 the asset is and was, and it is deleted
  *   Create, NewFolder                        To, the new mount path
  *   Import                                   From, the file on disk; To, the new mount path; OnTaken
  *   Move, Duplicate                          Asset, or From for a folder and for a file without a record (no rule claims it);

@@ -132,6 +132,7 @@ struct SProblemEntry
 	FString Tool;   // the external tool that is missing ("Blender"); empty: none
 #if FRT_WITH_DEV_TOOLS
 	BrokenReference_D Reference;
+	std::optional<MovedOrphan_D> Moved;   // META002: where the asset of the lone meta is now
 #endif
 };
 

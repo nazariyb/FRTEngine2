@@ -409,18 +409,30 @@ std::optional<SAssetOp> MakeInverseOp (
 FString FindTakenIdentity (const SAssetOp& Op, const CMountTable& Mounts, const CRegistryView& View)
 {
 	FStringSetIgnoreCase leaving;   // files that the op itself takes away
+	FStringSetIgnoreCase coming;    // and those that it brings
 	for (const SAssetOpStep& step : Op.Steps)
 	{
 		if (step.Kind == EAssetOpStep::Move || step.Kind == EAssetOpStep::Trash)
 		{
 			leaving.insert(step.Path);
 		}
+		if (step.Kind == EAssetOpStep::Move || IsWrite(step))
+		{
+			coming.insert(step.Kind == EAssetOpStep::Move ? step.ToPath : GetTarget(step));
+		}
 	}
+	const auto isThere = [&Mounts] (FStringView MountPath)
+	{
+		const std::optional<std::filesystem::path> path = Mounts.FromMountPath(MountPath);
+		return path.has_value() && platform::Stat(*path).has_value();
+	};
 	for (const SAssetOpStep& step : Op.Steps)
 	{
 		const FString& target = GetTarget(step);
 		const std::optional<FStringView> source = IsWrite(step) ? GetMetaSource(target) : std::nullopt;
-		if (!source.has_value() || step.Prior != EAssetOpPrior::Absent)
+		// A meta that comes back without its file takes the identity from nobody.
+		if (!source.has_value() || step.Prior != EAssetOpPrior::Absent
+			|| (!coming.contains(FString(*source)) && !isThere(*source)))
 		{
 			continue;
 		}

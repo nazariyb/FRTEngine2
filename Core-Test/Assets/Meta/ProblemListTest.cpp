@@ -1837,6 +1837,17 @@ TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheRea
 	const std::filesystem::path code = tree.Tree.ProjectDir() / "Source" / "Game.cpp";
 	test::rules::WriteFile(code, "auto a = FRT_ASSET(\"/Project/Textures/Камінь.png\");\n");
 	project.Vcs.Inner.SetStatus(tree.Vcs("Materials/Варіант.frt"), SVcsStatus { EVcsState::Clean, {} });   // its meta is not tracked
+	// Two that were moved, and git has written their old metas again, one of them with a change of somebody else.
+	tree.WritePng("Метал/Сталь.png", 21u);
+	tree.WriteMeta(
+		"Метал/Сталь.png",
+		MetaText("99d1a2b3c4d5e6f708192a3b4c5d6e7f") + "FormerPaths:\n  - /Project/Textures/Сталь.png\n");
+	tree.WriteMeta("Textures/Сталь.png", MetaText("99d1a2b3c4d5e6f708192a3b4c5d6e7f") + "Labels: [ Їхня ]\n");
+	tree.WritePng("Метал/Мідь.png", 22u);
+	tree.WriteMeta(
+		"Метал/Мідь.png",
+		MetaText("88d1a2b3c4d5e6f708192a3b4c5d6e7f") + "FormerPaths:\n  - /Project/Textures/Мідь.png\n");
+	tree.WriteMeta("Textures/Мідь.png", MetaText("88d1a2b3c4d5e6f708192a3b4c5d6e7f"));
 
 	project.Vcs.bTakesFiles = true;
 	FixWorld_T world(tree, project.Vcs);
@@ -1879,6 +1890,8 @@ TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheRea
 		{ kRef010, "/Project", "Write its GUID", AssetCommandKind_E::PinCodeUse },
 		{ Vcs003, P("Materials/Варіант.frt"), "Check out", AssetCommandKind_E::CheckOut },
 		{ Meta001, P("Textures/Без.png"), "Create its meta", AssetCommandKind_E::Repair },
+		{ Meta002, P("Textures/Сталь.png"), "Use its settings", AssetCommandKind_E::SetMeta },
+		{ Meta002, P("Textures/Мідь.png"), "Delete it", AssetCommandKind_E::Delete },
 	};
 	constexpr auto kWrites = std::filesystem::perms::owner_write | std::filesystem::perms::group_write
 		| std::filesystem::perms::others_write;
@@ -1913,12 +1926,12 @@ TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheRea
 		{
 			std::filesystem::permissions(code, kWrites, std::filesystem::perm_options::remove);
 		}
-		for (const FStringView call : { FStringView("CheckOut"), FStringView("Move") })
+		for (const FStringView call : { FStringView("CheckOut"), FStringView("Move"), FStringView("Delete") })
 		{
 			project.Vcs.Inner.Refuse(call, EVcsError::LockedByOther, "Оля має його");
 		}
 		world.Press(entry, fix);
-		for (const FStringView call : { FStringView("CheckOut"), FStringView("Move") })
+		for (const FStringView call : { FStringView("CheckOut"), FStringView("Move"), FStringView("Delete") })
 		{
 			project.Vcs.Inner.Refuse(call, EVcsError::None);
 		}
@@ -1975,6 +1988,9 @@ TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheRea
 	EXPECT_FALSE(tree.Read("Materials/Порожній.frt").Contains("$asset")) << tree.Read("Materials/Порожній.frt").CStr();
 	EXPECT_TRUE(tree.Read("Materials/Корпус.frt").Contains("44d1a2b3c4d5e6f708192a3b4c5d6e7f"))
 		<< tree.Read("Materials/Корпус.frt").CStr();
+	const FString steel = tree.Read("Метал/Сталь.png.meta");
+	EXPECT_TRUE(steel.Contains("Їхня") && steel.Contains("- /Project/Textures/Сталь.png")) << steel.CStr();
+	EXPECT_FALSE(tree.Read("Метал/Мідь.png.meta").Contains("Їхня"));
 }
 
 // A copied folder gets its new GUIDs as one. While a program holds one of the originals it has to wait: the list says so of

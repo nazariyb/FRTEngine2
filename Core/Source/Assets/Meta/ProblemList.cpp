@@ -839,10 +839,34 @@ private:
 				break;
 			case Type003: AddUnknownField(); break;
 			case Name003: AddPrune(); break;
+			case Meta002: AddMovedOrphan(); break;
 			case Path001:
 			case Path002: AddLegalName(); break;
 			default: break;
 		}
+	}
+
+	// The asset has this meta's Guid somewhere else: what only this one says goes there, and it is not needed any more.
+	void AddMovedOrphan ()
+	{
+		if (!Entry.Moved.has_value() || !Entry.Moved->bSameSettings.has_value())
+		{
+			return;
+		}
+		AssetCommandItem_D item;
+		item.From = Problem.Subject;
+		if (*Entry.Moved->bSameSettings)
+		{
+			Add(EProblemFixKind::Apply, "Delete it", "the asset has a meta that says the same",
+				MakeCommand(AssetCommandKind_E::Delete, item));
+			return;
+		}
+		item.Asset = Entry.Moved->Asset;
+		Add(EProblemFixKind::Apply, "Use its settings",
+			FString::Format(
+				"writes them into the meta of {}, which keeps its former paths and names, and deletes this one",
+				unicode::ToDisplayText(Entry.Moved->Path)),
+			MakeCommand(AssetCommandKind_E::SetMeta, item));
 	}
 
 	void AddOperation ()
@@ -1399,6 +1423,10 @@ std::vector<SProblemEntry> ListAssetProblems (const CRegistryView& View, const S
 		FindSource(View, entry);
 #if FRT_WITH_DEV_TOOLS
 		references.Describe(entry);
+		if (entry.Problem.Code == Meta002 && Options.Mounts != nullptr)
+		{
+			entry.Moved = FindMovedOrphan(View, *Options.Mounts, entry.Problem.Subject);
+		}
 #endif
 	}
 	return entries;
