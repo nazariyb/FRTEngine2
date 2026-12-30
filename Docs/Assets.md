@@ -322,7 +322,7 @@ fixed.
 | `REF007` | a legacy path reference in data: a `.frtmat.yml` material's texture path that `migrate material-refs` has not converted (a project behind; the engine and the templates have none since M7) | info | Analyze (`Material.Legacy`) |
 | `REF008` | an `FRT_ASSET` in the source code that names no asset: no asset has its GUID or took it over (whatever its path leads to), or it has a path alone, and that is no current and no former one | warning; error at cook, whatever `Validation:` says | the source scanner: `validate`, the editor, the cook |
 | `META001` | an included file without a `.meta` after the creation delay | error with `--ci`, guests or `Safety.AutoRepairMetas: false`, or when its content cannot be read to derive its GUID (in use, access denied: only that file waits); otherwise the owner creates the meta | Lifecycle |
-| `META002` | an orphan `.meta`: its source is gone | warning | Lifecycle |
+| `META002` | an orphan `.meta`: its source is gone. Where an asset with its GUID lies somewhere else, the message names that place, and in `validate` and the editor it says whether the two metas have the same settings | warning | Lifecycle |
 | `META003` | a duplicate GUID | error; with `Safety.AutoResolveDuplicates` the owner re-GUIDs the losers, once the file that keeps the GUID can be read and is seen to hold it | Lifecycle |
 | `META004` | a broken meta: a parse error, conflict markers, two `Guid:` lines | error | Lifecycle |
 | `META005` | a meta that parses and is not canonical (`resave --metas` rewrites it); never one a newer engine wrote, which this build reads and does not rewrite | warning | `validate` |
@@ -4539,6 +4539,12 @@ it, means none at all. With one:
   created (an orphan meta is still rewritten). An op left half done, or planned before the writer finished an earlier
   one, is planned again by the next run rather than run over what the roll-forward wrote; none of these is a refusal. A
   meta beside a file the rules exclude is no asset's, so it takes part in no duplicate group.
+- **Who keeps a GUID that two metas have.** A meta whose file is there wins over one whose file is not, whatever Git says of
+  the two; then the committed one; then the one with the smaller path. So a `git pull` that writes the old `.meta` of an asset
+  again which you have moved and not committed takes nothing from the asset: that meta is an orphan (`META002`), its message
+  says where the asset is, and nothing is done with it by itself, since it may hold settings that a colleague changed and that
+  are nowhere else. Where Git brought the old file back too, or somebody copied both in the Explorer, there are two assets,
+  and the committed one keeps the GUID.
   `SAssetRegistryCounters::RepairsApplied` and `RepairsRefused` count them.
 - **Holding for the VCS** (`[AssetsEditor] WaitForVcs`, default on): no automatic repair while the provider of a mount
   the process repairs `IsBusy`, and for `VcsSettleMs` after (another mount's VCS, a read-only `/Engine`'s checkout, holds

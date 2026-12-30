@@ -11,6 +11,7 @@
 #include <optional>
 #include <vector>
 
+#include "Assets/DccFixtures.h"
 #include "Assets/Meta/MigrationsTestUtils.h"
 #include "Assets/Rules/RulesTestUtils.h"
 #include "Assets/Vcs/GitTestUtils.h"
@@ -106,6 +107,22 @@ protected:
 		return test::RunProcess(GetAssetTool(), Arguments, Tree->Tree.ProjectDir());
 	}
 
+	// The project's folder as a repository with its files committed, without the folder that programs keep their own files in.
+	// The path of git; empty: there is none on this machine, and the test is skipped.
+	[[nodiscard]] std::filesystem::path CommitAll () const
+	{
+		const std::filesystem::path git = platform::FindOnPath("git");
+		if (!git.empty())
+		{
+			const std::filesystem::path project = Tree->Tree.ProjectDir();
+			test::rules::WriteFile(project / ".gitignore", "Local/\n");
+			EXPECT_EQ(test::RunGit(git, project, { "init", "-q", "-b", "main" }).ExitCode, 0);
+			EXPECT_EQ(test::RunGit(git, project, { "add", "-A" }).ExitCode, 0);
+			EXPECT_EQ(test::RunGit(git, project, { "commit", "-q", "-m", "Усе" }).ExitCode, 0);
+		}
+		return git;
+	}
+
 	std::unique_ptr<test::rules::CRulesTree> Tree;
 	std::optional<test::CScopedEnvironment> UserData;
 	std::optional<test::CScopedEnvironment> Ddc;
@@ -173,6 +190,65 @@ TEST_F(AssetCommandletsTest_T, DuplicateMakesACopyWithAGuidOfItsOwn)
 		EXPECT_FALSE(after.at(meta).Contains(kStone) || after.at(meta).Contains(kSand)) << after.at(meta).CStr();
 	}
 	EXPECT_EQ(after.size(), 12u);
+}
+
+// A picture is moved and that is not committed; then a commit comes in which somebody changed its meta, and git writes that meta
+// again at the old place. The picture keeps its GUID, and with it all that refers to it. (Fails when what is committed decides:
+// the picture gets another GUID, and the material points at nothing.)
+TEST_F(AssetCommandletsTest_T, WhatWasMovedKeepsItsGuidWhenGitBringsItsOldMetaBack)
+{
+	constexpr FStringLiteral kSteel = "7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061";
+	constexpr FStringLiteral kWall = "8f3b4c5d6e7f4a8b9c0d1e2f3a4b5c6d";
+	const std::filesystem::path picture = GetContent() / FStringView("Текстури/Сталь.png").ToPath();
+	test::rules::MakeDirectories(picture.parent_path());
+	const std::vector<uint8> texels(16u, 200u);
+	ASSERT_TRUE(platform::WriteFileBytes(picture, test::MakePng(2u, 2u, texels)));
+	const FString meta = FString::Format("FormatVersion: 1\nGuid: {}\n", kSteel);
+	Tree->WriteProjectContent("Текстури/Сталь.png.meta", meta);
+	Tree->WriteProjectContent(
+		"Стіна.frt",
+		FString::Format(
+			"$type: frt.Material\n$version: 4\nalbedo:\n  texture: {{ $asset: {}, path: /Project/Текстури/Сталь.png }}\n",
+			kSteel));
+	Tree->WriteProjectContent("Стіна.frt.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", kWall));
+	const std::filesystem::path git = CommitAll();
+	if (git.empty())
+	{
+		GTEST_SKIP() << "no git.exe on PATH";
+	}
+	const std::filesystem::path project = Tree->Tree.ProjectDir();
+	const auto expectGit = [&] (std::vector<FString> Arguments)
+	{
+		const test::SProcessResult result = test::RunGit(git, project, Arguments);
+		EXPECT_EQ(result.ExitCode, 0) << Arguments[0].CStr() << ": " << result.Output.CStr() << result.Errors.CStr();
+	};
+	expectGit({ "checkout", "-q", "-b", "colleague" });
+	Tree->WriteProjectContent("Текстури/Сталь.png.meta", FString::Format("{}Labels: [ Metal ]\n", meta));
+	expectGit({ "commit", "-q", "-a", "-m", "Мітка" });
+	expectGit({ "checkout", "-q", "main" });
+
+	const test::SProcessResult moved = Run({ "move", "/Project/Текстури/Сталь.png", "/Project/Метал/Сталь.png" });
+	ASSERT_EQ(moved.ExitCode, 0) << moved.Output.CStr() << moved.Errors.CStr();
+	expectGit({ "merge", "-q", "--ff-only", "colleague" });
+	const std::map<FString, FString> pulled = ReadContent();
+	ASSERT_TRUE(pulled.contains("Текстури/Сталь.png.meta") && !pulled.contains("Текстури/Сталь.png"));
+
+	const test::SProcessResult fixed = Run({ "fix" });
+	EXPECT_EQ(fixed.ExitCode, 0) << fixed.Output.CStr() << fixed.Errors.CStr();
+	EXPECT_EQ(ReadContent(), pulled) << fixed.Output.CStr();
+	const test::SProcessResult checked = Run({ "validate" });
+	EXPECT_EQ(checked.ExitCode, 0) << checked.Output.CStr() << checked.Errors.CStr();
+	EXPECT_FALSE(checked.Output.Contains("REF001")) << checked.Output.CStr();
+	EXPECT_TRUE(checked.Output.Contains(
+		"orphan meta: /Project/Текстури/Сталь.png is gone, and its asset is /Project/Метал/Сталь.png now. This meta has "
+		"other settings than the asset: take over what is wanted before it is deleted"))
+		<< checked.Output.CStr();
+
+	// The same meta that the picture has, but for what the move wrote into that one.
+	Tree->WriteProjectContent("Текстури/Сталь.png.meta", meta);
+	const test::SProcessResult same = Run({ "validate" });
+	EXPECT_TRUE(same.Output.Contains("now. This meta has the settings that the asset has: it can be deleted"))
+		<< same.Output.CStr();
 }
 
 TEST_F(AssetCommandletsTest_T, DeleteNamesWhoUsesWhatWouldGo)

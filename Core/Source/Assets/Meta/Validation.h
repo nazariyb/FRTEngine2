@@ -24,7 +24,8 @@
  *	  DATA006-009 and ROW001), Registry (REF001, REF005, REF006; from M5 REF002, REF003, REF004, REF009, DATA005 and NAME001,
  *	  derived again after a snapshot load, never stored in one) and Lifecycle (META001-004, 006, 008, 009, META010 of a
  *	  live owner's ledger, VCS001-004 as the lifecycle's run committed them: a caller wanting those runs
- *	  CAssetRepairs::RunNow first);
+ *	  CAssetRepairs::RunNow first); META002 of a meta whose asset lies somewhere else now says where, and whether the two
+ *	  metas have the same settings (FindMovedOrphan);
  *	- the rules only `validate` runs (§13.4 "V"), which read files the registry does not keep:
  *	  META005  a meta that parses but is not canonical (`resave --metas` rewrites it), plus a meta's unknown keys and a
  *	           FormatVersion newer than this engine's, as warnings with no code (§13.4 has none: they fail `--ci`);
@@ -160,6 +161,22 @@ FRT_CORE_API void RunValidation (
 	const CRegistryView& View,
 	const SValidateOptions& Options,
 	std::vector<SDiagnostic>& Out);
+
+
+// The asset of an orphan meta that lies where the asset was before (DescribeMovedOrphan).
+struct MovedOrphan_D
+{
+	SAssetId Asset;
+	FString Path;                        // the asset's
+	std::optional<bool> bSameSettings;   // HasSameSettings of its meta and the orphan; nullopt: one of them cannot be read
+};
+
+
+// nullopt: no asset of View has the GUID that the meta at MetaPath holds, or its file is beside it. Reads both metas.
+[[nodiscard]] FRT_CORE_API std::optional<MovedOrphan_D> FindMovedOrphan (
+	const CRegistryView& View,
+	const CMountTable& Mounts,
+	FStringView MetaPath);
 
 
 struct SValidationCounts

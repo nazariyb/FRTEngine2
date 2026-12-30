@@ -1599,6 +1599,89 @@ TEST(LifecycleTest, ADuplicateNoRepairCanRewriteIsReportedBeforeTheWinnerIsKnown
 	EXPECT_EQ(Describe(resolved.FixIts), Sorted({ "ReGuid /Project/Pack (копія)/Skin.png.meta" }));
 }
 
+// Two metas with one GUID, in every combination of whose file is there, who is committed, whose path is smaller and which of
+// them another run knows: a meta without its file, which git writes again at the place that an asset was moved from, wins over
+// nobody and is nobody's duplicate, and says where the asset is.
+TEST(LifecycleTest, AMetaWithoutItsFileTakesTheGuidFromNobody)
+{
+	constexpr FStringLiteral kPaths[] = { "/Project/Tex/Steel.png", "/Project/Textures/Steel.png" };   // the smaller first
+	for (uint32 bits = 0u; bits < 64u; ++bits)
+	{
+		const bool bFile[] = { (bits & 1u) != 0u, (bits & 2u) != 0u };
+		const bool bCommitted[] = { (bits & 4u) != 0u, (bits & 8u) != 0u };
+		const bool bElsewhere[] = { (bits & 16u) != 0u, (bits & 32u) != 0u };
+		if (bElsewhere[0] && bElsewhere[1])
+		{
+			continue;   // no run is about either
+		}
+		SWorld world;
+		std::vector<FString> orphans;
+		for (uint32 i = 0u; i < 2u; ++i)
+		{
+			const FString meta = GetMetaPath(kPaths[i]);
+			if (bElsewhere[i])
+			{
+				world.Live.push_back(SLiveGuid { G1, meta, bFile[i] });
+			}
+			else if (bFile[i])
+			{
+				world.AddPaired(kPaths[i], G1, "steel");
+			}
+			else
+			{
+				world.AddMeta(meta, G1);
+				orphans.push_back(FString::Format("META002 {}", meta));
+			}
+			if (bCommitted[i])
+			{
+				world.CommittedOnDisk.push_back(meta);
+			}
+		}
+		SCOPED_TRACE(FString::Format(
+			"files {} {}, committed {} {}, elsewhere {} {}", bFile[0], bFile[1], bCommitted[0],
+			bCommitted[1], bElsewhere[0], bElsewhere[1]).CStr());
+		const SLifecycleResult result = RunAnswering(world);
+
+		std::vector<FString> repairs;
+		if (bFile[0] && bFile[1])
+		{
+			const uint32 loser = bCommitted[1] && !bCommitted[0] ? 0u : 1u;
+			if (!bElsewhere[loser])
+			{
+				repairs.push_back(FString::Format("ReGuid {}.meta", kPaths[loser]));
+			}
+		}
+		EXPECT_EQ(Describe(result.Repairs), repairs);
+		EXPECT_TRUE(result.FixIts.empty()) << DescribeExactly(result).CStr();
+		EXPECT_EQ(Describe(result.Problems), orphans);
+		for (const SDiagnostic& problem : result.Problems)
+		{
+			const uint32 other = problem.Subject.StartsWith(kPaths[0]) ? 1u : 0u;
+			EXPECT_EQ(
+				problem.Message,
+				bFile[other]
+					? FString::Format(
+						"orphan meta: {} is gone, and its asset is {} now. The meta is kept, never deleted automatically",
+						kPaths[1u - other], kPaths[other])
+					: FString::Format(
+						"orphan meta: {} is gone. The meta is kept, never deleted automatically",
+						kPaths[1u - other]));
+		}
+	}
+}
+
+// What a run may not write it does not call a duplicate either: nobody has to give the asset or the orphan another GUID.
+TEST(LifecycleTest, AMetaWithoutItsFileIsNoDuplicateInARunThatWritesNothing)
+{
+	SWorld world;
+	world.AddPaired("/Project/Tex/Steel.png", G1, "steel").bWritable = false;
+	world.AddMeta("/Project/Textures/Steel.png.meta", G1).bWritable = false;
+	const SLifecycleResult result = RunLifecycle(world.GetFacts());
+	EXPECT_EQ(Describe(result.Problems), Sorted({ "META002 /Project/Textures/Steel.png.meta" }));
+	EXPECT_TRUE(result.Repairs.empty() && result.FixIts.empty()) << DescribeExactly(result).CStr();
+	EXPECT_FALSE(result.bNeedCommitted) << "nobody has to ask git: there is nothing to choose between";
+}
+
 // One run covers one mount: a duplicate's member in another mount is that mount's run's to re-GUID.
 TEST(LifecycleTest, AnotherMountsLoserIsLeftToItsOwnRun)
 {

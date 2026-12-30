@@ -118,6 +118,8 @@ struct SLiveGuid
 {
 	SGuid Guid;
 	FString MetaPath;
+	// The file that the meta names is there. Read only for a meta outside the run's Sources and Metas, which say it themselves.
+	bool bHasFile = true;
 };
 
 

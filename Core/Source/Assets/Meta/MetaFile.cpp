@@ -678,6 +678,30 @@ FString DescribeConflict (uint32 Line)
 	return FString::Format("has merge conflicts (line {})", Line);
 }
 
+bool HasSameSettings (const SAssetMeta& A, const SAssetMeta& B)
+{
+	const auto toText = [] (SAssetMeta Meta) -> std::optional<FString>
+	{
+		Meta.Guid = SGuid { { 1u } };
+		Meta.Aliases.clear();
+		Meta.FormerPaths.clear();
+		Meta.FormerNames.clear();
+		FString text;
+		return EmitMeta(Meta, text) ? std::optional(std::move(text)) : std::nullopt;
+	};
+	const std::optional<FString> a = toText(A);
+	return a.has_value() && a == toText(B);
+}
+
+FString DescribeMovedOrphan (FStringView Source, FStringView Asset, std::optional<bool> bSameSettings)
+{
+	return FString::Format(
+		"orphan meta: {} is gone, and its asset is {} now. {}", Source, Asset,
+		!bSameSettings.has_value() ? "The meta is kept, never deleted automatically"
+			: *bSameSettings ? "This meta has the settings that the asset has: it can be deleted"
+			: "This meta has other settings than the asset: take over what is wanted before it is deleted");
+}
+
 void ParseMeta (FStringView Bytes, SMetaParseResult& Out)
 {
 	Out = SMetaParseResult();

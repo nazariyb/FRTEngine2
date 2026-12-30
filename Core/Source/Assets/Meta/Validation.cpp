@@ -84,6 +84,20 @@ constexpr FStringLiteral ModelMaterialsStep = "model-materials";
 	return read == platform::EStableRead::Stable ? std::optional<FString>(std::move(bytes)) : std::nullopt;
 }
 
+// The meta at MountPath as its file says; nullopt when it cannot be read or is broken.
+[[nodiscard]] std::optional<SAssetMeta> ReadMetaAt (const CMountTable& Mounts, FStringView MountPath)
+{
+	const std::optional<std::filesystem::path> path = Mounts.FromMountPath(MountPath);
+	const std::optional<FString> bytes = path.has_value() ? ReadStable(*path) : std::nullopt;
+	if (!bytes.has_value())
+	{
+		return std::nullopt;
+	}
+	SMetaParseResult parsed;
+	ParseMeta(*bytes, parsed);
+	return parsed.State == EMetaParseState::Ok ? std::optional(std::move(parsed.Meta)) : std::nullopt;
+}
+
 // A meta's source, any other path itself: a meta and its asset are one subject for the paths a run is limited to.
 [[nodiscard]] FStringView GetAssetOf (FStringView Path) noexcept
 {
@@ -123,6 +137,15 @@ public:
 			}
 			found.push_back(Diagnostic);
 			found.back().Subject = FString(subject);
+			if (Source == EProblemSource::Lifecycle && Diagnostic.Code == Meta002)
+			{
+				if (const std::optional<MovedOrphan_D> orphan = FindMovedOrphan(View, Mounts, subject);
+					orphan.has_value())
+				{
+					found.back().Message =
+						DescribeMovedOrphan(GetAssetOf(subject), orphan->Path, orphan->bSameSettings);
+				}
+			}
 		});
 		if (!Options.MissingGameModule.IsEmpty())
 		{
@@ -1318,6 +1341,30 @@ void RunValidation (const CRegistryView& View, const SValidateOptions& Options, 
 		return;
 	}
 	CValidation(View, Options).Run(Out);
+}
+
+std::optional<MovedOrphan_D> FindMovedOrphan (
+	const CRegistryView& View,
+	const CMountTable& Mounts,
+	FStringView MetaPath)
+{
+	const std::optional<SAssetMeta> orphan = ReadMetaAt(Mounts, MetaPath);
+	bool bRedirected = false;
+	const std::optional<SRecordId> record =
+		orphan.has_value() ? View.Find(SAssetId { orphan->Guid, 0u }, &bRedirected) : std::nullopt;
+	SAssetData data;
+	if (!record.has_value() || bRedirected || !View.GetRecord(*record, data) || GetAssetOf(MetaPath) == data.MountPath)
+	{
+		return std::nullopt;
+	}
+	MovedOrphan_D out;
+	out.Asset = data.Id;
+	out.Path = FString(data.MountPath);
+	if (const std::optional<SAssetMeta> own = ReadMetaAt(Mounts, GetMetaPath(out.Path)); own.has_value())
+	{
+		out.bSameSettings = HasSameSettings(*orphan, *own);
+	}
+	return out;
 }
 
 SValidationCounts CountValidation (std::span<const SDiagnostic> Problems) noexcept

@@ -94,6 +94,7 @@ public:
 	[[nodiscard]] SLifecycleResult Run ()
 	{
 		Index();
+		RunMembers = CollectRunMembers();
 		std::vector<uint32> newFiles;
 		EvaluateSources(newFiles);
 		EvaluateNewFiles(newFiles);
@@ -146,6 +147,7 @@ private:
 	std::vector<uint32> MetaOrder;                                    // Metas in folded path order
 	std::vector<int32> MetaOfSource;                                  // per source: its meta in Metas, or NoIndex
 	std::vector<SOrphan> Orphans;                                     // in folded path order
+	std::unordered_map<FString, SRunMember> RunMembers;               // folded meta path -> what this run knows of it
 	std::map<SGuid, std::vector<uint32>> LiveByGuid;                  // GUID -> indices in LiveGuids
 	std::map<SGuid, const SLifecycleTombstone*> TombstoneByGuid;
 	std::set<SGuid> Verified;
@@ -831,13 +833,41 @@ private:
 			AddState(meta.MountPath, EMetaState::Orphan);
 			const FStringView sourcePath =
 				meta.SourcePath.IsEmpty() ? GetSourceOf(meta.MountPath) : meta.SourcePath.View();
+			const FStringView asset = FindAssetWith(meta.Guid);
 			AddProblem(
 				ESeverity::Warning, Meta002, meta.MountPath,
-				FString::Format(
-					"orphan meta: {} is gone. The meta is kept, never "
-					"deleted automatically",
-					sourcePath));
+				asset.IsEmpty()
+					? FString::Format(
+						"orphan meta: {} is gone. The meta is kept, never "
+						"deleted automatically",
+						sourcePath)
+					: DescribeMovedOrphan(sourcePath, asset, std::nullopt));
 		}
+	}
+
+	// Whether the file that LiveGuids[Live] is the meta of is there.
+	[[nodiscard]] bool HasFile (uint32 Live) const
+	{
+		const auto run = RunMembers.find(Fold(Facts.LiveGuids[Live].MetaPath));
+		return run != RunMembers.end() ? run->second.Source != NoIndex : Facts.LiveGuids[Live].bHasFile;
+	}
+
+	// The file whose meta has Guid, the smallest path of several; empty: there is none, only metas without their files.
+	[[nodiscard]] FStringView FindAssetWith (const SGuid& Guid) const
+	{
+		FStringView asset;
+		if (const auto live = LiveByGuid.find(Guid); live != LiveByGuid.end() && live->second.size() >= 2u)
+		{
+			for (const uint32 index : live->second)
+			{
+				const FStringView source = GetSourceOf(Facts.LiveGuids[index].MetaPath);
+				if ((asset.IsEmpty() || PathLess(source, asset)) && HasFile(index))
+				{
+					asset = source;
+				}
+			}
+		}
+		return asset;
 	}
 
 	// ---- Duplicates ----
@@ -902,9 +932,10 @@ private:
 		return members;
 	}
 
+	// Only a meta whose file is there is a member: one without it is an orphan, whatever is committed. A rename that is not
+	// committed yet leaves one behind when git writes the meta of the old place again, and the asset is the one at the new place.
 	[[nodiscard]] std::vector<SGroup> CollectGroups () const
 	{
-		const std::unordered_map<FString, SRunMember> runMembers = CollectRunMembers();
 		std::vector<SGroup> groups;
 		for (const auto& [guid, indices] : LiveByGuid)
 		{
@@ -924,15 +955,15 @@ private:
 			for (const uint32 index : sorted)
 			{
 				const FString folded = Fold(Facts.LiveGuids[index].MetaPath);
-				if (!seen.insert(folded).second)
+				if (!seen.insert(folded).second || !HasFile(index))
 				{
-					continue;   // one file, listed twice
+					continue;   // one file, listed twice; no file at all
 				}
 				SMember member;
 				member.Live = index;
 				member.SourcePath = FString(GetSourceOf(Facts.LiveGuids[index].MetaPath));
 				member.FoldedSource = Fold(member.SourcePath);
-				if (const auto run = runMembers.find(folded); run != runMembers.end())
+				if (const auto run = RunMembers.find(folded); run != RunMembers.end())
 				{
 					member.Run = run->second;
 					bTouchesRun = true;
