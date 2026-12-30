@@ -448,6 +448,7 @@ struct CAssetWriter::SPlan
 	TStringMapIgnoreCase<size_t> MovedBy;   // by a Move's ToPath: its step
 	FileHashes_T Hashes;
 	bool bLooked = false;                             // of a replay: what is missing of it now, somebody took away (SOpJournalContents)
+	std::vector<bool> Done;                           // of a replay: SOpJournalContents
 	std::vector<std::filesystem::path> MadeFolders;   // Execute: removed again when the op is given up
 	OpWatch_T* Watch = nullptr;                       // Execute's, while it runs
 	bool bEnded = false;                              // the op was stopped, and is out of the journal all the same
@@ -1156,7 +1157,7 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 				ToDisplayText(FString::FromPath(Journal.GetPath())), Plan.Entry.Op.Verb, ToDisplayText(error));
 		}
 	};
-	if (FString why = bReplay && !Plan.bLooked ? watch.PutBackOfEarlierRun() : FString(); !why.IsEmpty())
+	if (FString why = bReplay && !Plan.bLooked ? watch.PutBackOfEarlierRun(Plan.Done) : FString(); !why.IsEmpty())
 	{
 		return Failure(std::move(why));
 	}
@@ -2216,8 +2217,8 @@ bool CAssetWriter::FinishByItself (
 /**
  * Of the steps of Op that were done, by Done, one that is undone now, in words: what it took away is back, or what it made is
  * gone. Before all others one whose file is nowhere but in the undo folder, also where nothing was noted: whoever ends the op
- * has to know that. Empty for none. A file that somebody has written into since, or made under a name that the op has left, is
- * neither: the op's work is still there.
+ * has to know that; an older state of it may be at its old place. Empty for none. A file that somebody has written into since,
+ * or made under a name that the op has left, is neither: the op's work is still there.
  */
 FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool>& Done) const
 {
@@ -2227,17 +2228,29 @@ FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool
 		return Hash.IsValid() && hashes.Compare(Path, Hash) == FileContent_E::Same;
 	};
 	const std::filesystem::path undoFolder = GetUndoFolder(Desc.OwnerRoot, Op.Id);
+	bool bReplaced = false;
 	for (size_t index = 0u; index < Op.Steps.size() && HasFolder(undoFolder); ++index)
 	{
 		const SAssetOpStep& step = Op.Steps[index];
 		std::filesystem::path path;
 		std::filesystem::path to;
 		IVcsProvider* provider = nullptr;
-		if (step.Kind == EAssetOpStep::Move && Resolve(step.Path, path, provider) && Resolve(step.ToPath, to, provider)
-			&& !Exists(to) && !Exists(path) && Exists(GetSecondNamePath(undoFolder, index)))
+		const std::filesystem::path name = GetSecondNamePath(undoFolder, index);
+		if (step.Kind != EAssetOpStep::Move || !Resolve(step.Path, path, provider)
+			|| !Resolve(step.ToPath, to, provider) || Exists(to) || !Exists(name))
+		{
+			continue;
+		}
+		if (!Exists(path))
 		{
 			return "files that it had moved are gone, and \"Retry\" and \"Abandon\" both bring back those that are nowhere else";
 		}
+		bReplaced = bReplaced || (index < Done.size() && Done[index] && !HaveSameBytes(path, name));
+	}
+	if (bReplaced)
+	{
+		return "files that it had moved are gone, with other versions at their old place, and \"Retry\" and \"Abandon\" both "
+			"bring back those that are nowhere else";
 	}
 	for (size_t index = 0u; index < Op.Steps.size() && index < Done.size(); ++index)
 	{
@@ -2381,6 +2394,7 @@ bool CAssetWriter::FinishLogged (
 	SVcsResult result = Prepare(entry.Op, true, plan, OutReport);
 	plan.Entry.AddFiles = entry.AddFiles;
 	plan.bLooked = contents.bLooked;
+	plan.Done = contents.Done;
 	if (result.Error == EVcsError::None)
 	{
 		result = CheckOutPlanned(plan, OutReport);

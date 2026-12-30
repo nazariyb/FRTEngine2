@@ -96,10 +96,11 @@
  *   not what the VCS counts on, one way or the other. The log says that it stopped so (COpJournal::Hold): no start and no
  *   later Run finishes it by itself, only RollForward and Abandon, when a person asks for them.
  * No file is lost to it: what the op had moved, and the VCS took away without having it, is put back at its new place from
- * the second name that it has in the op's undo folder (OpUndo.h). That is looked at when the op stops, and behind its last
- * step, or the last one that went back, when the VCS has written anything since a second before the first one. Another file in
- * the place of the op's is a save, where no command was seen that puts files away. A move that fails beside such a command is
- * tried again, twice at most; one that fails for any other reason goes back, as ever.
+ * the second name that it has in the op's undo folder (OpUndo.h), also where the VCS has put an older state of the file at
+ * its old place, which stays there. The files are looked at when the op stops, and behind its last step, or the last one that
+ * went back, when the VCS has written anything since a second before the first one. Another file in the place of the op's is a
+ * save, where no command was seen that puts files away. A move that fails beside such a command is tried again, twice at most;
+ * one that fails for any other reason goes back, as ever.
  * Later, files are put back only when a person asks: by RollForward and by Abandon, and not where the op had looked for its
  * files when it stopped, since what is gone then a person has taken away. No start and no other op does it.
  *

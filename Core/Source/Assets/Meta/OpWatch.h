@@ -28,8 +28,9 @@
  *
  * Every file that moves has a second name in the operation's undo folder before it does, where the file system has second
  * names (OpUndo.h). One that is gone, is not back at its old place and is not put away by the VCS either gets its
- * place back from there. An asset and its meta have theirs together, before the first of the two moves: an asset that comes
- * back without its meta is another one to all that refer to it.
+ * place back from there. It is back when its last bytes are: a VCS that knows the file puts an older state of it at the old
+ * place. That one stays, and the file comes to its new place. An asset and its meta have their second names together, before
+ * the first of the two moves: an asset that comes back without its meta is another one to all that refer to it.
  */
 namespace frt::assets
 {
@@ -86,6 +87,9 @@ private:
 };
 
 
+// False as well when one of them cannot be read.
+[[nodiscard]] bool HaveSameBytes (const std::filesystem::path& One, const std::filesystem::path& Other);
+
 // The second name of the file of the operation's step Step.
 [[nodiscard]] std::filesystem::path GetSecondNamePath (const std::filesystem::path& UndoFolder, size_t Step);
 
@@ -108,8 +112,9 @@ public:
 	OpWatch_T& operator= (const OpWatch_T&) = delete;
 
 	// What an earlier run of the operation had moved, has a second name, and is nowhere any more: puts it back where it had
-	// been moved to, if the VCS does not have it. Waits until the VCS is at rest. Not empty: why one of them is still gone.
-	[[nodiscard]] FString PutBackOfEarlierRun ();
+	// been moved to, if the VCS does not have it. Done, by step, is what the journal has. Waits until the VCS is at rest. Not
+	// empty: why one of them is still gone.
+	[[nodiscard]] FString PutBackOfEarlierRun (const std::vector<bool>& Done);
 	// The same for an operation that ends where it stands: afterwards its undo folder may go. Done, by step, is what the journal
 	// has: a Move that is not done gets its old place, and what the operation has copied and written comes back too. bLooked:
 	// nothing was missing when it stopped, so what is by now stays so, unless a command is putting files away at this moment.
@@ -167,15 +172,27 @@ public:
 	void AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<size_t>& InOutGone) const;
 
 private:
+	// Of the file at the old place of a Move, whether it has the last bytes of the one that went: asked again and again.
+	struct Compared_D
+	{
+		platform::SFileStat From;
+		std::optional<platform::SFileStat> Name;
+		bool bSame = false;
+	};
+
+
 	struct State_D
 	{
 		std::optional<platform::SFileStat> Source;   // of a file that is still to go
 		std::optional<platform::SFileStat> Target;   // of one that the step has made or moved
 		bool bDone = false;
 		bool bBack = false;          // of a Move: it was done, and the file is at its old place again
+		bool bNoted = false;         // of a Move: an earlier run had done it
+		bool bReplaced = false;      // of a Move: MarkReplaced
 		bool bWrittenOver = false;   // the file that a Move brought is by now what a later step made of it
 		bool bStays = false;         // a missing file that nobody puts back
 		uint32 Retries = 0u;         // after a failure beside a command
+		std::optional<Compared_D> Compared;
 	};
 
 
@@ -215,8 +232,12 @@ private:
 	void MarkWrittenOver (size_t Step);
 	void TakeNotes (const std::vector<bool>& Done);
 	[[nodiscard]] FString BringBackAtRest (bool bEnds);
+	// Sets bReplaced of the Moves that have no file at the new place, and another state of it than the one that moved at the old
+	// one: a VCS that knows the file has put its own there, and the last bytes may be nowhere else.
+	void MarkReplaced (IVcsProvider& Provider);
+	[[nodiscard]] bool HasLastBytesAtOldPlace (size_t Step, const platform::SFileStat& From);
 	// The steps whose file is not where the operation, or an earlier run of it, may have left it.
-	[[nodiscard]] std::vector<size_t> FindMissing () const;
+	[[nodiscard]] std::vector<size_t> FindMissing ();
 	[[nodiscard]] bool HasLastBytes (size_t Step) const;
 	// Where the file of the Move or the CopyFile Step is yet: its second name; else what the undo keeps of a file that is written
 	// after it has moved, unless its asset would have the one of its two files without the other. Empty: nowhere.

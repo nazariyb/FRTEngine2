@@ -117,6 +117,22 @@ bool Rest_T::HasRested () const noexcept
 }
 
 
+bool HaveSameBytes (const std::filesystem::path& One, const std::filesystem::path& Other)
+{
+	const std::optional<platform::SFileStat> one = StatFile(One);
+	const std::optional<platform::SFileStat> other = StatFile(Other);
+	if (!one.has_value() || !other.has_value() || one->Size != other->Size)
+	{
+		return false;
+	}
+	if (one->Identity.IsValid() && one->Identity == other->Identity)
+	{
+		return true;
+	}
+	const std::optional<hash::SContentHash> hash = HashFileStable(One);
+	return hash.has_value() && hash == HashFileStable(Other);
+}
+
 std::filesystem::path GetSecondNamePath (const std::filesystem::path& UndoFolder, size_t Step)
 {
 	return UndoFolder / FString::Format("second-{}", Step).ToPath();
@@ -278,8 +294,12 @@ void OpWatch_T::GiveSecondName (size_t Step)
 	}
 }
 
-FString OpWatch_T::PutBackOfEarlierRun ()
+FString OpWatch_T::PutBackOfEarlierRun (const std::vector<bool>& Done)
 {
+	for (size_t index = 0u; index < std::min(Steps.size(), Done.size()); ++index)
+	{
+		States[index].bNoted = Done[index];
+	}
 	const std::vector<size_t> missing = FindMissing();
 	return std::ranges::any_of(missing, [this] (size_t Step) { return HasLastBytes(Step); })
 		? BringBackAtRest(false)
@@ -319,6 +339,7 @@ void OpWatch_T::TakeNotes (const std::vector<bool>& Done)
 		const SAssetOpStep& step = *Steps[index].Step;
 		State_D& state = States[index];
 		state.bDone = Done[index];
+		state.bNoted = Done[index];
 		state.bBack = step.Kind == EAssetOpStep::Move && !state.bDone;
 		if (state.bDone && MakesFile(step))
 		{
@@ -386,8 +407,80 @@ FString OpWatch_T::BringBackAtRest (bool bEnds)
 	}
 }
 
-std::vector<size_t> OpWatch_T::FindMissing () const
+bool OpWatch_T::HasLastBytesAtOldPlace (size_t Step, const platform::SFileStat& From)
 {
+	std::optional<Compared_D>& known = States[Step].Compared;
+	const std::filesystem::path name = GetSecondName(Step);
+	const std::optional<platform::SFileStat> named = StatFile(name);
+	const auto isAsBefore = [] (const platform::SFileStat& Now, const platform::SFileStat& Then)
+	{
+		return Now.Identity == Then.Identity && Now.Size == Then.Size && Now.LastWriteTime == Then.LastWriteTime;
+	};
+	if (known.has_value() && isAsBefore(From, known->From) && named.has_value() == known->Name.has_value()
+		&& (!named.has_value() || isAsBefore(*named, *known->Name)))
+	{
+		return known->bSame;
+	}
+	// The second name first: the file may have been saved after the operation was planned.
+	const hash::SContentHash& planned = Steps[Step].Step->Hash;
+	const bool bSame = named.has_value()
+		? HaveSameBytes(Steps[Step].From, name)
+		: !planned.IsValid() || HashFileStable(Steps[Step].From) == planned;
+	known = Compared_D { From, named, bSame };
+	return bSame;
+}
+
+/**
+ * Of a Move that nobody has noted, a file at the old place that is another one than the second name's may be what somebody has
+ * saved since. Then it is his, and the older one is no loss. Only one that is as the VCS has it was put there by the VCS.
+ */
+void OpWatch_T::MarkReplaced (IVcsProvider& Provider)
+{
+	std::vector<size_t> asked;
+	std::vector<FString> files;
+	for (size_t index = 0u; index < Steps.size(); ++index)
+	{
+		const WatchedStep_D& step = Steps[index];
+		State_D& state = States[index];
+		if (step.Provider != &Provider || step.Step->Kind != EAssetOpStep::Move)
+		{
+			continue;
+		}
+		state.bReplaced = false;
+		const std::optional<platform::SFileStat> from =
+			state.bWrittenOver || StatFile(step.To).has_value() ? std::nullopt : StatFile(step.From);
+		const bool bMoved = state.bDone || state.bNoted;
+		if (!from.has_value() || (!bMoved && !StatFile(GetSecondName(index)).has_value())
+			|| HasLastBytesAtOldPlace(index, *from))
+		{
+			continue;
+		}
+		state.bReplaced = bMoved;
+		if (!bMoved)
+		{
+			asked.push_back(index);
+			files.push_back(FString::FromPath(step.From));
+		}
+	}
+	std::vector<SVcsStatus> states;
+	if (!asked.empty() && Provider.StatusOf(files, states).Error == EVcsError::None)
+	{
+		for (size_t one = 0u; one < std::min(asked.size(), states.size()); ++one)
+		{
+			States[asked[one]].bReplaced = states[one].State == EVcsState::Clean;
+		}
+	}
+}
+
+std::vector<size_t> OpWatch_T::FindMissing ()
+{
+	for (const Seen_D& seen : Providers)
+	{
+		if (seen.Stamp != 0u)
+		{
+			MarkReplaced(*seen.Provider);
+		}
+	}
 	std::vector<size_t> missing;
 	for (size_t index = 0u; index < Steps.size(); ++index)
 	{
@@ -398,7 +491,8 @@ std::vector<size_t> OpWatch_T::FindMissing () const
 		{
 			continue;
 		}
-		if (!StatFile(GetTarget(index)).has_value() && !(bMove && StatFile(step.From).has_value()))
+		if (!StatFile(GetTarget(index)).has_value()
+			&& !(bMove && !States[index].bReplaced && StatFile(step.From).has_value()))
 		{
 			missing.push_back(index);
 		}
@@ -810,8 +904,9 @@ void OpWatch_T::JoinPair (size_t Step)
 		return;
 	}
 	State_D& state = States[Step];
-	state.bDone = StatFile(Steps[pair].To).has_value()
-		|| (!StatFile(Steps[pair].From).has_value() && (state.bDone || States[pair].bDone));
+	const State_D& other = States[pair];
+	state.bDone = StatFile(Steps[pair].To).has_value() || (other.bReplaced && !other.bStays && HasLastBytes(pair))
+		|| (!StatFile(Steps[pair].From).has_value() && (state.bDone || other.bDone));
 	state.bBack = !state.bDone;
 }
 
@@ -825,6 +920,7 @@ void OpWatch_T::PutBackLost (Seen_D& Seen, uint64 BeganMs, bool bAtRest)
 	while (true)
 	{
 		const uint64 stamp = Seen.Provider->Look().Stamp;
+		MarkReplaced(*Seen.Provider);
 		std::vector<size_t> lost;
 		for (size_t index = 0u; index < Steps.size(); ++index)
 		{
@@ -838,7 +934,7 @@ void OpWatch_T::PutBackLost (Seen_D& Seen, uint64 BeganMs, bool bAtRest)
 			if (bAtOldPlace)
 			{
 				// It may be in none of the lists of a command that looked at its old place too early and at its new one too late.
-				if (!StatFile(step.From).has_value() && !StatFile(step.To).has_value())
+				if ((state.bReplaced || !StatFile(step.From).has_value()) && !StatFile(step.To).has_value())
 				{
 					lost.push_back(index);
 				}
@@ -854,8 +950,7 @@ void OpWatch_T::PutBackLost (Seen_D& Seen, uint64 BeganMs, bool bAtRest)
 				continue;
 			}
 			// Back at its old place, with what it held: as the VCS has it. With anything else, that is another state of it.
-			if (step.Step->Kind == EAssetOpStep::Move && StatFile(step.From).has_value()
-				&& (!step.Step->Hash.IsValid() || HashFileStable(step.From) == step.Step->Hash))
+			if (step.Step->Kind == EAssetOpStep::Move && !state.bReplaced && StatFile(step.From).has_value())
 			{
 				continue;
 			}
@@ -999,12 +1094,13 @@ void OpWatch_T::AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<
 	}
 }
 
-// The file that Step had moved or made, at the place where it wanted it, or where it had gone back to, never over another one.
+// The file that Step had moved or made, at the place where it wanted it, or where it had gone back to, never over another one:
+// where an older state of it has the old place, it gets the new one.
 bool OpWatch_T::GiveBack (size_t Step)
 {
 	const SAssetOpStep& step = *Steps[Step].Step;
 	State_D& state = States[Step];
-	const bool bToOldPlace = state.bBack || WaitsBesideMoved(Step);
+	const bool bToOldPlace = !state.bReplaced && (state.bBack || WaitsBesideMoved(Step));
 	const std::filesystem::path& target = bToOldPlace ? Steps[Step].From : GetTarget(Step);
 	const std::filesystem::path name =
 		step.Kind != EAssetOpStep::WriteFile ? FindLastName(Step) : std::filesystem::path();
@@ -1033,6 +1129,7 @@ bool OpWatch_T::GiveBack (size_t Step)
 		return false;
 	}
 	state.bDone = !bToOldPlace;
+	state.bBack = state.bBack && bToOldPlace;
 	(bToOldPlace ? state.Source : state.Target) = StatFile(target);
 	return true;
 }
