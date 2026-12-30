@@ -162,14 +162,14 @@ public:
 	virtual uint32 GetPatienceMs () const override { return PatienceMs; }
 
 	virtual SVcsResult FindPutAway (
-		std::span<const FString> Files,
+		std::span<const VcsMissing_D> Files,
 		std::chrono::system_clock::time_point,
 		std::vector<bool>& Out) override
 	{
 		Out.clear();
-		for (const FString& file : Files)
+		for (const VcsMissing_D& file : Files)
 		{
-			Out.push_back(PutAway.contains(file));
+			Out.push_back(PutAway.contains(file.File));
 		}
 		return {};
 	}

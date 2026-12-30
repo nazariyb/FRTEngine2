@@ -69,9 +69,11 @@ public:
 	// commit that waits for its message is Quiet, as it is for IsRewritingTree.
 	[[nodiscard]] virtual VcsLook_D Look () const override;
 	[[nodiscard]] virtual uint32 GetPatienceMs () const override { return LockWarningMs; }
-	// In a stash made since: among what it holds of the working tree, or of the files that git did not know.
+	// In a stash made since: among what it holds of the files that git did not know, or, unless they are new, of the changes to
+	// those that it knew. The bytes are compared by the ids that git gives them, as they are or as git would store them. What
+	// cannot be compared within kCompareMs is not put away.
 	virtual SVcsResult FindPutAway (
-		std::span<const FString> Files,
+		std::span<const VcsMissing_D> Files,
 		std::chrono::system_clock::time_point Since,
 		std::vector<bool>& Out) override;
 	// In HEAD, under the portable fold, so a file renamed in another case outside git still counts. An unborn HEAD
@@ -97,6 +99,9 @@ public:
 
 	// What a peek learned is good for this long from when it came.
 	static constexpr uint32 kPeekGoodMs = 250u;
+	// Longer than any command here takes on a healthy repository; a hung git must not hold a worker for good.
+	static constexpr uint32 kTimeoutMs = 120000u;
+	static constexpr uint32 kCompareMs = 20000u;
 	// Runs on the peeks' thread before each look of it, as a drive that does not answer would.
 	void SetBeforePeekForTest (std::function<void()> Before);
 
@@ -126,9 +131,26 @@ private:
 	[[nodiscard]] platform::SToolProcessResult RunGitIn (
 		const std::filesystem::path& WorkingDir,
 		std::vector<FString> Arguments,
-		bool bStopsWithTask = false) const;
+		bool bStopsWithTask = false,
+		uint32 TimeoutMs = kTimeoutMs) const;
 	// A case-only rename of a file below a gitlink is the submodule's to make: git here does not know the file.
 	[[nodiscard]] SVcsResult MoveOne (const SVcsMove& Move);
+
+
+	// A file whose name a stash has, and what it holds there.
+	struct Candidate_D
+	{
+		size_t File = 0u;           // among those that were asked for
+		FString Name;               // as git names it
+		std::vector<FString> Ids;   // of the blobs, one for each stash
+	};
+
+
+	// Sets those of Out whose LastName has the bytes of one of the ids.
+	void CompareWithStash (
+		std::span<const VcsMissing_D> Files,
+		std::vector<Candidate_D> Candidates,
+		std::vector<bool>& Out) const;
 	// The gitlinks (mode 160000) the index holds below the working directory, as git names ("/"-ended). Whatever the
 	// submodule's ignore setting or state: `git status` leaves out a clean one, and one .gitmodules or
 	// diff.ignoreSubmodules tells it to ignore, whose files must still be asked of their own repository. Empty when git

@@ -629,12 +629,20 @@ size_t OpWatch_T::BringBack (const std::vector<size_t>& Lost)
 	{
 		IVcsProvider* const provider = Steps[Lost[begin]].Provider;
 		size_t end = begin;
-		std::vector<FString> files;
+		std::vector<VcsMissing_D> files;   // two for each
 		for (; end < Lost.size() && Steps[Lost[end]].Provider == provider; ++end)
 		{
 			const WatchedStep_D& step = Steps[Lost[end]];
-			files.push_back(FString::FromPath(GetTarget(Lost[end])));
-			files.push_back(step.Step->Kind == EAssetOpStep::Move ? FString::FromPath(step.From) : files.back());
+			const bool bMove = step.Step->Kind == EAssetOpStep::Move;
+			const std::filesystem::path name = GetSecondName(Lost[end]);
+			VcsMissing_D file { FString::FromPath(GetTarget(Lost[end])), {}, !bMove };
+			if (step.Step->Kind != EAssetOpStep::WriteFile && StatFile(name).has_value())
+			{
+				file.LastName = FString::FromPath(name);
+			}
+			files.push_back(file);
+			file.File = bMove ? FString::FromPath(step.From) : file.File;
+			files.push_back(std::move(file));
 		}
 		std::vector<bool> held;
 		const SVcsResult asked = provider->FindPutAway(files, Since, held);
@@ -704,14 +712,14 @@ void OpWatch_T::AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<
 	for (const Seen_D& seen : Providers)
 	{
 		std::vector<size_t> taken;
-		std::vector<FString> files;
+		std::vector<VcsMissing_D> files;
 		for (size_t index = 0u; index < Steps.size(); ++index)
 		{
 			if (Steps[index].Provider == seen.Provider && !States[index].bDone && !States[index].bBack
 				&& States[index].Source.has_value() && !StatFile(Steps[index].From).has_value())
 			{
 				taken.push_back(index);
-				files.push_back(FString::FromPath(Steps[index].From));
+				files.push_back({ FString::FromPath(Steps[index].From) });
 			}
 		}
 		std::vector<bool> held;

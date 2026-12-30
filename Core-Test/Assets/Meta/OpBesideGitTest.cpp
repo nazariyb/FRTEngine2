@@ -257,3 +257,73 @@ TEST_F(OpBesideGitTest_T, AStashBesideAMoveLosesNoFile)
 		RecordProperty(FString::Format("stashed{}{}", moment, bAsks ? "a" : "").CStr(), static_cast<int>(stashed));
 	}
 }
+
+// Git has an older state of each file, from `git add`, under the name that the file had: that is not the file. Whatever moment
+// the stash begins at, the last bytes of each are in the tree or in the stash.
+TEST_F(OpBesideGitTest_T, AStashBesideAMoveLosesNoBytesOfAFileThatWasAddedAndChanged)
+{
+	for (const uint32 moment : { 0u, 1u, 40u, 120u, kFiles - 1u })
+	{
+		SCOPED_TRACE(moment);
+		RepositoryTree_T repository(Git, FString::Format("Змінені {}", moment));
+		const CWriterTree& tree = repository.Tree;
+		ASSERT_EQ(repository.Run({ "add", "--all" }).ExitCode, 0);
+		std::vector<SAssetOpStep> steps;
+		std::vector<FString> hashes { "hash-object", "--" };
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			const FString path = RepositoryTree_T::GetPath("Bulk", file);
+			const FString text = FString::Format("другий {}\n", file);
+			tree.Write(path, text);
+			hashes.push_back(FString::FromPath(tree.Abs(path)));
+			steps.push_back(FileStep(EAssetOpStep::Move, path, text, RepositoryTree_T::GetPath("BulkA", file)));
+		}
+		const FString listed = repository.Run(hashes).Output;
+		std::vector<FString> ids;
+		for (const FStringView id : listed.View().Split('\n', EStringSplit::SkipEmpty | EStringSplit::Trim))
+		{
+			ids.push_back(FString(id));
+		}
+		ASSERT_EQ(ids.size(), kFiles);
+
+		std::atomic<bool> bStashing = false;
+		std::jthread stash([&]
+		{
+			if (moment > 0u)
+			{
+				const std::filesystem::path first = tree.Abs(RepositoryTree_T::GetPath("BulkA", moment));
+				(void)test::WaitUntil([&] { return platform::Stat(first).has_value(); });
+			}
+			bStashing = true;
+			(void)repository.Run({ "stash", "push", "-q", "-u" });
+		});
+		if (moment == 0u)
+		{
+			const std::filesystem::path lock = repository.Provider.GetGitDir() / "index.lock";
+			(void)test::WaitUntil([&] { return bStashing.load() && platform::Stat(lock).has_value(); });
+			(void)test::WaitUntil([&] { return !platform::Stat(lock).has_value(); });
+		}
+		SAssetWriteReport report;
+		(void)tree.Writer->Run(MakeOp(std::move(steps)), report);
+		stash.join();
+
+		const FString inStash =
+			repository.Run({ "ls-tree", "-r", "stash" }).Output + repository.Run({ "ls-tree", "-r", "stash^3" }).Output;
+		uint32 lost = 0u;
+		uint32 onlyInStash = 0u;
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			bool bInTree = false;
+			for (const FStringView folder : { "Bulk", "BulkA" })
+			{
+				bInTree = bInTree
+					|| tree.Read(RepositoryTree_T::GetPath(folder, file)) == FString::Format("другий {}\n", file);
+			}
+			const bool bInStash = inStash.Contains(ids[file]);
+			lost += !bInTree && !bInStash ? 1u : 0u;
+			onlyInStash += !bInTree && bInStash ? 1u : 0u;
+		}
+		EXPECT_EQ(lost, 0u) << "of " << kFiles << ", " << onlyInStash << " are in the stash; put back "
+			<< report.PutBack.size() << ", told as put away " << report.PutAway.size();
+	}
+}
