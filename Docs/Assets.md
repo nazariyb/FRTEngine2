@@ -3550,7 +3550,8 @@ a crash the next start finishes the operation; each step can run twice without h
   has the names of the files that git took, and the row in the Asset problems panel begins with a sentence that fits a narrow
   panel ("Git changed files of a move"). No file is lost: one that git deleted without having it gets its place back from a
   second name that every moved file has in `Local/Assets/Undo/<operation>/`, and what is in the stash comes back with
-  `git stash pop`. Only a file whose very bytes the stash has counts as being there: one that git stored before you changed
+  `git stash pop`. An asset and its `.meta` get their second names together, before the first of the two moves, and come back
+  together: an asset without its `.meta` would be a new one to everything that refers to it. Only a file whose very bytes the stash has counts as being there: one that git stored before you changed
   it is put back. What you delete while the operation waits stays deleted. If git was at work within the last second before
   an operation, or during it, the operation waits for another second at its end, in which such a command would show itself,
   however often a code editor asks for the status meanwhile, and in any case it looks at its files once more behind the last
@@ -3570,10 +3571,13 @@ a crash the next start finishes the operation; each step can run twice without h
   the first file and the number of the others, with the system's own message.
 - **An operation that cannot be finished** is listed in the Asset problems panel with its reason. "Retry" runs the rest
   of it. When something else keeps it from the end, a file that another program has open, the row gives that reason from
-  then on, with the numbers of now. A file that is gone, or that somebody has changed, is left as it is and named: "Finished
-  the move of /Project/Rock to /Project/RockX (400 files): 3 files were left as they are". "Abandon" ends the operation where
-  it stands: it puts back files that got lost on the way, writes nothing else and lists the steps that were not done. A file
-  that has no place to go back to is named with the reason and with its second name, and the operation goes on waiting.
+  then on, with the numbers of now. A file that is gone, or that somebody has changed, is left as it is and named. "Abandon"
+  ends the operation where it stands: it puts back files that got lost on the way, writes nothing else and lists the steps
+  that were not done. A file that has no place to go back to is named with the reason and with its second name, and the
+  operation goes on waiting. Afterwards the line of the commands names the operation, and says in numbers what is not as it
+  wanted it: "Finished: Import 200 files into Bulk. 3 files are missing.", "Ended: Rename Rock to RockX (400 files). 2 files
+  are both at their old place and at their new one, 251 were not moved." The verb `assets fix --retry` says "Finished the move
+  of /Project/Rock to /Project/RockX (400 files): 3 files were left as they are".
   While one waits, nothing else is written in that root. A journal that a newer engine wrote is left alone, and nothing is written in
   that root until that engine has finished it. A journal that is damaged in the middle (whole records behind one that
   does not read) stops the writing too: look at the files, then abandon the operation. Nobody can list what it had not
