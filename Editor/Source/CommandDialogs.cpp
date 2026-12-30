@@ -417,6 +417,27 @@ void AddRefusals (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
 	return assets::GetMountPathParent(GetItemPath(View, item)) == assets::GetMountPathParent(item.To);
 }
 
+// Command as it will be carried out: without what its plan goes on without, which the plan's notes name.
+[[nodiscard]] SAssetCommand WithoutLeftOut (
+	const SAssetCommand& Command,
+	const AssetCommandPlan_D& Plan,
+	const CRegistryView& View)
+{
+	SAssetCommand done = Command;
+	if (!Plan.LeftOut.empty())
+	{
+		std::set<FString> leftOut;   // no two names in a folder differ in case alone
+		for (const FString& path : Plan.LeftOut)
+		{
+			leftOut.insert(path.FoldCase());
+		}
+		std::erase_if(
+			done.Items,
+			[&] (const AssetCommandItem_D& Item) { return leftOut.contains(GetItemPath(View, Item).FoldCase()); });
+	}
+	return done.Items.empty() ? Command : done;
+}
+
 [[nodiscard]] FString MakeTitle (const SAssetCommand& Command, const CRegistryView& View)
 {
 	const std::vector<AssetCommandItem_D>& items = Command.Items;
@@ -512,7 +533,7 @@ void MakeDeleteDialog (
 	{
 		// A plan that is refused may not have looked.
 		Dialog.Text = !Plan.Refusals.empty() ? ""
-			: Command.Items.size() == 1u ? "Nothing uses it."
+			: WithoutLeftOut(Command, Plan, View).Items.size() == 1u ? "Nothing uses it."
 			: "Nothing uses them.";
 	}
 	else
@@ -587,7 +608,7 @@ void MakeMoveDialog (
 		return;
 	}
 	Dialog.Text = FString::Format(
-		"Move {} to {}.", CountItems(View, Command.Items),
+		"Move {} to {}.", CountItems(View, WithoutLeftOut(Command, Plan, View).Items),
 		Command.Items.empty() ? FStringView() : assets::GetMountPathParent(Command.Items.front().To));
 	if (!uses.Lines.empty())
 	{
@@ -661,8 +682,9 @@ void MakeDuplicateDialog (
 	const CRegistryView& View,
 	EditorDialog_D& Dialog)
 {
+	const std::vector<AssetCommandItem_D> copied = WithoutLeftOut(Command, Plan, View).Items;
 	uint32 files = 0u;
-	for (const AssetCommandItem_D& item : Command.Items)
+	for (const AssetCommandItem_D& item : copied)
 	{
 		files += IsFolder(View, item) ? CountFilesUnder(View, item.From) : 1u;
 	}
@@ -681,7 +703,7 @@ void MakeDuplicateDialog (
 	else
 	{
 		Dialog.Text =
-			FString::Format("Copy {}, each under the next free name: {}", JoinNames(View, Command.Items), Dialog.Text);
+			FString::Format("Copy {}, each under the next free name: {}", JoinNames(View, copied), Dialog.Text);
 	}
 	if (!Plan.Choices.empty())
 	{
@@ -890,7 +912,7 @@ void MakeCsvDialog (
 	const CRegistryView& View)
 {
 	EditorDialog_D dialog;
-	dialog.Title = MakeTitle(Command, View);
+	dialog.Title = MakeTitle(WithoutLeftOut(Command, Plan, View), View);
 	AddRefusals(Plan, dialog);
 	dialog.Buttons = { { kClose } };
 	return dialog;
@@ -953,7 +975,7 @@ EditorDialog_D MakeCommandDialog (
 	const CsvPreview_D& Csv)
 {
 	EditorDialog_D dialog;
-	dialog.Title = MakeTitle(Command, View);
+	dialog.Title = MakeTitle(WithoutLeftOut(Command, Plan, View), View);
 	if (AsksToSave(Command, Plan))
 	{
 		MakeSaveDialog(Plan, dialog);
@@ -1007,11 +1029,20 @@ void UpdateCommandDialog (const SAssetCommand& Command, const AssetCommandPlan_D
 		{
 			Dialog.Notes = { FString(kTextPaths) };
 			// A note of the plan says where the others lead.
-			const auto broken = static_cast<size_t>(
-				std::ranges::count_if(Plan.Uses, [] (const AssetUse_D& Use) { return Use.LeadsTo.IsEmpty(); }));
+			size_t broken = 0u;
+			size_t code = 0u;
+			for (const AssetUse_D& use : Plan.Uses)
+			{
+				(use.Kind == AssetUseKind_E::Code ? code : broken) += use.LeadsTo.IsEmpty() ? 1u : 0u;
+			}
 			if (broken != 0u && !bTicked)
 			{
 				Dialog.Notes.push_back(FString::Format("{} will be reported as REF001.", Count(broken, "reference")));
+			}
+			if (code != 0u && !bTicked)
+			{
+				Dialog.Notes.push_back(
+					FString::Format("{} use{} in code will be reported as REF008.", code, code == 1u ? "" : "s"));
 			}
 			// Where they lead is no matter once the picked one takes them over.
 			const std::vector<FString> leads =

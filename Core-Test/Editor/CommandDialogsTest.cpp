@@ -218,7 +218,7 @@ TEST(CommandDialogsTest, ADeletionSaysWhoUsesItAndOffersAReplacement)
 		dialog.Notes,
 		(Names_T {
 			"Paths written as plain text in code are not found.",
-			"4 references will be reported as REF001.",
+			"3 references will be reported as REF001.", "1 use in code will be reported as REF008.",
 			"The files go to the Recycle Bin. Undo brings them back."
 		}));
 	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Delete", "Cancel" }));
@@ -336,6 +336,23 @@ TEST(CommandDialogsTest, ADeletionCountsOnlyTheReferencesThatFindNothing)
 	dialog.Pick->bTicked = true;
 	UpdateCommandDialog(command, plan, dialog);
 	EXPECT_EQ(dialog.Notes, (Names_T { texts, along, bin })) << "the picked one takes them all over";
+
+	// What the code asks for has a code of its own, and is counted apart.
+	const FString one =
+		"1 reference leads to '/Project/Images/Rock2.png' from then on: the id ledger says that it took the "
+		"place of what goes";
+	plan.Uses[1].LeadsTo.Clear();
+	plan.Uses[2].LeadsTo.Clear();
+	plan.Uses.push_back(world.MakeUse("Source/Game.cpp", "52:7", AssetUseKind_E::Code));
+	EXPECT_EQ(
+		show(one).Notes,
+		(Names_T {
+			texts, "1 reference will be reported as REF001.", "2 uses in code will be reported as REF008.", one, along,
+			bin
+		}));
+	plan.Uses = { world.MakeUse("Source/Game.cpp", "41:7", AssetUseKind_E::Code) };
+	plan.Notes.clear();
+	EXPECT_EQ(world.Show(command, plan).Notes, (Names_T { texts, "1 use in code will be reported as REF008.", bin }));
 }
 
 TEST(CommandDialogsTest, AnImportAsksWhatToDoWithEachNameThatIsTaken)
@@ -1495,5 +1512,42 @@ TEST(CommandDialogsTest, WhatIsPressedBeforeThePlanIsThereAnswersNothing)
 	world.PressKey(ImGuiKey_Escape);
 	EXPECT_EQ(world.Dialogs.TakeCancelled(), "Not moved: cancelled");
 	EXPECT_EQ(world.Submitted.size(), 1u);
+}
+
+// What the plan goes on without is not done, so nothing counts or names it: the note alone says why.
+TEST(CommandDialogsTest, WhatIsLeftOutIsNotCounted)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	AssetCommandPlan_D plan;
+	plan.LeftOut = { FString(kTree) };
+	plan.Notes = { "'Дерево.png' is there already. Дерево.png is left out" };
+	SAssetCommand move = world.Make(Move, { kBrick, kTree });
+	for (AssetCommandItem_D& item : move.Items)
+	{
+		item.To = "/Project/Models/x.png";
+	}
+	EditorDialog_D dialog = world.Show(move, plan);
+	EXPECT_EQ(dialog.Title, "Move 1 asset");
+	EXPECT_EQ(dialog.Text, "Move 1 asset to /Project/Models.");
+	EXPECT_EQ(dialog.Notes, plan.Notes);
+	EXPECT_EQ(MakeAnsweredCommand(move, dialog, 0u)->Items.size(), 2u) << "it is planned again as it was asked for";
+
+	SAssetCommand copy = move;
+	copy.Kind = Duplicate;
+	copy.Items.push_back({ {}, "/Project/Images", "/Project/Models/Images" });
+	dialog = world.Show(copy, plan);
+	EXPECT_EQ(dialog.Title, "Duplicate 1 folder and 1 asset");
+	EXPECT_EQ(
+		dialog.Text,
+		"Copy Цегла.png, Images, each under the next free name: 5 files. References between them will point at the "
+		"copies.");
+	plan.LeftOut = { "/Project/Images" };
+	EXPECT_EQ(world.Show(copy, plan).Title, "Duplicate 2 assets") << "a folder is left out by its own path";
+
+	const SAssetCommand deletion = world.Make(Delete, { kBrick, kTree });
+	plan.LeftOut = { FString(kBrick) };
+	EXPECT_EQ(world.Show(deletion, plan).Title, "Delete 1 asset: Дерево.png");
+	EXPECT_EQ(world.Show(deletion, {}).Title, "Delete 2 assets: Цегла.png, Дерево.png");
 }
 #endif
