@@ -361,6 +361,61 @@ protected:
 	PlayedProvider_T Provider;
 	SAssetWriteReport Report;
 };
+
+
+// An asset with its meta, which a move takes along and writes anew afterwards, as a rename that leaves an alias does.
+class OpWatchPairTest_T : public OpWatchTest_T
+{
+protected:
+	static constexpr FStringLiteral kFile = "/Project/Bulk/Бочка.png";
+	static constexpr FStringLiteral kMeta = "/Project/Bulk/Бочка.png.meta";
+	static constexpr FStringLiteral kNewFile = "/Project/BulkA/Діжка.png";
+	static constexpr FStringLiteral kNewMeta = "/Project/BulkA/Діжка.png.meta";
+	static constexpr FStringLiteral kPicture = "картинка";
+	static constexpr FStringLiteral kOldText = "guid: 1";
+	static constexpr FStringLiteral kNewText = "guid: 1, aliases";
+
+	// Both at their old place, and a new process.
+	void SetPairBack ()
+	{
+		for (const FStringView path :
+			{ FStringView(kFile), FStringView(kMeta), FStringView(kNewFile), FStringView(kNewMeta) })
+		{
+			platform::RemoveFile(Tree->Abs(path));
+		}
+		SetBack();
+		Tree->Write(kFile, kPicture);
+		Tree->Write(kMeta, kOldText);
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+	}
+
+	[[nodiscard]] static SAssetOp MakePairMove ()
+	{
+		return MakeOp({
+			FileStep(EAssetOpStep::Move, kFile, kPicture, kNewFile),
+			FileStep(EAssetOpStep::Move, kMeta, kOldText, kNewMeta),
+			RewriteStep(kNewMeta, kNewText, kOldText)
+		});
+	}
+
+	// The process of Op ends before its step Step.
+	void EndBefore (const SAssetOp& Op, uint32 Step)
+	{
+		Tree->Writer->SetStopAfterStepForTest(Step);
+		EXPECT_NE(Run(Op).Error, EVcsError::None);
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+	}
+
+	void Finish (bool bRetry, SAssetWriteReport& OutReport)
+	{
+		SOpJournalEntry left;
+		FString error;
+		EXPECT_TRUE(
+			bRetry ? Tree->Writer->RollForward(OutReport, &error) : Tree->Writer->Abandon(left, OutReport, &error))
+			<< error.CStr();
+		EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
+	}
+};
 }
 
 
@@ -1871,4 +1926,146 @@ TEST_F(OpWatchTest_T, AFileThatCannotBePutBackIsNamedWithTheReasonAndItsLastName
 		". Its content is in Local/Assets/Undo/{}/second-0", FString::FromPath(GetFolder(op).filename()))))
 		<< error.CStr();
 	EXPECT_TRUE(Tree->Writer->GetUnfinished().has_value());
+}
+
+// `git reset --hard` and `git clean -fd` after a crash between the two. An asset without its meta gets a new identity.
+TEST_F(OpWatchPairTest_T, AFileComesBackWithItsMetaThoughTheProcessEndedBetweenTheTwo)
+{
+	for (const bool bRetry : { true, false })
+	{
+		for (const bool bKeptOnly : { false, true })
+		{
+			SCOPED_TRACE(FString::Format("retry {}, kept only {}", bRetry, bKeptOnly).CStr());
+			SetPairBack();
+			const SAssetOp op = MakePairMove();
+			FString why;
+			ASSERT_TRUE(!bKeptOnly || KeepForUndo(op, Tree->Mounts, GetFolder(op), why)) << why.CStr();
+			EndBefore(op, 1u);
+			ASSERT_TRUE(Tree->Exists(kNewFile) && Tree->Exists(kMeta));
+			if (bKeptOnly)   // what the undo keeps is all that is left of the meta
+			{
+				platform::RemoveFile(GetFolder(op) / "second-1");
+			}
+			platform::RemoveFile(Tree->Abs(kNewFile));
+			platform::RemoveFile(Tree->Abs(kMeta));
+
+			SAssetWriteReport ended;
+			Finish(bRetry, ended);
+			EXPECT_EQ(Tree->Read(kNewFile), kPicture);
+			EXPECT_EQ(Tree->Read(kNewMeta), bRetry ? kNewText : kOldText);
+			EXPECT_FALSE(Tree->Exists(kFile));
+			EXPECT_FALSE(Tree->Exists(kMeta));
+			EXPECT_TRUE(ended.Gone.empty());
+			EXPECT_EQ(ended.PutBack.size(), bRetry ? 0u : 2u);
+		}
+	}
+}
+
+TEST_F(OpWatchPairTest_T, AMetaWhoseFileIsNowhereStaysAway)
+{
+	for (const bool bRetry : { true, false })
+	{
+		SCOPED_TRACE(bRetry);
+		SetPairBack();
+		const SAssetOp op = MakePairMove();
+		FString why;
+		ASSERT_TRUE(KeepForUndo(op, Tree->Mounts, GetFolder(op), why)) << why.CStr();
+		EndBefore(op, 1u);
+		platform::RemoveFile(GetFolder(op) / "second-0");
+		platform::RemoveFile(GetFolder(op) / "second-1");
+		platform::RemoveFile(Tree->Abs(kNewFile));
+		platform::RemoveFile(Tree->Abs(kMeta));
+		SAssetWriteReport ended;
+		Finish(bRetry, ended);
+		EXPECT_FALSE(Tree->Exists(kNewFile));
+		EXPECT_FALSE(Tree->Exists(kMeta));
+		EXPECT_FALSE(Tree->Exists(kNewMeta));
+	}
+}
+
+// Git had committed the one and not the other: a reset puts the file back at its old place, and a clean takes the meta.
+TEST_F(OpWatchPairTest_T, AMetaComesBackToWhereItsFileIs)
+{
+	for (const bool bRetry : { true, false })
+	{
+		SCOPED_TRACE(bRetry);
+		SetPairBack();
+		EndBefore(MakePairMove(), 2u);
+		ASSERT_TRUE(Tree->Exists(kNewFile) && Tree->Exists(kNewMeta));
+		platform::RemoveFile(Tree->Abs(kNewFile));
+		platform::RemoveFile(Tree->Abs(kNewMeta));
+		Tree->Write(kFile, kPicture);
+		SAssetWriteReport ended;
+		Finish(bRetry, ended);
+		EXPECT_EQ(Tree->Read(bRetry ? kNewFile : kFile), kPicture);
+		EXPECT_EQ(Tree->Read(bRetry ? kNewMeta : kMeta), bRetry ? kNewText : kOldText);
+		EXPECT_FALSE(Tree->Exists(bRetry ? kFile : kNewFile));
+		EXPECT_FALSE(Tree->Exists(bRetry ? kMeta : kNewMeta));
+	}
+}
+
+// The same beside a running editor: the command comes when the file has moved and its meta has not.
+TEST_F(OpWatchPairTest_T, AMetaThatACommandTakesFromBesideItsFileComesBackToo)
+{
+	for (const bool bRetry : { true, false })
+	{
+		SCOPED_TRACE(bRetry);
+		SetPairBack();
+		bool bTaken = false;
+		Provider.OnFile = [&] (size_t File)
+		{
+			if (File == 1u && !bTaken)
+			{
+				Provider.Play(VcsActivity_E::Rewriting, 2u, [&]
+				{
+					bTaken = true;
+					platform::RemoveFile(Tree->Abs(kNewFile));
+					platform::RemoveFile(Tree->Abs(kMeta));
+				});
+			}
+		};
+		EXPECT_NE(Run(MakePairMove()).Error, EVcsError::None);
+		Provider.OnFile = nullptr;
+		ASSERT_TRUE(bTaken);
+		EXPECT_EQ(Tree->Read(kNewFile), kPicture);
+		EXPECT_EQ(Tree->Read(kMeta), kOldText) << "it had not moved yet";
+		EXPECT_EQ(
+			Report.WhyUnfinished,
+			"Git changed files while they were being moved. 1 of 2 files is moved, 2 that Git had removed were put back");
+		EXPECT_TRUE(Report.Gone.empty());
+		SAssetWriteReport ended;
+		Finish(bRetry, ended);
+		EXPECT_EQ(Tree->Read(kNewFile), kPicture);
+		EXPECT_EQ(Tree->Read(bRetry ? kNewMeta : kMeta), bRetry ? kNewText : kOldText);
+	}
+}
+
+// Many a program saves into a new file that takes the old one's name.
+TEST_F(OpWatchPairTest_T, AMetaThatIsSavedBetweenTheTwoMovesComesBackAsItWasSaved)
+{
+	SetPairBack();
+	bool bSaved = false;
+	Provider.OnFile = [&] (size_t File)
+	{
+		if (File == 1u && !bSaved)
+		{
+			bSaved = true;
+			platform::RemoveFile(Tree->Abs(kMeta));
+			Tree->Write(kMeta, "guid: 1, tags");
+		}
+	};
+	const SAssetOp op = MakeOp({
+		PathStep(EAssetOpStep::Move, kFile, kNewFile), PathStep(EAssetOpStep::Move, kMeta, kNewMeta),
+		WriteStep("/Project/n.txt", "n")
+	});
+	EndBefore(op, 2u);
+	Provider.OnFile = nullptr;
+	ASSERT_TRUE(bSaved);
+	ASSERT_TRUE(Tree->Exists(kNewMeta));
+	platform::RemoveFile(Tree->Abs(kNewFile));
+	platform::RemoveFile(Tree->Abs(kNewMeta));
+	SAssetWriteReport ended;
+	Finish(true, ended);
+	EXPECT_EQ(Tree->Read(kNewFile), kPicture);
+	EXPECT_EQ(Tree->Read(kNewMeta), "guid: 1, tags");
 }

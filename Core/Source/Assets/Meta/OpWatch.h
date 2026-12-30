@@ -28,7 +28,8 @@
  *
  * Every file that moves has a second name in the operation's undo folder before it does, where the file system has second
  * names (OpUndo.h). One that is gone, is not back at its old place and is not put away by the VCS either gets its
- * place back from there.
+ * place back from there. An asset and its meta have theirs together, before the first of the two moves: an asset that comes
+ * back without its meta is another one to all that refer to it.
  */
 namespace frt::assets
 {
@@ -207,12 +208,20 @@ private:
 	[[nodiscard]] bool HasChanged (const Seen_D& Seen, bool bPutsAway);
 	[[nodiscard]] bool TakeAsSaved (size_t Step);
 	void PutBackLost (Seen_D& Seen, uint64 BeganMs, bool bAtRest);
+	// Whether Step moves the other one of an asset and its meta, which has moved already, and has not moved yet.
+	[[nodiscard]] bool WaitsBesideMoved (size_t Step) const;
+	// The file of the Move Step, which is gone, is to come back to where the other one of its asset is, or comes back to.
+	void JoinPair (size_t Step);
 	void MarkWrittenOver (size_t Step);
 	void TakeNotes (const std::vector<bool>& Done);
 	[[nodiscard]] FString BringBackAtRest (bool bEnds);
 	// The steps whose file is not where the operation, or an earlier run of it, may have left it.
 	[[nodiscard]] std::vector<size_t> FindMissing () const;
 	[[nodiscard]] bool HasLastBytes (size_t Step) const;
+	// Where the file of the Move or the CopyFile Step is yet: its second name; else what the undo keeps of a file that is written
+	// after it has moved, unless its asset would have the one of its two files without the other. Empty: nowhere.
+	[[nodiscard]] std::filesystem::path FindLastName (size_t Step) const;
+	[[nodiscard]] std::filesystem::path FindKeptFile (const hash::SContentHash& Hash) const;
 	// Those of Lost, which are in order, whose file the VCS has put away.
 	[[nodiscard]] std::vector<size_t> FindPutAway (const std::vector<size_t>& Lost) const;
 	// How many of them have their place again.
@@ -227,8 +236,15 @@ private:
 		return GetSecondNamePath(UndoFolder, Step);
 	}
 
+	static constexpr size_t kNoStep = ~size_t(0u);
+
 	std::vector<WatchedStep_D> Steps;
-	std::vector<State_D> States;   // beside Steps
+	std::vector<State_D> States;       // beside Steps
+	std::vector<size_t> Pairs;         // beside Steps: of the Move of an asset or its meta, the Move of the other one
+	std::vector<size_t> Overwriters;   // beside Steps: of a Move, the first step that writes over what it has brought
+	// What the undo keeps, by its bytes: it is numbered as the steps were given, and the writer may have put them in another
+	// order. Not read yet: none.
+	mutable std::optional<std::vector<std::pair<hash::SContentHash, std::filesystem::path>>> Kept;
 	std::vector<Seen_D> Providers;
 	TStringMapIgnoreCase<size_t> MovedBy;   // by a Move's ToPath: its step
 	std::filesystem::path UndoFolder;
