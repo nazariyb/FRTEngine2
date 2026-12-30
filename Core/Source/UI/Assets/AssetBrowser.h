@@ -148,6 +148,8 @@ private:
 		double Since = 0.0;
 		uint64 LookedAt = ~0ull;   // the serial of the list in which ToShow was looked for last
 		uint64 After = 0u;         // of a refusal: the last ticket that was given before it
+		// Of a refusal because a command was at work on this entry: when none is any more, the notice goes.
+		std::optional<assets::SelectionEntry_D> Waits;
 	};
 
 

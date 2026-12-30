@@ -541,6 +541,14 @@ void AssetBrowser_T::TryFor (
 	constexpr FStringView kDots = "...";
 	const FStringView label = GetActionLabel(Action);
 	Say(FString::Format("{}: {}", label.EndsWith(kDots) ? label.Left(label.Len() - kDots.Len()) : label, reason), true);
+	if (!For.Touched.IsEmpty() && reason == For.Touched)
+	{
+		const auto touched = std::ranges::find_if(For.Entries, [&Host] (const assets::SelectionEntry_D& Entry)
+		{
+			return !assets::MakeBrowserTargets(Host.Facts, { &Entry, 1u }).Touched.IsEmpty();
+		});
+		Notice.Waits = touched != For.Entries.end() ? std::optional(*touched) : std::nullopt;
+	}
 }
 
 void AssetBrowser_T::DoFor (

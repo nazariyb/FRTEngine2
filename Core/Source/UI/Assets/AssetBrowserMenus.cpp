@@ -885,7 +885,9 @@ void AssetBrowser_T::DrawStatus (const AssetBrowserHost_H& Host, bool bOnlyList)
 	// Found without its button. To look costs a query, so once for each list.
 	const bool bShown = Notice.ToShow && std::exchange(Notice.LookedAt, Pane.GetSerial()) != Pane.GetSerial()
 		&& Pane.IsShown(*Notice.ToShow);
-	if (bShown || (!Notice.Text.IsEmpty() && !Notice.bRefused && now - Notice.Since > kNoticeSeconds))
+	const bool bPassed =
+		Notice.Waits && assets::MakeBrowserTargets(Host.Facts, { &*Notice.Waits, 1u }).Touched.IsEmpty();
+	if (bShown || bPassed || (!Notice.Text.IsEmpty() && !Notice.bRefused && now - Notice.Since > kNoticeSeconds))
 	{
 		Notice = {};
 	}

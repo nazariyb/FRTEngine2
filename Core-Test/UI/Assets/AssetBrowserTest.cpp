@@ -68,6 +68,7 @@ struct BrowserWorld_T : test::BrowserHands_A
 			return Mount == EngineMountId ? std::nullopt : std::optional<uint32>(Mount);
 		};
 		facts.IsInspectable = [this] (SRecordId) { return bInspectable; };
+		facts.IsTouched = [this] (const SAssetId&, FStringView Path) { return !Touched.IsEmpty() && Path == Touched; };
 		facts.EngineHint = EngineHint;
 		facts.WhyReadOnly = [this] (FStringView Mount) { return Mount == "Engine" ? WhyReadOnly : FString(); };
 		const AssetTileSources_H sources;
@@ -280,6 +281,7 @@ struct BrowserWorld_T : test::BrowserHands_A
 	Names_T OpenedFiles;
 	FString PickedFor;
 	bool bHoldCommands = false;    // until Finish
+	FString Touched;               // the mount path that a command is at work on
 	bool bHoldFiles = false;       // what a command wrote, until ReadFiles
 	bool bCancelDialogs = false;   // no command comes out of the dialog that asked about it
 	bool bInspectable = true;
@@ -1043,6 +1045,22 @@ TEST(AssetBrowserTest, ARefusalOfTheBrowserGoesWithTheNextCommand)
 	world.Run(3u);
 	EXPECT_FALSE(world.View().FindFolder(kModels));
 	EXPECT_EQ(world.Browser.GetNotice(), reason);
+}
+
+TEST(AssetBrowserTest, WhatACommandIsAtWorkOnIsSaidOnlyWhileItIs)
+{
+	FRT_TEST_MEMORY_POOL();
+	BrowserWorld_T world;
+	world.ClickOn(world.RowAt(kModels));
+	world.Touched = kModels;
+	world.Do(BrowserAction_E::Delete);
+	world.Run(5u);
+	EXPECT_EQ(world.Browser.GetNotice(), "Delete: a command is at work on it");
+	world.Run(1000u);
+	EXPECT_EQ(world.Browser.GetNotice(), "Delete: a command is at work on it") << "it is red, and true still";
+	world.Touched.Clear();
+	world.Run(3u);
+	EXPECT_EQ(world.Browser.GetNotice(), "");
 }
 
 TEST(AssetBrowserTest, WhereAThingWentIsSaidUntilTheNextCommand)
