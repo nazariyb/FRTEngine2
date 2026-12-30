@@ -892,3 +892,24 @@ TEST_F(OpWatchTest_T, AFileThatStaysHeldEndsTheMoveWhateverIsWrittenMeanwhile)
 	EXPECT_STREQ(Where().CStr(), "OOOOOOOO");
 	EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
 }
+
+TEST_F(OpWatchTest_T, AFolderThatWasMadeForNothingLeavesNothingToDecide)
+{
+	SAssetOp op = MakeMoves();
+	op.Steps.insert(op.Steps.begin(), PathStep(EAssetOpStep::MakeFolder, "/Project/BulkA"));
+	Provider.OnFile = [&] (size_t File)
+	{
+		if (File == 0u && Provider.PutAway.empty())
+		{
+			EXPECT_TRUE(platform::Stat(Tree->Abs("/Project/BulkA")).has_value());
+			Provider.Play(VcsActivity_E::Rewriting, 2u, [&] { Stash(0u); });
+		}
+	};
+	const SVcsResult result = Run(op);
+	EXPECT_NE(result.Message.Find("Git changed files"), FStringView::NotFound) << result.Message.CStr();
+	EXPECT_EQ(Provider.PutAway.size(), kFiles);
+	EXPECT_FALSE(Report.bLeftUnfinished);
+	EXPECT_FALSE(Report.bAsksPerson);
+	EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
+	EXPECT_FALSE(platform::Stat(Tree->Abs("/Project/BulkA")).has_value());
+}

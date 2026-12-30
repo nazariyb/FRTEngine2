@@ -1246,15 +1246,15 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 
 
 /**
- * What an op ends with that has to stop because of its version control system. One that changed nothing is given up by its
- * caller. bMayWait: it was waited for as long as anybody waits; a start that has less time leaves the op for the next Run.
+ * What an op ends with that has to stop because of its version control system. One that changed nothing, but for a folder that
+ * it made, is given up by its caller. bMayWait: it was waited for as long as anybody waits; a start that has less time leaves
+ * the op for the next Run.
  */
 SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayWait, SAssetWriteReport& Report)
 {
 	const OpWatch_T& watch = *Plan.Watch;
 	const IVcsProvider* const provider = watch.GetStoppedBy();
 	const FStringView name = provider != nullptr ? provider->GetName() : FStringView("The version control system");
-	Report.bChangedDisk = Report.bChangedDisk || !Plan.MadeFolders.empty();
 	if (watch.GetStop() == WatchStop_E::Cancelled)
 	{
 		return Failure("this process ends");   // nobody has touched its files: the next one goes on
