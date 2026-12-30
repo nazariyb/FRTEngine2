@@ -74,6 +74,7 @@ constexpr int32 NoIndex = -1;
 constexpr FStringLiteral NotWritableReason =
 	"this run does not write it (it is read-only, a guest or does other work, the mount is not its own, or the "
 	"file is read-only)";
+constexpr FStringLiteral kReadOnlyReason = "the file is read-only. Make it writable, or check it out, first";
 constexpr FStringLiteral AutoRepairOffReason = "Safety.AutoRepairMetas is off";
 constexpr FStringLiteral AutoResolveOffReason = "Safety.AutoResolveDuplicates is off";
 
@@ -220,12 +221,13 @@ private:
 
 	[[nodiscard]] bool MayRepairMetas () const noexcept { return Facts.bCommand || Facts.Safety.bAutoRepairMetas; }
 
-	// Why a source stays without its meta, and which verb gives it one: Does says what that one does.
+	// Why a source stays without its meta, and what helps: a verb gives it one, and Does says what that one does; or no verb
+	// does, for a file that nobody can write.
 	[[nodiscard]] static FString DescribeCreateRefusal (const SLifecycleSource& Source, FStringView Does)
 	{
 		const bool bEngine = Source.MountPath.StartsWith("/Engine/");
-		return Source.bWritable
-			? FString(AutoRepairOffReason)
+		return Source.bWritable ? FString(AutoRepairOffReason)
+			: Source.bReadOnly ? FString(kReadOnlyReason)
 			: FString::Format("{}. FRT.bat assets fix{} {}", NotWritableReason, bEngine ? " --engine" : "", Does);
 	}
 

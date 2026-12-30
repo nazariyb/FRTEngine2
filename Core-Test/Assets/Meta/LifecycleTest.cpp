@@ -1554,6 +1554,22 @@ TEST(LifecycleTest, WhatARunLeavesWithoutItsMetaSaysWhichCommandHelps)
 	EXPECT_EQ(
 		getMessage(lost),
 		FString::Format("its meta is gone; a verified copy can restore it: {}. FRT.bat assets fix restores it", kWhy));
+
+	// No command helps a file that nobody can write, the one least of all that was just given.
+	constexpr FStringLiteral kReadOnly = "the file is read-only. Make it writable, or check it out, first";
+	for (const bool bCommand : { false, true })
+	{
+		for (SWorld* const world : { &project, &engine, &lost })
+		{
+			world->bCommand = bCommand;
+			world->Sources[0].bReadOnly = true;
+			EXPECT_EQ(
+				getMessage(*world),
+				FString::Format(
+					"{}: {}", world == &lost ? "its meta is gone; a verified copy can restore it" : "no meta",
+					kReadOnly));
+		}
+	}
 }
 
 TEST(LifecycleTest, DuplicatesWaitForTheCommittedFacts)
