@@ -450,7 +450,9 @@ bool OpWatch_T::Finish ()
 	for (Seen_D& seen : Providers)
 	{
 		const VcsLook_D look = seen.Provider->Look();
-		if (seen.bAtRest && look.Activity == VcsActivity_E::Quiet && look.Stamp == seen.Stamp)
+		// Git deletes the files of a stash one by one and writes nothing of its own meanwhile.
+		if (seen.bAtRest && look.Activity == VcsActivity_E::Quiet && look.Stamp == seen.Stamp
+			&& (seen.Stamp == 0u || !HasChanged(seen, false)))
 		{
 			continue;
 		}

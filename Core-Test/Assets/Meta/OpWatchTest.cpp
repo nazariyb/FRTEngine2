@@ -1546,3 +1546,21 @@ TEST_F(OpWatchTest_T, AnAbandonedOperationPutsBackWhatItHadMadeToo)
 	EXPECT_FALSE(Tree->Exists("/Project/z.txt")) << "it had not come to that one";
 	EXPECT_EQ(ended.PutBack.size(), 3u);
 }
+
+// Behind its last write a stash takes the files away without a further sign.
+TEST_F(OpWatchTest_T, WhatIsGoneBehindTheLastFileIsSeenThoughNothingWasWritten)
+{
+	bool bTaken = false;
+	Provider.OnLook = [&]
+	{
+		if (!bTaken && Where() == "NNNNNNNN")
+		{
+			bTaken = true;
+			Take("BulkA", 3u, false);
+		}
+	};
+	const SVcsResult result = Run(MakeMoves());
+	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
+	EXPECT_TRUE(bTaken);
+	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+}
