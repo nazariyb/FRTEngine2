@@ -507,7 +507,8 @@ TEST(PlanFilesTest, ACopyOfAModelElsewhereTakesWhatItNamesAsAMoveDoes)
 	copy.Items.front().OnTaken = OnTaken_E::KeepBoth;
 	const AssetCommandPlan_D alone = world.Plan(copy);
 	EXPECT_EQ(alone.LeftBehind, std::vector<FString> { "/Project/Модель/Текстури/Кора.png" });
-	EXPECT_EQ(alone.GoAlong, alone.LeftBehind) << "its buffer goes along in any case";
+	EXPECT_EQ(alone.GoAlong, (std::vector<FString> { "/Project/Модель/Текстури/Кора.png", "/Project/Модель/Ящик.bin" }))
+		<< "as many as the outcome says";
 	EXPECT_EQ(
 		GetSteps(alone),
 		(std::vector<FString> {
