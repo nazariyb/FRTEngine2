@@ -452,6 +452,8 @@ std::optional<CGitVcsProvider::Seen_D> CGitVcsProvider::Peek (VcsMoment_T NotBef
 	// Whoever asks every 100 ms always finds an answer: the one that was asked for the time before.
 	constexpr std::chrono::milliseconds kAskAgain { 50 };
 	constexpr std::chrono::milliseconds kSlowAskerWait { 50 };
+	// One wait for all the providers that a frame asks in turn: a mount each, and a wait each would make the next frame late too.
+	thread_local VcsMoment_T gWaitBegan;
 	if (Git.empty())
 	{
 		return Seen_D();
@@ -471,7 +473,8 @@ std::optional<CGitVcsProvider::Seen_D> CGitVcsProvider::Peek (VcsMoment_T NotBef
 	// Who comes back later than an answer is good for would never get one. His frames are longer than this wait.
 	if (!bGood && Peeks.OwedSince.has_value() && now - *Peeks.OwedSince >= kGood)
 	{
-		bGood = Peeks.Changed.wait_for(lock, kSlowAskerWait, [this] { return !Peeks.bWanted; })
+		gWaitBegan = now - gWaitBegan >= kGood ? now : gWaitBegan;
+		bGood = Peeks.Changed.wait_until(lock, gWaitBegan + kSlowAskerWait, [this] { return !Peeks.bWanted; })
 			&& Peeks.BeganAt >= NotBefore;
 	}
 	Peeks.OwedSince = bGood ? std::nullopt : std::optional(now);

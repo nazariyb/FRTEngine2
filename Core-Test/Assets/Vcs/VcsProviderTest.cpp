@@ -24,6 +24,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -454,6 +455,47 @@ TEST_F(VcsProviderTest, APeekWaitsForNoDriveAndKnowsOnlyWhatALookSawJustNow)
 
 	const CGitVcsProvider nowhere;
 	EXPECT_EQ(nowhere.PeekBusy(), false) << "it has no repository to ask";
+}
+
+// A mount each has a provider of its own, and a frame asks them one after the other: a late one waits once for all of them, or
+// its waits would make the next frame late too, for as long as the drive stands still. (Fails with a wait for each.)
+TEST_F(VcsProviderTest, ALateFrameWaitsOnceForAllTheProvidersThatItAsks)
+{
+	constexpr uint32 kProviders = 8u;   // 50 ms each would be 400
+	std::atomic<bool> bHeld = true;
+	std::vector<std::unique_ptr<CGitVcsProvider>> providers;
+	for (uint32 index = 0u; index < kProviders; ++index)
+	{
+		CGitVcsProvider& provider = *providers.emplace_back(std::make_unique<CGitVcsProvider>());
+		ASSERT_TRUE(provider.Detect(FString::FromPath(gMount)));
+		provider.SetBeforePeekForTest([&bHeld] { (void)test::WaitUntil([&] { return !bHeld.load(); }); });
+	}
+	const auto frame = [&]
+	{
+		uint32 known = 0u;
+		for (const std::unique_ptr<CGitVcsProvider>& provider : providers)
+		{
+			known += provider->PeekBusy().has_value() ? 1u : 0u;
+		}
+		return known;
+	};
+	std::chrono::steady_clock::duration shortest = std::chrono::hours(1);
+	for (uint32 round = 0u; round < 4u; ++round)
+	{
+		const auto began = std::chrono::steady_clock::now();
+		EXPECT_EQ(frame(), 0u);
+		// The first frame owes nobody an answer yet, and the shortest of the others is the one that no other program delayed.
+		shortest = round == 0u ? shortest : std::min(shortest, std::chrono::steady_clock::now() - began);
+		std::this_thread::sleep_for(std::chrono::milliseconds(CGitVcsProvider::kPeekGoodMs + 50u));
+	}
+	EXPECT_GE(shortest, std::chrono::milliseconds(40)) << "it does wait";
+	EXPECT_LT(shortest, std::chrono::milliseconds(200));
+	bHeld = false;
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(CGitVcsProvider::kPeekGoodMs + 50u));
+		return frame() == kProviders;
+	})) << "the wait is enough for all of them once the drive answers";
 }
 
 TEST_F(VcsProviderTest, ALockHeldTooLongWarnsOnceAndIsNeverDeleted)
