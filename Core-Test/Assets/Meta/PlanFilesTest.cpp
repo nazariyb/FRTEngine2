@@ -1013,6 +1013,54 @@ TEST(PlanFilesTest, WhatHasAConflictInItsMetaStaysAndTheOthersGo)
 	EXPECT_EQ(import.Refusals[0].Message, "Клен.png.meta has merge conflicts: resolve them first");
 }
 
+// The same for the document itself, whose old place its own meta would name while nothing can read it: a merge that goes on
+// afterwards finds nothing at the path that it wrote it to. What writes only its meta goes on.
+TEST(PlanFilesTest, ADocumentInTheMiddleOfAMergeStaysWhereItIs)
+{
+	FileWorld_T world("Злиття документа");
+	world.WriteProject();
+	const FString bow = "/Project/Зброя/Лук.frt";
+	world.Tree.Write(bow, kConflicted);
+	world.Open();
+	const Files_D before = world.Capture();
+	constexpr FStringLiteral kWhy = "Лук.frt has merge conflicts: resolve them first";
+	const std::pair<const char*, SAssetCommand> alone[] = {
+		{ "move", MakeCommand(AssetCommandKind_E::Move, { OfPath(bow, "/Project/Нове/Лук.frt") }) },
+		{ "rename", MakeCommand(AssetCommandKind_E::Move, { OfPath(bow, "/Project/Зброя/Сагайдак.frt") }) },
+		{ "folder", MakeCommand(AssetCommandKind_E::Move, { OfPath("/Project/Зброя", "/Project/Нове/Зброя") }) },
+		{ "copy", MakeCommand(AssetCommandKind_E::Duplicate, { OfPath(bow) }) }
+	};
+	for (const auto& [name, command] : alone)
+	{
+		SCOPED_TRACE(name);
+		const AssetCommandPlan_D plan = world.Plan(command);
+		ASSERT_EQ(plan.Refusals.size(), 1u) << world.Describe(plan).CStr();
+		EXPECT_EQ(plan.Refusals[0].Message, kWhy);
+		EXPECT_EQ(world.Run(command).State, AssetCommandState_E::Refused);
+		EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+	}
+
+	const AssetCommandOutcome_D moved = world.Run(MakeCommand(
+		AssetCommandKind_E::Move, { OfPath(bow, "/Project/Нове/Лук.frt"), OfAsset(1u, "/Project/Нове/Дерево.png") }));
+	EXPECT_EQ(moved.State, AssetCommandState_E::Applied) << world.Describe(moved).CStr();
+	EXPECT_TRUE(
+		moved.Text.StartsWith(FString::Format("Moved Дерево.png to Нове. Note: {}. Лук.frt is left out.", kWhy)))
+		<< moved.Text.CStr();
+	EXPECT_EQ(world.Tree.Read(bow), kConflicted);
+	world.Undo();
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+
+	SAssetCommand label = MakeCommand(AssetCommandKind_E::SetMeta, { OfPath(bow) });
+	label.Edit.Op = reflect::EReflectedEditOp::AddKey;
+	label.Edit.FieldPath = "Labels.Нова";
+	EXPECT_TRUE(world.Plan(label).Refusals.empty()) << "the document stays as it is";
+	EXPECT_TRUE(world.Plan(MakeCommand(AssetCommandKind_E::Delete, { OfPath(bow) })).Refusals.empty());
+
+	// Resolved behind the registry's back it may go, and one that got its markers since the scan stays.
+	world.Tree.Write(bow, "$type: FilesTest.Weapon\n");
+	EXPECT_TRUE(world.Plan(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath(bow) })).Refusals.empty());
+}
+
 // "Nothing uses it" would be untrue of an asset that a document names which nothing can read.
 TEST(PlanFilesTest, ADeletionSaysWhichDocumentsCannotBeRead)
 {

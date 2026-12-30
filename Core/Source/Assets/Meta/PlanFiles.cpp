@@ -321,10 +321,10 @@ struct TextBlock_D
 }
 
 
-// Why nothing is done with the file of the meta at Meta, which holds the lines of both sides of a merge.
-[[nodiscard]] FString DescribeConflictedMeta (FStringView Meta)
+// Why nothing is done with File, or with the one that it is the meta of: it holds the lines of both sides of a merge.
+[[nodiscard]] FString DescribeConflictedFile (FStringView File)
 {
-	return FString::Format("{} has merge conflicts: resolve them first", ToDisplayText(GetMountPathLeaf(Meta)));
+	return FString::Format("{} has merge conflicts: resolve them first", ToDisplayText(GetMountPathLeaf(File)));
 }
 
 
@@ -362,7 +362,7 @@ struct MovedMeta_D
 	if (parsed.State == EMetaParseState::Broken && FindConflictLine(before) != 0u)
 	{
 		// At another path the merge could not be done over from the version control system, which knows the old one.
-		out.Error = DescribeConflictedMeta(Meta);
+		out.Error = DescribeConflictedFile(Meta);
 		return out;
 	}
 	if (!bytes.has_value() || parsed.State != EMetaParseState::Ok)
@@ -1569,7 +1569,7 @@ public:
 		}
 		if (bytes.has_value() && parsed.State == EMetaParseState::Broken && FindConflictLine(ToText(*bytes)) != 0u)
 		{
-			Refuse(Subject, DescribeConflictedMeta(FString::FromPath(Path, EPathStyle::Generic)));
+			Refuse(Subject, DescribeConflictedFile(FString::FromPath(Path, EPathStyle::Generic)));
 			return std::nullopt;
 		}
 		Refuse(
@@ -1583,35 +1583,36 @@ public:
 	}
 
 	/**
-	 * Takes out of Things those whose meta, or that of a file in them, holds the lines of both sides of a merge: what a command
-	 * wrote there would be lost with one of them. The others go on, the command is called by them, and a note names each that
-	 * stays; without others that is the refusal. GetItem: the Item_D of a thing.
+	 * Takes out of Things those that hold the lines of both sides of a merge, in a file of them or in its meta: what a command
+	 * wrote there would be lost with one of them, and at another path the merge could not be done over. The others go on, the
+	 * command is called by them, and a note names each that stays; without others that is the refusal. GetItem: the Item_D of a
+	 * thing. bMetasAlone: the command touches no file but the metas.
 	 */
 	template <typename TThing, typename TGetItem>
-	void LeaveOutConflicts (std::vector<TThing>& Things, TGetItem GetItem)
+	void LeaveOutConflicts (std::vector<TThing>& Things, TGetItem GetItem, bool bMetasAlone = false)
 	{
-		std::vector<std::pair<FString, FString>> left;   // the meta, and what stays because of it
+		std::vector<std::pair<FString, FString>> left;   // the file in conflict, and what stays because of it
 		std::erase_if(Things, [&] (const TThing& Thing)
 		{
 			const Item_D& item = std::invoke(GetItem, Thing);
-			FString meta = FindConflictedMeta(item);
-			const bool bStays = !meta.IsEmpty();
+			FString file = FindConflict(item, bMetasAlone);
+			const bool bStays = !file.IsEmpty();
 			if (bStays)
 			{
-				left.emplace_back(std::move(meta), item.Path);
+				left.emplace_back(std::move(file), item.Path);
 			}
 			return bStays;
 		});
-		for (const auto& [meta, path] : left)
+		for (const auto& [file, path] : left)
 		{
 			if (Things.empty())
 			{
-				Refuse(path, DescribeConflictedMeta(meta));
+				Refuse(path, DescribeConflictedFile(file));
 			}
 			else
 			{
 				Note(FString::Format(
-					"{}. {} is left out", DescribeConflictedMeta(meta),
+					"{}. {} is left out", DescribeConflictedFile(file),
 					unicode::ToDisplayText(GetMountPathLeaf(path))));
 				Out.LeftOut.push_back(path);
 			}
@@ -1765,25 +1766,36 @@ protected:
 	CFolderListings Listings;
 
 private:
-	// The first meta of Item, or of a file in it, that holds the lines of both sides of a merge; empty: there is none.
-	[[nodiscard]] FString FindConflictedMeta (const Item_D& Item)
+	// The first file of Item, a document or a meta, that holds the lines of both sides of a merge; empty: there is none.
+	[[nodiscard]] FString FindConflict (const Item_D& Item, bool bMetasAlone)
 	{
 		FString found;
-		const auto look = [&] (uint32 Row)
+		const auto take = [&] (const std::optional<FString>& File)
 		{
-			SFileData file;
-			if (!found.IsEmpty() || !Context.View->GetFile(Row, file) || file.MetaState != EMetaState::Broken)
-			{
-				return;
-			}
-			const std::optional<FString> meta =
-				IsMetaPath(file.MountPath) ? std::optional(FString(file.MountPath)) : FindMeta(file.MountPath);
-			const std::optional<std::filesystem::path> path = meta.has_value() ? GetAbsolute(*meta) : std::nullopt;
+			const std::optional<std::filesystem::path> path = File.has_value() ? GetAbsolute(*File) : std::nullopt;
 			const std::optional<std::vector<uint8>> bytes =
 				path.has_value() ? platform::ReadFileBytes(*path) : std::nullopt;
 			if (bytes.has_value() && FindConflictLine(ToText(*bytes)) != 0u)
 			{
-				found = *meta;
+				found = *File;
+			}
+		};
+		const auto look = [&] (uint32 Row)
+		{
+			SFileData file;
+			if (!found.IsEmpty() || !Context.View->GetFile(Row, file))
+			{
+				return;
+			}
+			if (file.MetaState == EMetaState::Broken)
+			{
+				take(IsMetaPath(file.MountPath) ? std::optional(FString(file.MountPath)) : FindMeta(file.MountPath));
+			}
+			// Any other document has been read, so there is no need to look into each file of a folder.
+			if (found.IsEmpty() && !bMetasAlone && IsDocumentPath(file.MountPath) && file.Record.IsValid()
+				&& GetTables(*Context.View).Assets.ImportStatus[file.Record.Value] == EImportStatus::AnalyzeFailed)
+			{
+				take(FString(file.MountPath));
 			}
 		};
 		if (const std::optional<uint32> folder = Item.bFolder ? Context.View->FindFolder(Item.Path) : std::nullopt)
@@ -4319,7 +4331,7 @@ bool PlanSetMeta (const PlanContext_H& Context, const SAssetCommand& Command, As
 		return false;
 	}
 	std::vector<FilePlanner_T::Item_D> items = planner.ResolveItems();
-	planner.LeaveOutConflicts(items, std::identity());
+	planner.LeaveOutConflicts(items, std::identity(), true);
 	for (const FilePlanner_T::Item_D& item : items)
 	{
 		PlanMetaEdit(planner, item);

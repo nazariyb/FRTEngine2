@@ -3486,8 +3486,9 @@ More on some of them:
   "Move together" takes all of them along, what those name in turn, and so on, and it says beforehand how many files
   that is; "Move anyway" moves only what was chosen, and stands alone where nothing but the source code uses it. The
   dialog of a rename names the users too, and has "Rename anyway" alone: they keep working through the old path.
-- **In the middle of a merge** a `.meta` has the lines of both sides, and either may be right. No command writes or moves it,
-  nor the asset that it belongs to, nor a folder around the two: "Rock.png.meta has merge conflicts: resolve them first".
+- **In the middle of a merge** a `.meta` or a `.frt` document has the lines of both sides, and either may be right. No command
+  writes or moves it, nor the asset that it belongs to, nor a folder around the two: "Rock.png.meta has merge conflicts:
+  resolve them first". Of a document in that state the `.meta` can still be edited.
   What else was chosen goes on, the command is called by it, and a note names what was left out; a verb ends with exit code 1
   then. "Replace with" does nothing at all while one of its assets is in that state. "Delete..." takes such a file too. A
   document or a rule file in that state is reported with the line, "has merge conflicts (line 12)", and not with what its
