@@ -320,6 +320,9 @@ TEST_F(VcsProviderTest, BusyWhileAnyOfTheFilesExistsInTheGitDir)
 	} cases[] = {
 		{ { "index.lock" }, true, true },
 		{ { "HEAD.lock" }, true, true },
+		// The index that a stash works on: for most of its time that is all there is to see of it.
+		{ { "index.stash.4242" }, true, true },
+		{ { "index.stash.4242.lock" }, true, true },
 		{ { "MERGE_HEAD" }, true, false },
 		{ { "CHERRY_PICK_HEAD" }, true, false },
 		{ { "REVERT_HEAD" }, true, false },
@@ -382,6 +385,80 @@ TEST_F(VcsProviderTest, ALockHeldTooLongWarnsOnceAndIsNeverDeleted)
 	EXPECT_TRUE(Git.IsBusy());
 	EXPECT_EQ(CountWarnings(capture), 1u);
 	std::filesystem::remove(merge);
+}
+
+// Before it takes the untracked files out of the tree, `git stash -u` deletes the last file that shows it: from then on only its
+// process does.
+TEST_F(VcsProviderTest, AStashGoesOnUntilItsProcessHasEnded)
+{
+	test::CTestProcess stash;
+	FString error;
+	ASSERT_TRUE(stash.Start(gGit, std::vector<FString> { "cat-file", "--batch" }, true, gRepo, &error)) << error.CStr();
+	const std::filesystem::path file =
+		Git.GetGitDir() / FString::Format("index.stash.{}", stash.GetProcessId()).ToPath();
+	ASSERT_TRUE(platform::WriteFileText(file, ""));
+	EXPECT_TRUE(Git.IsRewritingTree());
+	EXPECT_EQ(Git.Look().Activity, VcsActivity_E::Rewriting);
+	std::filesystem::remove(file);
+	EXPECT_TRUE(Git.IsRewritingTree()) << "the files are taken away now";
+	EXPECT_EQ(Git.Look().Activity, VcsActivity_E::Rewriting);
+	stash.Kill();
+	(void)stash.Wait();
+	EXPECT_TRUE(test::WaitUntil([&] { return !Git.IsRewritingTree(); }));
+	EXPECT_EQ(Git.Look().Activity, VcsActivity_E::Quiet);
+
+	// One that a killed stash left holds nothing for ever.
+	ASSERT_TRUE(platform::WriteFileText(file, ""));
+	EXPECT_TRUE(Git.IsRewritingTree()) << "a git of another system has a process that is not to be seen from here";
+	Git.SetStaleLockWarningMsForTest(0u);
+	EXPECT_FALSE(Git.IsRewritingTree());
+	EXPECT_TRUE(std::filesystem::exists(file));
+	std::filesystem::remove(file);
+}
+
+TEST_F(VcsProviderTest, ALookTellsThatSomethingWasWritten)
+{
+	const VcsLook_D before = Git.Look();
+	EXPECT_EQ(before.Activity, VcsActivity_E::Quiet);
+	EXPECT_NE(before.Stamp, 0u);
+	EXPECT_EQ(Git.Look().Stamp, before.Stamp);
+	Write("Нове.txt");
+	EXPECT_EQ(Git.Look().Stamp, before.Stamp) << "a file of the tree is none of git's";
+	std::this_thread::sleep_for(std::chrono::milliseconds(30));   // two writes in one tick of the clock leave one time
+	const std::filesystem::path lock = Git.GetGitDir() / "index.lock";
+	ASSERT_TRUE(platform::WriteFileText(lock, ""));
+	EXPECT_EQ(Git.Look().Activity, VcsActivity_E::Locked);
+	std::filesystem::remove(lock);
+	const VcsLook_D after = Git.Look();
+	EXPECT_EQ(after.Activity, VcsActivity_E::Quiet);
+	EXPECT_NE(after.Stamp, before.Stamp);
+	EXPECT_LT(after.QuietMs, 5000u);
+}
+
+TEST_F(VcsProviderTest, WhatAStashHasPutAwayIsFound)
+{
+	Write("Знайомий.txt", "перший\n");
+	Write("Інший.txt", "інший\n");
+	CommitAll();
+	Write("Знайомий.txt", "другий\n");
+	Write("Тека/Новий файл.txt", "новий\n");
+	const std::vector<FString> files = {
+		Mounted("Знайомий.txt"), Mounted("Тека/Новий файл.txt"), Mounted("тека/новий файл.TXT"), Mounted("Нема.txt")
+	};
+	const auto before = std::chrono::system_clock::now() - std::chrono::seconds(2);
+	std::vector<bool> held;
+	EXPECT_EQ(Git.FindPutAway(files, before, held).Error, EVcsError::None);
+	EXPECT_EQ(held, std::vector<bool>({ false, false, false, false })) << "there is no stash";
+
+	ASSERT_EQ(RunGit({ "stash", "push", "-q", "-u" }).ExitCode, 0);
+	EXPECT_EQ(Git.FindPutAway(files, before, held).Error, EVcsError::None);
+	EXPECT_EQ(held, std::vector<bool>({ true, true, true, false })) << "by the names that a disk takes for one";
+
+	// A stash from before the time that is asked about has nothing of what was made since.
+	const auto later = std::chrono::system_clock::now() + std::chrono::seconds(10);
+	EXPECT_EQ(Git.FindPutAway(files, later, held).Error, EVcsError::None);
+	EXPECT_EQ(held, std::vector<bool>({ false, false, false, false }));
+	EXPECT_EQ(RunGit({ "stash", "drop", "-q" }).ExitCode, 0);
 }
 
 // `git commit -a` keeps index.lock while the person writes the message, in a COMMIT_EDITMSG git writes after the lock. That

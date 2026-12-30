@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <memory>
 #include <span>
 #include <vector>
@@ -74,6 +75,46 @@ struct SVcsMove
 };
 
 
+// What a command of the VCS that somebody runs beside us does to the tree, as far as its own files tell.
+enum class VcsActivity_E : uint8
+{
+	Quiet,
+	Locked,     // any command, for a moment as a rule: one that only looks at the files too
+	Rewriting   // one that puts files away and brings others: it goes on until nothing is seen of it any more
+};
+
+
+struct VcsLook_D
+{
+	VcsActivity_E Activity = VcsActivity_E::Quiet;
+	uint64 Stamp = 0u;      // another one whenever a command has written anything. 0: this VCS tells nothing of its commands
+	uint32 QuietMs = ~0u;   // how long ago that was
+};
+
+
+enum class VcsFailure_E : uint8
+{
+	GoBack,   // as a batch that nobody watches: what moved already moves back
+	TryAgain,
+	Stop   // what is done stays, and the call ends with Busy
+};
+
+
+/**
+ * Whoever wants to look at the tree before each file of a batch, and to know of each file at once (IVcsProvider::MoveWatched).
+ * A file is named by its place in the batch.
+ */
+class VcsWatch_I
+{
+public:
+	virtual ~VcsWatch_I () = default;
+	virtual bool BeforeFile (size_t File) = 0;   // false: the batch stops here, what is done stays, and the call ends with Busy
+	virtual void AfterFile (size_t File) = 0;    // it is moved or deleted
+	virtual VcsFailure_E OnFailure (size_t File) = 0;
+	virtual void AfterBack (size_t File) = 0;   // it was moved, and is at its old place again
+};
+
+
 class IVcsProvider   // one instance per mount; every call takes a batch of absolute paths
 {
 public:
@@ -91,8 +132,38 @@ public:
 	// None: empty. Git under a pre-commit hook of another repository: empty, since nothing staged here is in that commit.
 	virtual SVcsResult GetStaged (std::vector<FString>& OutFiles) = 0;
 	// The file watcher's hold (added at M4), narrower than IsBusy so that an open merge holds repairs but never hot reload.
-	// Git: index.lock or HEAD.lock only, and not an index.lock a commit keeps while it waits for its message.
+	// Git: index.lock, HEAD.lock or a stash that goes on, and not an index.lock a commit keeps while it waits for its message.
 	virtual bool IsRewritingTree () const { return IsBusy(); }
+
+	// For an operation that goes on while somebody runs a command of the VCS. Stats, as IsRewritingTree.
+	[[nodiscard]] virtual VcsLook_D Look () const { return {}; }
+	// How long a command of the VCS is waited for before that is given up.
+	[[nodiscard]] virtual uint32 GetPatienceMs () const { return 30000u; }
+
+	// Which of Files the VCS has put away since then and can bring back (Git: into a stash), wherever they are on disk now. On
+	// a worker: it asks the VCS.
+	virtual SVcsResult FindPutAway (
+		std::span<const FString> Files,
+		std::chrono::system_clock::time_point Since,
+		std::vector<bool>& Out)
+	{
+		(void)Since;
+		Out.assign(Files.size(), false);
+		return {};
+	}
+
+	// Move and Delete with somebody who is asked before each file. A provider that does not know better asks before the first
+	// one and tells of all when they are done.
+	virtual SVcsResult MoveWatched (std::span<const SVcsMove> Moves, VcsWatch_I& Watch)
+	{
+		return RunWatched(Moves.size(), Watch, [&] { return Move(Moves); });
+	}
+
+	virtual SVcsResult DeleteWatched (std::span<const FString> Files, VcsWatch_I& Watch)
+	{
+		return RunWatched(Files.size(), Watch, [&] { return Delete(Files); });
+	}
+
 	// Added at M4, for what a person is shown, so that no caller downcasts or hard-codes one VCS's text. The name is what
 	// `status` and the Stats panel print per mount: "None", "Git". The commands are never run, only shown and copied, since
 	// FRT neither reverts nor stages: restoring File from the VCS (Git: `git checkout -- <file>`) and adding File to it (Git:
@@ -109,6 +180,22 @@ public:
 	{
 		(void)File;
 		return {};
+	}
+
+private:
+	template <typename TBatch>
+	static SVcsResult RunWatched (size_t Count, VcsWatch_I& Watch, TBatch&& Batch)
+	{
+		if (Count == 0u || !Watch.BeforeFile(0u))
+		{
+			return { Count == 0u ? EVcsError::None : EVcsError::Busy, FString() };
+		}
+		SVcsResult result = Batch();
+		for (size_t file = 0u; result.Error == EVcsError::None && file < Count; ++file)
+		{
+			Watch.AfterFile(file);
+		}
+		return result;
 	}
 };
 

@@ -81,7 +81,7 @@ public:
 		}
 		if (!readOnly.IsEmpty())
 		{
-			return { assets::EVcsError::ReadOnly, FString::Format("read-only, so not written: {}", readOnly) };
+			return { assets::EVcsError::ReadOnly, FString::Format("read-only: {}", readOnly) };
 		}
 		return result;
 	}
@@ -122,6 +122,49 @@ public:
 			after();
 		}
 		return {};
+	}
+
+	// The batch as a whole, unless a test wants to do something between its files (SetBetweenMoves).
+	virtual assets::SVcsResult MoveWatched (std::span<const assets::SVcsMove> Moves, assets::VcsWatch_I& Watch) override
+	{
+		std::function<void(size_t)> between;
+		{
+			const std::lock_guard lock(Mutex);
+			between = BetweenMoves;
+		}
+		if (!between)
+		{
+			return IVcsProvider::MoveWatched(Moves, Watch);
+		}
+		for (size_t file = 0u; file < Moves.size(); ++file)
+		{
+			between(file);
+			if (!Watch.BeforeFile(file))
+			{
+				return { assets::EVcsError::Busy, FString() };
+			}
+			if (assets::SVcsResult result = Move(Moves.subspan(file, 1u)); result.Error != assets::EVcsError::None)
+			{
+				return result;
+			}
+			Watch.AfterFile(file);
+		}
+		return {};
+	}
+
+	virtual assets::VcsLook_D Look () const override
+	{
+		std::function<void()> during;
+		{
+			const std::lock_guard lock(Mutex);
+			during = DuringLook;
+		}
+		if (during)
+		{
+			during();
+		}
+		const std::lock_guard lock(Mutex);
+		return Looks;
 	}
 
 	virtual assets::SVcsResult Delete (std::span<const FString> Files) override
@@ -237,6 +280,27 @@ public:
 		AfterNextMove = std::move(After);
 	}
 
+	// Runs in every Look, on whichever thread that is, outside the provider's lock. The asset writer looks before each step.
+	void SetDuringLook (std::function<void()> During)
+	{
+		const std::lock_guard lock(Mutex);
+		DuringLook = std::move(During);
+	}
+
+	// Runs before each file of every Move that is watched, with the file's place in its batch, outside the provider's lock.
+	void SetBetweenMoves (std::function<void(size_t)> Between)
+	{
+		const std::lock_guard lock(Mutex);
+		BetweenMoves = std::move(Between);
+	}
+
+	// What Look says from now on.
+	void SetLook (assets::VcsLook_D Look)
+	{
+		const std::lock_guard lock(Mutex);
+		Looks = Look;
+	}
+
 	// Runs once, inside the next Delete, before it does or refuses anything, outside the provider's lock.
 	void SetDuringNextDelete (std::function<void()> During)
 	{
@@ -306,6 +370,9 @@ private:
 	std::vector<FString> Staged;
 	std::function<void()> DuringNextCheckOut;
 	std::function<void()> AfterNextMove;
+	std::function<void(size_t)> BetweenMoves;
+	std::function<void()> DuringLook;
+	assets::VcsLook_D Looks;
 	std::function<void()> DuringNextDelete;
 	std::filesystem::path TrashFolder;
 	uint32 TrashedCount = 0u;

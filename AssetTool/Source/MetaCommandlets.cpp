@@ -37,6 +37,7 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/DocumentWriters.h"
 #include "Assets/Meta/IdLedger.h"
@@ -44,6 +45,8 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/MetaVerbs.h"
 #include "Assets/Meta/Migrations.h"
+#include "Assets/Meta/OpSummary.h"
+#include "Assets/Meta/OpUndo.h"
 #include "Assets/Meta/Safety.h"
 #include "Assets/Meta/Validation.h"
 #include "Assets/Registry/RegistryRecords.h"
@@ -332,6 +335,97 @@ FString GuidOf (const assets::CRegistryView& View, FStringView Source)
 	return stored.has_value() && stored->MetaState == assets::EMetaState::Paired ? stored->Guid.ToString() : FString();
 }
 
+// The writer of the run's own root, for the operation that its journal holds. bHoldsLock: the run may end it.
+[[nodiscard]] assets::CAssetWriter MakeOwnWriter (
+	const CCommandletContext& Context,
+	const assets::CMountTable& Mounts,
+	std::span<const std::pair<assets::MountId, assets::IVcsProvider*>> Providers,
+	bool bHoldsLock)
+{
+	assets::SAssetWriterDesc desc;
+	desc.Mounts = &Mounts;
+	desc.OwnerRoot = Context.GetMountRoot();
+	desc.Providers.assign(Providers.begin(), Providers.end());
+	desc.bHoldsLock = bHoldsLock;
+	return assets::CAssetWriter(std::move(desc));
+}
+
+/**
+ * fix --retry and fix --abandon: what the two buttons of the problems panel do with an operation that waits for a person
+ * (CAssetWriter::FinishByItself). It opens no registry and repairs nothing else, so what it says is about that operation alone.
+ */
+int32 EndUnfinishedOperation (CCommandletContext& Context, bool bRetry)
+{
+	const FStringView option = bRetry ? "fix --retry" : "fix --abandon";
+	if (Context.bReadOnly)
+	{
+		return Context.Fail(
+			ExitUsage, FString::Format("{} is no read-only run (--ci, -Assets:ReadOnly=1): it changes files", option));
+	}
+	if (!Context.Arguments.empty())
+	{
+		return Context.Fail(
+			ExitUsage,
+			FString::Format("{}: takes no paths, since it is about the one operation that is unfinished", option));
+	}
+	const assets::CMountTable mounts = ResolveRunMounts(Context);
+	std::vector<assets::MountId> own;
+	for (const assets::SMount& mount : mounts.GetMounts())
+	{
+		if ((mount.Kind == assets::EMountKind::Engine) == Context.bEngineOwner)
+		{
+			own.push_back(mount.Id);
+		}
+	}
+	assets::CVcsProviderSet providers;
+	providers.DetectNow(mounts, own, assets::SAssetEditorSettings::FromConfig(Context.GetConfig()).VcsProvider);
+	const std::vector<std::pair<assets::MountId, assets::IVcsProvider*>> list = providers.GetProviders();
+	assets::CAssetWriter writer = MakeOwnWriter(Context, mounts, list, true);
+
+	FString error;
+	const std::optional<assets::SOpJournalEntry> unfinished = writer.GetUnfinished(&error);
+	if (!unfinished.has_value() && (error.IsEmpty() || bRetry))
+	{
+		if (!error.IsEmpty())
+		{
+			return Context.Fail(ExitProblems, FString::Format("{}: {}", option, error));
+		}
+		Context.Print(FString::Format("Nothing is unfinished in {}", Context.GetMountName()));
+		Context.PrintJson(CJsonObject().AddString("kind", "operation").AddString("outcome", "none"));
+		return ExitSuccess;
+	}
+	const FString what = unfinished.has_value() ? assets::DescribeOp(unfinished->Op) : FString("the damaged operation");
+	assets::SAssetWriteReport report;
+	assets::SOpJournalEntry left;
+	if (bRetry)
+	{
+		Context.Print(FString::Format("Finishing {} that an earlier run left unfinished", what));
+	}
+	if (bRetry ? !writer.RollForward(report, &error) : !writer.Abandon(left, report, &error))
+	{
+		return Context.Fail(ExitProblems, FString::Format("{}: {} could not be ended: {}", option, what, error));
+	}
+	if (unfinished.has_value())
+	{
+		platform::RemoveTree(assets::GetUndoFolder(Context.GetMountRoot(), unfinished->Op.Id));   // nobody undoes it
+	}
+	for (const FString& why : report.Whys)
+	{
+		Context.Print("  " + why);
+	}
+	const FStringView outcome = bRetry ? "finished" : "abandoned";
+	Context.Print(
+		bRetry
+			? FString::Format("Finished {}", what)
+			: FString::Format("Abandoned {}: every file stays as it is", what));
+	Context.PrintJson(CJsonObject()
+		.AddString("kind", "operation")
+		.AddString("outcome", outcome)
+		.AddString("operation", what)
+		.AddUInt("left", report.Whys.size()));
+	return report.Whys.empty() ? ExitSuccess : ExitProblems;
+}
+
 /**
  * validate [paths] [--staged] [--quick] [--fix] [--ci], and fix [paths] (bFix): one implementation (edit [8]). The lifecycle
  * runs over the scope first - reporting only, or with the safe repairs for a fix - then RunValidation lists what the
@@ -518,6 +612,14 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 	std::vector<SDiagnostic> problems;
 	assets::RunValidation(run.View(), options, problems);
 	CheckProjectLock(Context, bLimited, bStaged, stagedOutside, problems);
+	// Whatever the run is limited to: until a person has decided, half of an operation's files are not where they belong.
+	if (FString waiting = DescribeWaitingOperation(Context); !waiting.IsEmpty())
+	{
+		SDiagnostic& problem = problems.emplace_back();
+		problem.Severity = ESeverity::Error;
+		problem.Subject = Context.GetMountName();
+		problem.Message = std::move(waiting);
+	}
 	// A refusal of this run's plan (a file it does not write) is no registry problem, and neither is one of a row pin: shown
 	// once, with the rest.
 	for (const SDiagnostic& plan : report.Problems)
@@ -565,16 +667,30 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 }
 
 
+FString DescribeWaitingOperation (const CCommandletContext& Context)
+{
+	const assets::CMountTable mounts = ResolveRunMounts(Context);
+	assets::SAssetOp op;
+	const FString why = MakeOwnWriter(Context, mounts, {}, false).GetWhyItWaits(&op);
+	return why.IsEmpty() ? FString() : assets::DescribeWaitingOp(op, why);
+}
+
 // validate [paths] [--staged] [--quick] [--fix] [--ci]
 int32 RunValidate (CCommandletContext& Context)
 {
 	return Validate(Context, "validate", Context.HasOption("fix"));
 }
 
-// fix [paths]: validate --fix under another name (§13.2).
+// fix [paths]: validate --fix under another name (§13.2). fix --retry | --abandon: EndUnfinishedOperation.
 int32 RunFix (CCommandletContext& Context)
 {
-	return Validate(Context, "fix", true);
+	const bool bRetry = Context.HasOption("retry");
+	const bool bAbandon = Context.HasOption("abandon");
+	if (bRetry && bAbandon)
+	{
+		return Context.Fail(ExitUsage, "fix: --retry or --abandon, not both");
+	}
+	return bRetry || bAbandon ? EndUnfinishedOperation(Context, bRetry) : Validate(Context, "fix", true);
 }
 
 // new-meta <file...>: a meta now for each file named; a file that has one is an error, and then nothing is written.

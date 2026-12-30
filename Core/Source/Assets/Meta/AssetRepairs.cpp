@@ -1,9 +1,11 @@
 #include "Assets/Meta/AssetRepairs.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <deque>
 #include <map>
+#include <mutex>
 #include <set>
 #include <thread>
 #include <unordered_map>
@@ -21,6 +23,7 @@
 #include "Assets/Meta/Lifecycle.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/OpSummary.h"
 #include "Assets/Meta/OpUndo.h"
 #include "Assets/MountPaths.h"
 #include "Assets/OwnerLock.h"
@@ -1380,7 +1383,11 @@ void ReadUnfinished (const WriterSet_D& Set, std::span<const FString> Whys, Writ
 		}
 		FString error;
 		const std::optional<SOpJournalEntry> entry = Set.Writers[root]->GetUnfinished(&error);
-		if (entry.has_value())
+		if (const FString waits = entry.has_value() ? Set.Writers[root]->GetWhyItWaits() : FString(); !waits.IsEmpty())
+		{
+			Out.Unfinished[root] = Unfinished_D { entry->Op.Id, FString(), DescribeWaitingOpInPanel(entry->Op, waits) };
+		}
+		else if (entry.has_value())
 		{
 			Out.Unfinished[root] =
 				Unfinished_D { entry->Op.Id, entry->Op.Verb, root < Whys.size() ? Whys[root] : FString() };
@@ -1724,8 +1731,16 @@ struct QueuedRun_D
 		else
 		{
 			out.State = AssetOpState_E::Unfinished;
-			out.Problems.push_back(MakeOpProblem(
-				ESeverity::Error, FString::Format("'{}' could not be finished: {}", rolled.Entry.Op.Verb, whys[Root])));
+			if (rolled.Report.bAsksPerson)
+			{
+				out.Problems = ListStoppedOp(rolled.Report);
+			}
+			else
+			{
+				out.Problems.push_back(MakeOpProblem(
+					ESeverity::Error,
+					FString::Format("'{}' could not be finished: {}", rolled.Entry.Op.Verb, whys[Root])));
+			}
 		}
 		AddTouched(rolled.Entry.Op, rolled.Report, out.Set.Touched);
 		out.Op.Op = std::move(rolled.Entry.Op);
@@ -1757,7 +1772,7 @@ struct QueuedRun_D
 		ReadUnfinished(Set, whys, out.Set);
 		return out;
 	}
-	SAssetCommandResult result = RunAssetOp(writer, std::move(Op));
+	SAssetCommandResult result = RunAssetOp(writer, std::move(Op), bKeep);
 	SAssetWriteReport& report = result.Report;
 	if (report.Rolled != nullptr)
 	{
@@ -1863,6 +1878,45 @@ struct QueuedRun_D
 uint64 GetLifecycleNowMs () noexcept
 {
 	return FileTimeToLifecycleMs(GetFileTimeNow());
+}
+
+
+namespace
+{
+// What the claims of this process have finished (TakeOwnership), by owner root, until the repairs of a registry take it. The
+// host makes the registry long after the claim, and passes on no more than who the owner is.
+std::mutex gFinishedByClaimMutex;
+std::vector<std::pair<std::filesystem::path, FString>> gFinishedByClaim;
+
+// How long the claims, and the start of the repairs that follows, have waited for commands of a VCS already: a host does all
+// of that before it shows anything, so they have CAssetWriter::kStartWaitMs together.
+std::atomic<uint32> gStartWaitedMs = 0u;
+
+uint32 GetStartWaitMs () noexcept
+{
+	return CAssetWriter::kStartWaitMs - std::min(CAssetWriter::kStartWaitMs, gStartWaitedMs.load());
+}
+
+void AddFinishedByClaim (const std::filesystem::path& Root, FString What)
+{
+	const std::lock_guard lock(gFinishedByClaimMutex);
+	gFinishedByClaim.emplace_back(platform::NormalizePath(Root), std::move(What));
+}
+
+void TakeFinishedByClaim (const std::filesystem::path& Root, std::vector<FString>& Out)
+{
+	const std::filesystem::path root = platform::NormalizePath(Root);
+	const std::lock_guard lock(gFinishedByClaimMutex);
+	std::erase_if(gFinishedByClaim, [&] (std::pair<std::filesystem::path, FString>& Finished)
+	{
+		if (Finished.first != root)
+		{
+			return false;
+		}
+		Out.push_back(std::move(Finished.second));
+		return true;
+	});
+}
 }
 
 
@@ -2408,9 +2462,10 @@ struct CAssetRepairs::SImpl
 				}
 			}
 			const uint64 group = ++LastRefusedGroup;
+			const bool bWaits = !result.Result.Report.WhyUnfinished.IsEmpty();
 			for (SLifecycleAction& action : result.Actions)
 			{
-				RefusedActions.push_back(SRefusedAction { std::move(action), group });
+				RefusedActions.push_back(SRefusedAction { std::move(action), group, bWaits });
 			}
 			Places.reset();
 			for (SDiagnostic& problem : result.Result.Problems)
@@ -2657,12 +2712,15 @@ struct CAssetRepairs::SImpl
 			if (ActiveOp->Kind != QueuedKind_E::Op)
 			{
 				FString refusal;
+				MountId held = InvalidMountId;
 				for (const MountId mount : Roots[ActiveOp->Root].Mounts)
 				{
+					held = refusal.IsEmpty() ? mount : held;
 					refusal = refusal.IsEmpty() ? GetRewriteRefusal(mount) : std::move(refusal);
 				}
 				if (ActiveOp->Kind == QueuedKind_E::Retry && !refusal.IsEmpty())
 				{
+					ActiveOp->Outcome.HeldMount = held;
 					ActiveOp->Outcome.Problems = { MakeOpProblem(ESeverity::Error, std::move(refusal)) };
 					EndActiveOp(AssetOpState_E::Refused);
 					continue;
@@ -2756,7 +2814,7 @@ struct CAssetRepairs::SImpl
 			EndActiveOp(AssetOpState_E::Applied);
 			return;
 		}
-		if (FString refusal = GetRewriteRefusal(outcome.Op); !refusal.IsEmpty())
+		if (FString refusal = GetRewriteRefusal(outcome.Op, outcome.HeldMount); !refusal.IsEmpty())
 		{
 			outcome.Problems = { MakeOpProblem(ESeverity::Error, std::move(refusal)) };
 			EndActiveOp(AssetOpState_E::Refused);
@@ -2939,6 +2997,22 @@ struct CAssetRepairs::SImpl
 		Tell(*op, State);
 	}
 
+	// An op that was unfinished is over, and nothing on the disk says so to the repairs that it held up: they are proposed
+	// again. Where another one still waits, they are refused again.
+	void EndRefusalsOfWaiting ()
+	{
+		std::set<uint64> ended;
+		for (const SRefusedAction& refused : RefusedActions)
+		{
+			if (refused.bWaits)
+			{
+				ended.insert(refused.Group);
+			}
+		}
+		bDirty = bDirty || !ended.empty();
+		EndRefusals(ended);
+	}
+
 	// What a job that writes tells beside its own op: the ops of earlier jobs that it finished, what is unfinished now, and
 	// the files that the registry has to read again.
 	void TakeWriterSetResult (WriterSetResult_D& Result, bool bRescan = true)
@@ -2949,8 +3023,12 @@ struct CAssetRepairs::SImpl
 			std::optional<Unfinished_D>& now = Result.Unfinished[index];
 			if (!now.has_value())
 			{
-				Changes += root.Unfinished.has_value() ? 1u : 0u;
-				root.Unfinished.reset();
+				if (root.Unfinished.has_value())
+				{
+					++Changes;
+					root.Unfinished.reset();
+					EndRefusalsOfWaiting();
+				}
 				continue;
 			}
 			UnfinishedOp_D line = MakeUnfinishedLine(index, *now);
@@ -3022,8 +3100,8 @@ struct CAssetRepairs::SImpl
 			: FString();
 	}
 
-	// Of any mount that the op writes: another one's VCS does not hold it.
-	[[nodiscard]] FString GetRewriteRefusal (const SAssetOp& Op) const
+	// Of any mount that the op writes, which is OutMount then: another one's VCS does not hold it.
+	[[nodiscard]] FString GetRewriteRefusal (const SAssetOp& Op, MountId& OutMount) const
 	{
 		std::set<MountId> mounts;
 		for (const SAssetOpStep& step : Op.Steps)
@@ -3040,12 +3118,15 @@ struct CAssetRepairs::SImpl
 				}
 			}
 		}
-		FString refusal;
 		for (const MountId mount : mounts)
 		{
-			refusal = refusal.IsEmpty() ? GetRewriteRefusal(mount) : std::move(refusal);
+			if (FString refusal = GetRewriteRefusal(mount); !refusal.IsEmpty())
+			{
+				OutMount = mount;
+				return refusal;
+			}
 		}
-		return refusal;
+		return {};
 	}
 
 	// The files kept for undos, of each root this process writes. Not where the journal cannot be read: whose files the
@@ -3269,6 +3350,7 @@ struct CAssetRepairs::SImpl
 
 
 	std::vector<SRoot> Roots;
+	std::vector<FString> FinishedAtStart;
 	bool bRebuildWriter = false;
 	bool bBusyQuerySet = false;
 
@@ -3296,7 +3378,8 @@ struct CAssetRepairs::SImpl
 	struct SRefusedAction
 	{
 		SLifecycleAction Action;
-		uint64 Group = 0u;   // the refused op it was in: its actions end and are retried together
+		uint64 Group = 0u;     // the refused op it was in: its actions end and are retried together
+		bool bWaits = false;   // refused only because an op that is unfinished has to end first
 	};
 
 
@@ -3347,13 +3430,22 @@ void CAssetRepairs::Start ()
 	for (size_t index = 0u; index < impl.Roots.size(); ++index)
 	{
 		CAssetWriter* writer = impl.Roots[index].Writer.get();
+		if (writer != nullptr)
+		{
+			TakeFinishedByClaim(writer->GetOwnerRoot(), impl.FinishedAtStart);
+		}
 		FString& error = whys[index];
-		if (writer == nullptr || (!writer->GetUnfinished(&error).has_value() && error.IsEmpty()))
+		std::optional<SOpJournalEntry> unfinished;
+		if (writer == nullptr || (!(unfinished = writer->GetUnfinished(&error)).has_value() && error.IsEmpty()))
 		{
 			continue;
 		}
-		if (error.IsEmpty() && writer->RollForward(&error))
+		SAssetWriteReport report;
+		const bool bFinished = error.IsEmpty() && writer->FinishByItself(report, &error, GetStartWaitMs());
+		gStartWaitedMs += report.WaitedMs;
+		if (bFinished)
 		{
+			impl.FinishedAtStart.push_back(DescribeOpAsCommand(unfinished->Op));
 			log::Info(
 				log::Assets, "finished an operation a previous run left unfinished ({})",
 				FString::FromPath(writer->GetJournalPath()));
@@ -3369,6 +3461,7 @@ void CAssetRepairs::Start ()
 	ReadUnfinished(set, whys, result);
 	impl.TakeWriterSetResult(result);
 	impl.ForgetKept();
+	gStartWaitedMs = 0u;   // for another start in this process
 }
 
 void CAssetRepairs::OnInitialScanComplete ()
@@ -3715,6 +3808,11 @@ std::vector<UnfinishedOp_D> CAssetRepairs::GetUnfinishedOps () const
 	return lines;
 }
 
+const std::vector<FString>& CAssetRepairs::GetFinishedAtStart () const noexcept
+{
+	return Impl->FinishedAtStart;
+}
+
 FString CAssetRepairs::GetRewriteRefusal (MountId Mount) const
 {
 	return Impl->GetRewriteRefusal(Mount);
@@ -3955,8 +4053,15 @@ bool HashStepFiles (
 		if (!hashed.has_value())
 		{
 			bOk = false;
+			const FString name = unicode::ToDisplayText(Path);
+			const bool bInUse =
+				stat.has_value() && platform::ProbeOpenSharingReadOnly(*File) == platform::EFileFailure::InUse;
 			OutProblems.push_back(MakeOpProblem(
-				ESeverity::Error, FString::Format("'{}' cannot be read", unicode::ToDisplayText(Path)), Path));
+				ESeverity::Error,
+				bInUse
+					? FString::Format("another program has '{}' open", name)
+					: FString::Format("'{}' cannot be read", name),
+				Path));
 		}
 		return hashed.value_or(hash::SContentHash {});
 	};
@@ -3987,15 +4092,17 @@ bool HashStepFiles (
 SOwnership TakeOwnership (
 	const std::filesystem::path& Root,
 	const CMountTable& Mounts,
-	std::span<const std::pair<MountId, IVcsProvider*>> Providers)
+	std::span<const std::pair<MountId, IVcsProvider*>> Providers,
+	const std::function<void(const SAssetOp&)>& OnFinishing)
 {
-	return TakeOwnership(Root, Mounts, [Providers] { return Providers; });
+	return TakeOwnership(Root, Mounts, [Providers] { return Providers; }, OnFinishing);
 }
 
 SOwnership TakeOwnership (
 	const std::filesystem::path& Root,
 	const CMountTable& Mounts,
-	const FRollForwardProviders& DetectProviders)
+	const FRollForwardProviders& DetectProviders,
+	const std::function<void(const SAssetOp&)>& OnFinishing)
 {
 	SOwnership out;
 	FString owner;
@@ -4024,22 +4131,31 @@ SOwnership TakeOwnership (
 	desc.bHoldsLock = true;
 	CAssetWriter writer(std::move(desc));
 	FString rollError;
-	if (!writer.GetUnfinished(&rollError).has_value())
+	const std::optional<SOpJournalEntry> unfinished = writer.GetUnfinished(&rollError);
+	if (!unfinished.has_value())
 	{
 		out.bUnfinished = !rollError.IsEmpty();
 		out.Error = std::move(rollError);
 		return out;
 	}
-	if (writer.RollForward(&rollError))
+	SAssetWriteReport report;
+	const bool bFinished = writer.FinishByItself(report, &rollError, GetStartWaitMs(), OnFinishing);
+	gStartWaitedMs += report.WaitedMs;
+	if (bFinished)
 	{
 		out.bRolledForward = true;
+		AddFinishedByClaim(Root, DescribeOpAsCommand(unfinished->Op));
 		log::Info(
-			log::Assets, "finished an operation a previous run left unfinished ({})",
+			log::Assets, "finished an operation a previous run left unfinished: {} ({})", DescribeOp(unfinished->Op),
 			FString::FromPath(writer.GetJournalPath()));
 	}
 	else
 	{
 		out.bUnfinished = true;
+		if (report.bAsksPerson)
+		{
+			out.Waits = DescribeWaitingOp(unfinished->Op, rollError);
+		}
 		out.Error = std::move(rollError);
 	}
 	return out;
@@ -4060,8 +4176,8 @@ namespace
 	if (Request.Mounts != nullptr)
 	{
 		return Request.DetectProviders
-			? TakeOwnership(Root, *Request.Mounts, Request.DetectProviders)
-			: TakeOwnership(Root, *Request.Mounts, Request.Providers);
+			? TakeOwnership(Root, *Request.Mounts, Request.DetectProviders, Request.OnFinishing)
+			: TakeOwnership(Root, *Request.Mounts, Request.Providers, Request.OnFinishing);
 	}
 	SOwnership out;
 	FString owner;
@@ -4141,21 +4257,31 @@ std::vector<FString> DescribeUnfinishedOperations (
 			return;
 		}
 		const FString journal = FString::FromPath(GetOpJournalPath(Root));
-		if (!Claim.Lock.has_value())
+		SOpJournalContents contents;
+		const bool bRead = ReadOpJournal(GetOpJournalPath(Root), contents) && contents.Unfinished.has_value();
+		const FString what = bRead
+			? FString::Format("{} is not finished (its journal is {})", DescribeOp(contents.Unfinished->Op), journal)
+			: FString::Format("an unfinished operation waits in {}", journal);
+		if (!Claim.Waits.IsEmpty())
+		{
+			lines.push_back(Claim.Waits);
+		}
+		else if (bRead && !contents.Held.IsEmpty() && !(Claim.Lock.has_value() && bLifecycleRollsForward))
+		{
+			lines.push_back(DescribeWaitingOp(contents.Unfinished->Op, contents.Held));
+		}
+		else if (!Claim.Lock.has_value())
 		{
 			lines.push_back(FString::Format(
-				"an unfinished operation waits in {}: {} finishes it", journal,
-				Claim.Owner.IsEmpty() ? FString("its owner") : Claim.Owner));
+				"{}: {} finishes it", what, Claim.Owner.IsEmpty() ? FString("its owner") : Claim.Owner));
 		}
 		else if (!Claim.Error.IsEmpty())
 		{
-			lines.push_back(FString::Format(
-				"an unfinished operation waits in {}: it could not be finished ({})", journal, Claim.Error));
+			lines.push_back(FString::Format("{}: it could not be finished ({})", what, Claim.Error));
 		}
 		else if (!bLifecycleRollsForward)
 		{
-			lines.push_back(FString::Format(
-				"an unfinished operation waits in {}: it is finished when the lifecycle starts", journal));
+			lines.push_back(FString::Format("{}: it is finished when the lifecycle starts", what));
 		}
 	};
 	describe(Request.Root, Ownership.Root);

@@ -77,7 +77,8 @@ void CommandLine_T::Update (const assets::AssetCommands_T* Commands, bool bInFin
 	bFinishing = bInFinishing;
 	bPreparing = !bRunning && !Preparing.IsEmpty();
 	Text = bPreparing ? Preparing : FString();
-	if (!bPreparing && Status.Ticket != 0u && (bRunning || Status.bRefused || Now - Since < kSeconds))
+	const bool bSaid = Status.Ticket != 0u && (bRunning || Status.bRefused || Now - Since < kSeconds);
+	if (!bPreparing && (Status.bOfStart || bSaid))
 	{
 		Text = bFinishing && bRunning ? FString::Format("Finishing: {}", Status.Text) : Status.Text;
 	}
@@ -92,7 +93,7 @@ void CommandLine_T::Draw (assets::AssetCommands_T* Commands, float Width)
 	const std::pair<const char*, bool> actions[] = {
 		{ "Undo", Status.bCanUndo && !bRunning && !bPreparing },
 		{ "Details", IsRefused() },
-		{ ui::kClearText, IsRefused() },
+		{ ui::kClearText, IsRefused() || (Status.bOfStart && !bPreparing) },
 		{ "Close now", bFinishing && bRunning },
 	};
 	static_assert(std::size(actions) == static_cast<size_t>(LineAction_E::Count));
@@ -137,6 +138,10 @@ void CommandLine_T::ShowDetails (const assets::AssetCommands_T& Commands) const
 	dialog.Text = Status.Text;
 	for (const SDiagnostic& problem : Commands.GetOutcome(Status.Ticket).Problems)
 	{
+		if (problem.Subject.IsEmpty() && Status.Text.View().StartsWith(problem.Message))
+		{
+			continue;   // it is about no file, and the text has it
+		}
 		assets::PlanChoice_D& line = dialog.Lines.emplace_back();
 		line.Subject = problem.Subject;
 		line.Refusal = problem.Message;

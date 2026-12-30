@@ -13,7 +13,9 @@
 #include "Assets/Meta/LifecycleTypes.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/OpSummary.h"
 #include "Assets/Meta/OpUndo.h"
+#include "Assets/Meta/OpWatch.h"
 #include "Assets/MountPaths.h"
 #include "Assets/Vcs/NoneVcsProvider.h"
 #include "Assets/Vcs/VcsFileOps.h"
@@ -331,6 +333,36 @@ struct SProviderBatch
 };
 
 
+// The part of an op's watch that one call of a provider is about, whose files are the steps Steps.
+class BatchWatch_T final : public VcsWatch_I
+{
+public:
+	BatchWatch_T (OpWatch_T& InWatch, const std::vector<size_t>& InSteps)
+		: Watch(InWatch)
+		, Steps(InSteps)
+	{}
+
+	virtual bool BeforeFile (size_t File) override { return Watch.Before(Steps[File]); }
+	virtual void AfterFile (size_t File) override { Watch.After(Steps[File]); }
+	virtual VcsFailure_E OnFailure (size_t File) override { return Watch.OnFailure(Steps[File]); }
+	virtual void AfterBack (size_t File) override { Watch.AfterBack(Steps[File]); }
+
+private:
+	OpWatch_T& Watch;
+	const std::vector<size_t>& Steps;
+};
+
+
+// What a provider says of Path, which it knows as the disk does, with the name that a person knows.
+void NameByMountPath (FString& Message, const std::filesystem::path& Path, const FString& MountPath)
+{
+	if (const FString disk = Path.empty() ? FString() : ToDisplayText(FString::FromPath(Path));
+		!disk.IsEmpty() && Message.Contains(disk))
+	{
+		Message = Message.Replace(disk, ToDisplayText(MountPath));
+	}
+}
+
 template <typename T>
 void AddToBatch (std::vector<SProviderBatch<T>>& Batches, IVcsProvider* Provider, T Item)
 {
@@ -374,12 +406,19 @@ void AddToBatch (std::vector<SProviderBatch<T>>& Batches, IVcsProvider* Provider
 		: FString::Format("'{}'", ToDisplayText(Copy.Path));
 }
 
+// Why File could not be read. Windows knows of one that is open elsewhere, and that is no fault of the file or of the drive.
+[[nodiscard]] FStringView DescribeUnreadable (const std::filesystem::path& File)
+{
+	return platform::ProbeOpenSharingReadOnly(File) == platform::EFileFailure::InUse
+		? "another program has it open"
+		: "it cannot be read, or another program is writing it";
+}
+
 // Of a file that is to be written over and that nobody can read just now. It has not changed: whoever is told so would take
 // what the file holds in place of his own.
-[[nodiscard]] SVcsResult MakeUnreadableTarget (const SAssetOpStep& Step)
+[[nodiscard]] SVcsResult MakeUnreadableTarget (const SAssetOpStep& Step, const std::filesystem::path& File)
 {
-	return Failure(FString::Format(
-		"cannot write '{}': it cannot be read, or another program is writing it", ToDisplayText(Step.Path)));
+	return Failure(FString::Format("cannot write '{}': {}", ToDisplayText(Step.Path), DescribeUnreadable(File)));
 }
 }
 
@@ -407,7 +446,9 @@ struct CAssetWriter::SPlan
 	TStringMapIgnoreCase<size_t> Written;   // by the mount path of a write's or a copy's target: its step
 	TStringMapIgnoreCase<size_t> MovedBy;   // by a Move's ToPath: its step
 	FileHashes_T Hashes;
+	bool bLooked = false;                             // of a replay: what is missing of it now, somebody took away (SOpJournalContents)
 	std::vector<std::filesystem::path> MadeFolders;   // Execute: removed again when the op is given up
+	OpWatch_T* Watch = nullptr;                       // Execute's, while it runs
 
 	// Path as it is named before the op. One lookup: no file is moved twice, and none is written before it is moved.
 	[[nodiscard]] const FString& GetNameBefore (const FString& Path) const
@@ -737,8 +778,8 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 				const FileContent_E held = Out.Hashes.Compare(planned.From, step.Hash);
 				if (held == FileContent_E::Unreadable)
 				{
-					return Failure(FString::Format(
-						"cannot copy {}: it cannot be read, or another program is writing it", DescribeSource(step)));
+					return Failure(
+						FString::Format("cannot copy {}: {}", DescribeSource(step), DescribeUnreadable(planned.From)));
 				}
 				if (held != FileContent_E::Same)
 				{
@@ -764,8 +805,7 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 					if (prior == FileContent_E::Unreadable)
 					{
 						return Failure(FString::Format(
-							"cannot replace '{}': it cannot be read, or another program is writing it",
-							ToDisplayText(targetPath)));
+							"cannot replace '{}': {}", ToDisplayText(targetPath), DescribeUnreadable(target)));
 					}
 					if (prior == FileContent_E::Same && !bMoved && step.PriorHash == step.Hash)
 					{
@@ -785,7 +825,7 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 				const FileContent_E prior = FileHashes_T().Compare(target, step.PriorHash);
 				if (prior == FileContent_E::Unreadable)
 				{
-					return MakeUnreadableTarget(step);
+					return MakeUnreadableTarget(step, target);
 				}
 				reason = prior == FileContent_E::Same ? FString() : FString(kSavedSince);
 			}
@@ -861,8 +901,8 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 			if (held == FileContent_E::Unreadable)
 			{
 				return Failure(FString::Format(
-					"cannot {} '{}': it cannot be read, or another program is writing it",
-					step.Kind == EAssetOpStep::Move ? "move" : "delete", ToDisplayText(step.Path)));
+					"cannot {} '{}': {}", step.Kind == EAssetOpStep::Move ? "move" : "delete", ToDisplayText(step.Path),
+					DescribeUnreadable(planned.From)));
 			}
 			if (held != FileContent_E::Same)
 			{
@@ -980,10 +1020,12 @@ SVcsResult CAssetWriter::CheckNothingStops (const SPlan& Plan, FStringView Verb)
 		FString error;
 		if (!held.empty() && Exists(held) && !platform::CanOpenForDelete(held, &error))
 		{
+			const FString& path = bMove || bTrash ? step.Path : GetWriteTarget(step);
+			error = ToDisplayText(error);
+			NameByMountPath(error, held, path);
 			return Failure(FString::Format(
 				"cannot {} '{}': another program holds it, or it may not be changed ({})",
-				bMove ? "move" : bTrash ? "delete" : "write",
-				ToDisplayText(bMove || bTrash ? step.Path : GetWriteTarget(step)), ToDisplayText(error)));
+				bMove ? "move" : bTrash ? "delete" : "write", ToDisplayText(path), error));
 		}
 		if (bTrash && Exists(held))
 		{
@@ -1048,6 +1090,22 @@ SVcsResult CAssetWriter::CheckOutPlanned (const SPlan& Plan, SAssetWriteReport& 
 		if (result.Error != EVcsError::None)
 		{
 			Report.bRefusedByVcs = true;
+			for (const FString& path : Plan.CheckOut)
+			{
+				std::filesystem::path absolute;
+				IVcsProvider* provider = nullptr;
+				if (!Resolve(path, absolute, provider))
+				{
+					continue;
+				}
+				NameByMountPath(result.Message, absolute, path);
+				const std::optional<platform::SFileStat> stat =
+					result.Error == EVcsError::ReadOnly ? platform::Stat(absolute) : std::nullopt;
+				if (stat.has_value() && stat->bReadOnly && !stat->bDirectory)
+				{
+					Report.ReadOnly.push_back(path);
+				}
+			}
 			return result;
 		}
 	}
@@ -1070,10 +1128,37 @@ SVcsResult CAssetWriter::StopForTest (SAssetWriteReport& Report)
 /**
  * The steps, then Add, then End. Every step checks what is on disk first, so this is both the first run and the replay.
  */
-SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& Report)
+SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& Report, uint32 LongestWaitMs)
 {
 	const std::vector<SAssetOpStep>& steps = Plan.Entry.Op.Steps;
 	const size_t count = steps.size();
+	std::vector<WatchedStep_D> watched;
+	for (size_t step = 0u; step < count; ++step)
+	{
+		watched.push_back({ &steps[step], Plan.Steps[step].From, Plan.Steps[step].To, Plan.Steps[step].Provider });
+	}
+	OpWatch_T watch(std::move(watched), GetUndoFolder(Desc.OwnerRoot, Plan.Entry.Op.Id), LongestWaitMs);
+	Plan.Watch = &watch;
+	bool bNoteFailed = false;
+	watch.OnStep = [this, &Plan, &bNoteFailed] (size_t Step, bool bDone)
+	{
+		// A run of moves or trashings is one turn of the loop below, and may be thousands of files.
+		StepsDone.fetch_add(bDone ? 1u : ~0u, std::memory_order_relaxed);
+		FString error;
+		if (!bNoteFailed && !Journal.Note(Plan.Entry.Op.Id, Step, bDone, &error))
+		{
+			bNoteFailed = true;   // the op does not need them: a start would only know less of it
+			log::Warning(
+				log::Assets, "The operation journal '{}' does not take what '{}' has done: {}",
+				ToDisplayText(FString::FromPath(Journal.GetPath())), Plan.Entry.Op.Verb, ToDisplayText(error));
+		}
+	};
+	if (FString why = bReplay && !Plan.bLooked ? watch.PutBackOfEarlierRun() : FString(); !why.IsEmpty())
+	{
+		return Failure(std::move(why));
+	}
+	watch.Begin(bReplay);
+	const auto stopForVcs = [&] { return StopForVcs(Plan, bReplay, LongestWaitMs == ~0u, Report); };
 	size_t index = 0u;
 	while (index < count)
 	{
@@ -1081,6 +1166,10 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 		if (index == StopAfterStep)
 		{
 			return StopForTest(Report);
+		}
+		if (!watch.Before(index))
+		{
+			return stopForVcs();
 		}
 		size_t end = index + 1u;
 		SVcsResult result;
@@ -1100,9 +1189,30 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 			case EAssetOpStep::MakeFolder:
 			case EAssetOpStep::RemoveEmptyFolder: result = ExecuteFolder(Plan, index, bReplay, Report); break;
 		}
+		const AssetStepResult_E done = Report.Results[Plan.Steps[index].Origin];
+		const bool bMovesOrTrashes =
+			steps[index].Kind == EAssetOpStep::Move || steps[index].Kind == EAssetOpStep::Trash;
+		if (result.Error != EVcsError::None && !bMovesOrTrashes && !Report.bStale && !Report.bLeftUnfinished
+			&& done == AssetStepResult_E::NotRun && watch.OnFailure(index) == VcsFailure_E::TryAgain)
+		{
+			continue;
+		}
+		if (watch.GetStop() != WatchStop_E::No)
+		{
+			return stopForVcs();
+		}
 		if (result.Error != EVcsError::None)
 		{
+			for (size_t step = index; step < end; ++step)
+			{
+				NameByMountPath(result.Message, Plan.Steps[step].From, steps[step].Path);
+				NameByMountPath(result.Message, Plan.Steps[step].To, steps[step].ToPath);
+			}
 			return result;
+		}
+		if (!bMovesOrTrashes && done != AssetStepResult_E::Skipped)
+		{
+			watch.After(index);
 		}
 		index = end;
 	}
@@ -1111,6 +1221,17 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 		return StopForTest(Report);
 	}
 	Report.bChangedDisk = Report.bChangedDisk || !Plan.MadeFolders.empty();
+	if (!watch.Finish())
+	{
+		return stopForVcs();
+	}
+	Report.WaitedMs = watch.GetWaitedMs();
+	if (!watch.GetPutBack().empty())
+	{
+		log::Info(
+			log::Assets, "{} files that the version control system took away while '{}' ran were put back.",
+			watch.GetPutBack().size(), Plan.Entry.Op.Verb);
+	}
 	AddCreated(Plan, Report);
 
 	FString error;
@@ -1122,6 +1243,78 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 			ToDisplayText(FString::FromPath(Journal.GetPath())), ToDisplayText(error));
 	}
 	return {};
+}
+
+
+/**
+ * What an op ends with that has to stop because of its version control system. One that changed nothing, but for a folder that
+ * it made, is given up by its caller. bMayWait: it was waited for as long as anybody waits; a start that has less time leaves
+ * the op for the next Run.
+ */
+SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayWait, SAssetWriteReport& Report)
+{
+	const OpWatch_T& watch = *Plan.Watch;
+	const IVcsProvider* const provider = watch.GetStoppedBy();
+	const FStringView name = provider != nullptr ? provider->GetName() : FStringView("The version control system");
+	Report.WaitedMs = watch.GetWaitedMs();
+	if (watch.GetStop() == WatchStop_E::Cancelled)
+	{
+		return Failure("this process ends");   // nobody has touched its files: the next one goes on
+	}
+	Report.bStoppedByVcs = true;
+	Report.bChangedDisk = Report.bChangedDisk || watch.MayMissFiles();   // so that the undo folder stays
+	VcsStop_D stop;
+	stop.Vcs = FString(name);
+	stop.bChanged = watch.GetStop() == WatchStop_E::Changed;
+	stop.Done = watch.FindDone();
+	if (stop.bChanged)
+	{
+		std::vector<size_t> putAway = watch.GetPutAway();
+		std::vector<size_t> gone = watch.GetGone();
+		watch.AddTakenSources(putAway, gone);
+		const auto list = [&] (const std::vector<size_t>& Steps, std::vector<FString>& Out)
+		{
+			for (const size_t step : Steps)
+			{
+				const SAssetOpStep& taken = Plan.Entry.Op.Steps[step];
+				Out.push_back(watch.IsDone(step) && !taken.ToPath.IsEmpty() ? taken.ToPath : taken.Path);
+			}
+			return Out.size();
+		};
+		stop.PutBack = list(watch.GetPutBack(), Report.PutBack);
+		stop.PutAway = list(putAway, Report.PutAway);
+		stop.Gone = list(gone, Report.Gone);
+	}
+	const FString why = DescribeStoppedOp(Plan.Entry.Op, stop);
+	if ((bReplay || Report.bChangedDisk) && (bMayWait || stop.bChanged))
+	{
+		Report.bAsksPerson = true;
+		FString error;
+		if (!Journal.Hold(Plan.Entry.Op.Id, why, watch.HasLooked(), &error))
+		{
+			log::Warning(
+				log::Assets, "The operation journal '{}' does not say why '{}' stopped: {}",
+				ToDisplayText(FString::FromPath(Journal.GetPath())), Plan.Entry.Op.Verb, ToDisplayText(error));
+		}
+	}
+	return Failure(why);
+}
+
+FString CAssetWriter::PutBackLost (const SAssetOp& Op, const std::vector<bool>& Done) const
+{
+	std::vector<WatchedStep_D> watched;
+	for (const SAssetOpStep& step : Op.Steps)
+	{
+		WatchedStep_D one { &step };
+		IVcsProvider* toProvider = nullptr;
+		if (step.Kind == EAssetOpStep::Move
+			&& (!Resolve(step.Path, one.From, one.Provider) || !Resolve(step.ToPath, one.To, toProvider)))
+		{
+			one.Provider = nullptr;
+		}
+		watched.push_back(std::move(one));
+	}
+	return OpWatch_T(std::move(watched), GetUndoFolder(Desc.OwnerRoot, Op.Id)).PutBackOfEarlierRun(Done);
 }
 
 
@@ -1291,8 +1484,8 @@ SVcsResult CAssetWriter::ExecuteMovesOrTrashes (
 			if (held == FileContent_E::Unreadable)
 			{
 				return Failure(FString::Format(
-					"cannot {} '{}': it cannot be read, or another program is writing it", bMoves ? "move" : "delete",
-					ToDisplayText(step.Path)));
+					"cannot {} '{}': {}", bMoves ? "move" : "delete", ToDisplayText(step.Path),
+					DescribeUnreadable(planned.From)));
 			}
 			reasons[at - Begin] =
 				held == FileContent_E::Same ? FString() : FString("it was saved since the operation was planned");
@@ -1317,6 +1510,7 @@ SVcsResult CAssetWriter::ExecuteMovesOrTrashes (
 
 	std::vector<SProviderBatch<SVcsMove>> moves;
 	std::vector<SProviderBatch<FString>> trashes;
+	std::vector<SProviderBatch<size_t>> batchSteps;   // of the one or the other
 	std::vector<size_t> pending;
 	for (const size_t at : waiting)
 	{
@@ -1324,6 +1518,7 @@ SVcsResult CAssetWriter::ExecuteMovesOrTrashes (
 		if (const FString& reason = reasons[at - Begin]; !reason.IsEmpty())
 		{
 			Skip(Report, planned.Origin, verb, steps[at].Path, reason);
+			Plan.Watch->Forget(at);
 			if (!bReplay && !Report.bChangedDisk)
 			{
 				return FailStale(Report);   // before the first change: the whole op is given back
@@ -1339,30 +1534,39 @@ SVcsResult CAssetWriter::ExecuteMovesOrTrashes (
 		{
 			AddToBatch(trashes, planned.Provider, FString::FromPath(planned.From));
 		}
+		AddToBatch(batchSteps, planned.Provider, at);
 		pending.push_back(at);
 	}
 
 	SVcsResult refusal;
-	for (const SProviderBatch<SVcsMove>& batch : moves)
+	for (size_t batch = 0u; batch < batchSteps.size() && refusal.Error == EVcsError::None; ++batch)
 	{
-		refusal = refusal.Error == EVcsError::None ? batch.Provider->Move(batch.Items) : refusal;
+		BatchWatch_T watch(*Plan.Watch, batchSteps[batch].Items);
+		IVcsProvider& provider = *batchSteps[batch].Provider;
+		refusal = bMoves
+			? provider.MoveWatched(moves[batch].Items, watch)
+			: provider.DeleteWatched(trashes[batch].Items, watch);
 	}
-	for (const SProviderBatch<FString>& batch : trashes)
+	if (refusal.Error != EVcsError::None && Plan.Watch->GetStop() == WatchStop_E::No && Plan.Watch->HasGoneBack())
 	{
-		refusal = refusal.Error == EVcsError::None ? batch.Provider->Delete(batch.Items) : refusal;
+		(void)Plan.Watch->Finish();   // a command may take a file on its way back as well: then it has stopped now
 	}
+	const bool bStopped = Plan.Watch->GetStop() != WatchStop_E::No;
 	for (const size_t at : pending)
 	{
-		// After a refusal the disk says which of them went all the same.
+		// After a refusal the disk says which of them went all the same; but not once the VCS takes files away too.
 		const std::filesystem::path& from = Plan.Steps[at].From;
-		if (refusal.Error == EVcsError::None || !(bMoves ? IsSpelledOnDisk(from) : Exists(from)))
+		if (bStopped
+			? Plan.Watch->IsDone(at)
+			: refusal.Error == EVcsError::None || !(bMoves ? IsSpelledOnDisk(from) : Exists(from)))
 		{
 			Report.Results[Plan.Steps[at].Origin] = AssetStepResult_E::Ran;
 			Report.bChangedDisk = true;
 			++Report.StepsRun;
 		}
 	}
-	Report.bRefusedByVcs = Report.bRefusedByVcs || refusal.Error != EVcsError::None;
+
+	Report.bRefusedByVcs = Report.bRefusedByVcs || (refusal.Error != EVcsError::None && !bStopped);
 	return refusal;
 }
 
@@ -1421,7 +1625,7 @@ SVcsResult CAssetWriter::ExecuteWrite (SPlan& Plan, size_t Index, bool bReplay, 
 		const FileContent_E prior = Plan.Hashes.Compare(planned.From, step.PriorHash, &replaced);
 		if (prior == FileContent_E::Unreadable)
 		{
-			return MakeUnreadableTarget(step);
+			return MakeUnreadableTarget(step, planned.From);
 		}
 		reason = prior == FileContent_E::Same ? FString() : FString(kSavedSince);
 	}
@@ -1486,11 +1690,10 @@ SVcsResult CAssetWriter::ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, S
 	const SAssetOpStep& step = Plan.Entry.Op.Steps[Index];
 	const SPlan::SStep& planned = Plan.Steps[Index];
 	const std::filesystem::path temp = GetCopyTempPath(planned.To, Plan.Entry.Op.Id, Index);
-	const auto unreadable = [&step]
+	const auto unreadable = [&]
 	{
-		return Failure(FString::Format(
-			"cannot copy to '{}': what is there cannot be read, or another program is writing it",
-			ToDisplayText(step.ToPath)));
+		return Failure(
+			FString::Format("cannot copy to '{}': {}", ToDisplayText(step.ToPath), DescribeUnreadable(planned.To)));
 	};
 
 	if (bReplay)
@@ -1595,6 +1798,7 @@ void CAssetWriter::TrashMetaOfSkippedCopy (SPlan& Plan, size_t Index, SAssetWrit
 		log::Warning(log::Assets, "The operation '{}': {}", Plan.Entry.Op.Verb, Report.Whys.back());
 		return;
 	}
+	Plan.Watch->Forget(found->second);
 	Report.Whys.push_back(FString::Format(
 		"'{}' was deleted again: the file that it was made for was not copied", ToDisplayText(metaPath)));
 	Report.Results[planned.Origin] = AssetStepResult_E::Skipped;
@@ -1727,12 +1931,13 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 		if (contents.Unfinished.has_value())
 		{
 			SAssetWriteReport rolled;
-			if (!RollForward(rolled, &error))
+			if (!FinishByItself(rolled, &error))
 			{
 				OutReport.WhyUnfinished = error;
+				OutReport.bAsksPerson = rolled.bAsksPerson;
 				return Failure(FString::Format(
-					"the earlier operation '{}' has to be finished or abandoned first, and it cannot be finished now: {}",
-					contents.Unfinished->Op.Verb, error));
+					"{} has to be finished or abandoned first{}: {}", DescribeOp(contents.Unfinished->Op),
+					rolled.bAsksPerson ? "" : ", and it cannot be finished now", error));
 			}
 			const bool bChanged = rolled.bChangedDisk;
 			OutReport.Rolled =
@@ -1844,6 +2049,121 @@ bool CAssetWriter::RollForward (FString* OutError)
 
 bool CAssetWriter::RollForward (SAssetWriteReport& OutReport, FString* OutError)
 {
+	return FinishLogged(true, ~0u, {}, OutReport, OutError);
+}
+
+bool CAssetWriter::FinishByItself (
+	SAssetWriteReport& OutReport,
+	FString* OutError,
+	uint32 LongestWaitMs,
+	const std::function<void(const SAssetOp&)>& OnBegin)
+{
+	return FinishLogged(false, LongestWaitMs, OnBegin, OutReport, OutError);
+}
+
+/**
+ * Of the steps of Op that were done, by Done, one that is undone now, in words: what it took away is back, or what it made is
+ * gone. Before all others one whose file is nowhere but in the undo folder, also where nothing was noted: whoever ends the op
+ * has to know that. Empty for none. A file that somebody has written into since, or made under a name that the op has left, is
+ * neither: the op's work is still there.
+ */
+FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool>& Done) const
+{
+	FileHashes_T hashes;
+	const auto holds = [&hashes] (const std::filesystem::path& Path, const hash::SContentHash& Hash)
+	{
+		return Hash.IsValid() && hashes.Compare(Path, Hash) == FileContent_E::Same;
+	};
+	const std::filesystem::path undoFolder = GetUndoFolder(Desc.OwnerRoot, Op.Id);
+	for (size_t index = 0u; index < Op.Steps.size() && HasFolder(undoFolder); ++index)
+	{
+		const SAssetOpStep& step = Op.Steps[index];
+		std::filesystem::path path;
+		std::filesystem::path to;
+		IVcsProvider* provider = nullptr;
+		if (step.Kind == EAssetOpStep::Move && Resolve(step.Path, path, provider) && Resolve(step.ToPath, to, provider)
+			&& !Exists(to) && !Exists(path) && Exists(GetSecondNamePath(undoFolder, index)))
+		{
+			return "files that it had moved are gone, and \"Retry\" brings back those that are nowhere else";
+		}
+	}
+	for (size_t index = 0u; index < Op.Steps.size() && index < Done.size(); ++index)
+	{
+		const SAssetOpStep& step = Op.Steps[index];
+		std::filesystem::path path;
+		std::filesystem::path to;
+		IVcsProvider* provider = nullptr;
+		const bool bTwo = step.Kind == EAssetOpStep::Move || step.Kind == EAssetOpStep::CopyFile;
+		if (!Done[index] || (step.Kind != EAssetOpStep::CopyFile && !Resolve(step.Path, path, provider))
+			|| (bTwo && !Resolve(step.ToPath, to, provider)))
+		{
+			continue;
+		}
+		switch (step.Kind)
+		{
+			case EAssetOpStep::Move:
+				if (IsCaseOnly(step.Path, step.ToPath)
+					? IsSpelledOnDisk(path)
+					: Exists(path) && (!Exists(to) || holds(path, step.Hash)))
+				{
+					return "the files that it had moved are back at their old place";
+				}
+				if (!Exists(to))
+				{
+					return "files that it had moved are gone";
+				}
+				break;
+			case EAssetOpStep::WriteFile:
+			case EAssetOpStep::CopyFile:
+			{
+				const std::filesystem::path& target = bTwo ? to : path;
+				if (!Exists(target))
+				{
+					return "files that it had written are gone";
+				}
+				const hash::SContentHash written = bTwo ? step.Hash : hash::HashContent(step.Bytes);
+				if (step.Prior == EAssetOpPrior::Holds && step.PriorHash != written && holds(target, step.PriorHash))
+				{
+					return "the files that it had written are as they were before";
+				}
+				break;
+			}
+			case EAssetOpStep::Trash:
+				if (Exists(path) && (!step.Hash.IsValid() || holds(path, step.Hash)))
+				{
+					return "the files that it had deleted are back";
+				}
+				break;
+			case EAssetOpStep::MakeFolder:
+			case EAssetOpStep::RemoveEmptyFolder: break;
+		}
+	}
+	return {};
+}
+
+FString CAssetWriter::GetWhyItWaits (SAssetOp* OutOp) const
+{
+	SOpJournalContents contents;
+	if (!ReadOpJournal(Journal.GetPath(), contents) || !contents.Unfinished.has_value())
+	{
+		return {};
+	}
+	FString why =
+		!contents.Held.IsEmpty() ? std::move(contents.Held) : DescribeUndone(contents.Unfinished->Op, contents.Done);
+	if (OutOp != nullptr)
+	{
+		*OutOp = std::move(contents.Unfinished->Op);
+	}
+	return why;
+}
+
+bool CAssetWriter::FinishLogged (
+	bool bAsked,
+	uint32 LongestWaitMs,
+	const std::function<void(const SAssetOp&)>& OnBegin,
+	SAssetWriteReport& OutReport,
+	FString* OutError)
+{
 	OutReport = SAssetWriteReport();
 	SOpJournalContents contents;
 	if (!ReadOpJournal(Journal.GetPath(), contents, OutError))
@@ -1869,17 +2189,47 @@ bool CAssetWriter::RollForward (SAssetWriteReport& OutReport, FString* OutError)
 		}
 		return false;
 	}
+	if (!bAsked)
+	{
+		// What is gone is not put back here. A command of the VCS may have taken it, or a person who has tidied up, and nobody
+		// can tell the one from the other: every start and every op that wants to write comes here, and would bring it back.
+		FString why = !contents.Held.IsEmpty() ? contents.Held : DescribeUndone(entry.Op, contents.Done);
+		if (!why.IsEmpty())
+		{
+			OutReport.bLeftUnfinished = true;
+			OutReport.bAsksPerson = true;
+			OutReport.WhyUnfinished = why;
+			if (OutError != nullptr)
+			{
+				*OutError = std::move(why);
+			}
+			return false;
+		}
+	}
+	if (OnBegin)
+	{
+		OnBegin(entry.Op);
+	}
 
 	SPlan plan;
 	SVcsResult result = Prepare(entry.Op, true, plan, OutReport);
 	plan.Entry.AddFiles = entry.AddFiles;
+	plan.bLooked = contents.bLooked;
 	if (result.Error == EVcsError::None)
 	{
 		result = CheckOutPlanned(plan, OutReport);
 	}
+	if (FString error;
+		result.Error == EVcsError::None && contents.bLooked && !Journal.Hold(entry.Op.Id, contents.Held, false, &error))
+	{
+		// From here on files move again, and a process that ends has not looked for them.
+		result = Failure(FString::Format(
+			"cannot write the operation journal '{}': {}", ToDisplayText(FString::FromPath(Journal.GetPath())),
+			ToDisplayText(error)));
+	}
 	if (result.Error == EVcsError::None)
 	{
-		result = Execute(plan, true, OutReport);
+		result = Execute(plan, true, OutReport, LongestWaitMs);
 	}
 	if (result.Error != EVcsError::None)
 	{
@@ -1926,6 +2276,15 @@ bool CAssetWriter::Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutRepo
 	{
 		return fail(FString::Format(
 			"an operation in '{}' is unfinished, and only the holder of the writer lock ends it", journal));
+	}
+	// While the journal has the op: a later start empties the folder that they are in. Only of an op that stopped while the VCS
+	// was at work, which may have taken more since than the person was told. Of any other one the person knows what is gone.
+	if (FString why = contents.Unfinished.has_value() && !contents.Held.IsEmpty() && !contents.bLooked
+		? PutBackLost(contents.Unfinished->Op, contents.Done)
+		: FString();
+		!why.IsEmpty())
+	{
+		return fail(std::move(why));
 	}
 	if (!Journal.Clear(&error))
 	{

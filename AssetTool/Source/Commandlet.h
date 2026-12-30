@@ -261,6 +261,9 @@ int32 RunDump (CCommandletContext& Context);
 // MetaCommandlets.cpp: the meta verbs (design §13.2, §14.8, M4): validate, fix, new-meta, migrate, resave.
 int32 RunValidate (CCommandletContext& Context);
 int32 RunFix (CCommandletContext& Context);
+// Of an unfinished operation in the run's own root that a person has to decide about: which one it is, why, and the ways on.
+// Empty: there is none.
+[[nodiscard]] FString DescribeWaitingOperation (const CCommandletContext& Context);
 int32 RunNewMeta (CCommandletContext& Context);
 int32 RunMigrate (CCommandletContext& Context);
 int32 RunResave (CCommandletContext& Context);

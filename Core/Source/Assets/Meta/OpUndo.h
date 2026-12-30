@@ -25,8 +25,20 @@
  * step finds out. A step that copies from a kept file names it by its place in the owner root (GetKeptFilePath), so an undo
  * that was left unfinished is finished also where the project folder has been moved to since.
  *
- * The folder of an op that the journal holds unfinished stays; all others go when the owner of the root starts or ends
- * (CAssetRepairs), since the history of commands ends with the process.
+ * Every file that an op moves has a second name there as well, `second-<step>`, before it moves, and a copy
+ * has one once it is made: a command of the version control system that runs beside the op may take such a file away without
+ * having it, and then it gets its place back from there (OpWatch.h). Only under a provider that tells of its system, git's,
+ * and where the file system has second names: a file is never copied for it, and one that cannot have one moves all the same.
+ * What that changes:
+ * - A move makes a folder here too. Its undo reads nothing from it.
+ * - The file is one, whatever its names: a program that writes into it in place writes under both.
+ * - A file that is deleted later keeps its space on the disk until the folder goes, as one that is kept for an undo does.
+ * - No kept file has such a name (IsKeptFile), so no op copies from it, and KeepForUndo, which empties the folder of an op
+ *   that is about to begin, refuses nothing for its sake.
+ *
+ * The folder of an op that the journal holds unfinished stays, that of an op which nobody can undo goes at its end
+ * (RunAssetOp), and all others go when the owner of the root starts or ends (CAssetRepairs), since the history of commands
+ * ends with the process.
  */
 namespace frt::assets
 {
@@ -34,7 +46,7 @@ class CMountTable;
 class CRegistryView;
 struct SAssetWriteReport;
 
-// Where the op Id of the root's writer keeps what it replaces and trashes.
+// Where the op Id of the root's writer keeps what it replaces and trashes, and the second names of what it moves.
 [[nodiscard]] FRT_CORE_API std::filesystem::path GetUndoFolder (
 	const std::filesystem::path& OwnerRoot,
 	const SGuid& Id);
@@ -48,8 +60,8 @@ struct SAssetWriteReport;
 // Whether Path, a CopyFile's, names a kept file so.
 [[nodiscard]] FRT_CORE_API bool IsKeptFile (FStringView Path);
 
-// Fills UndoFolder, before Op starts, with the files as they are that Op replaces or trashes. An op without one makes no
-// folder. False with the reason when one cannot be kept (a copy does not fit on the volume), or when Op deletes more files
+// Fills UndoFolder, before Op starts, with the files as they are that Op replaces or trashes; for an op without one it makes
+// no folder. False with the reason when one cannot be kept (a copy does not fit on the volume), or when Op deletes more files
 // than the journal takes for the undo that makes them again (FitsOpJournal): Op is not to run then, and the folder is gone
 // again. On a worker: where the file system has no second names it copies.
 FRT_CORE_API bool KeepForUndo (

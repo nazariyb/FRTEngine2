@@ -22,6 +22,8 @@ namespace
 constexpr uint8 BeginKind = 'B';
 constexpr uint8 StepKind = 'S';
 constexpr uint8 EndKind = 'E';
+constexpr uint8 kHoldKind = 'H';
+constexpr uint8 kDoneKind = 'D';
 constexpr uint8 PayloadFormat = 3u;
 constexpr uint8 PayloadFormatNoPrior = 1u;
 constexpr uint8 kPayloadFormatNoFolders = 2u;
@@ -191,6 +193,74 @@ std::optional<SGuid> DecodeEnd (std::span<const uint8> Payload)
 	return id;
 }
 
+
+// Hold: format, op id, the reason, whether what is missing had been looked for.
+struct HoldNote_D
+{
+	FString Why;
+	bool bLooked = false;
+};
+
+
+std::vector<uint8> EncodeHoldPayload (const SGuid& OpId, FStringView Why, bool bLooked)
+{
+	std::vector<uint8> payload;
+	payload.push_back(PayloadFormat);
+	AppendGuid(payload, OpId);
+	binary::AppendText(payload, Why);
+	payload.push_back(bLooked ? 1u : 0u);
+	return payload;
+}
+
+std::optional<HoldNote_D> DecodeHold (std::span<const uint8> Payload, const SGuid& OpId)
+{
+	binary::CByteReader reader(Payload);
+	SGuid id;
+	HoldNote_D note;
+	uint8 looked = 0u;
+	if (!ReadFormat(reader) || !ReadGuid(reader, id) || id != OpId || !reader.ReadText(note.Why)
+		|| !reader.ReadU8(looked) || looked > 1u || !reader.IsAtEnd())
+	{
+		return std::nullopt;
+	}
+	note.bLooked = looked != 0u;
+	return note;
+}
+
+
+// Note: format, op id, the step's number, whether it is done.
+struct StepNote_D
+{
+	uint64 Step = 0u;
+	bool bDone = false;
+};
+
+
+std::vector<uint8> EncodeNotePayload (const SGuid& OpId, const StepNote_D& Note)
+{
+	std::vector<uint8> payload;
+	payload.push_back(PayloadFormat);
+	AppendGuid(payload, OpId);
+	binary::AppendVarint(payload, Note.Step);
+	payload.push_back(Note.bDone ? 1u : 0u);
+	return payload;
+}
+
+std::optional<StepNote_D> DecodeNote (std::span<const uint8> Payload, const SGuid& OpId)
+{
+	binary::CByteReader reader(Payload);
+	SGuid id;
+	StepNote_D note;
+	uint8 done = 0u;
+	if (!ReadFormat(reader) || !ReadGuid(reader, id) || id != OpId || !reader.ReadVarint(note.Step)
+		|| !reader.ReadU8(done) || done > 1u || !reader.IsAtEnd())
+	{
+		return std::nullopt;
+	}
+	note.bDone = done != 0u;
+	return note;
+}
+
 /**
  * The Begin frame and the step frames into Out. False, with Out partial, when a payload is past what a reader takes: such
  * a frame would read back as a torn tail, so the op that Begin reported durable would be dropped.
@@ -291,7 +361,8 @@ std::vector<uint8> EncodeOpJournalEnd (const SGuid& OpId)
  * there: the log is appended by one writer, so a bad frame at its end is the torn tail of a crash, and an op whose
  * steps were not all logged had not started touching the disk. A whole frame of a format this build does not know is no such
  * tail but a newer engine's operation, which only that engine can finish. Nor is a frame that does not read while a later
- * one does: a crash tears off the end.
+ * one does: a crash tears off the end. Behind the last step there are only notes, and one that a power cut has taken away
+ * is passed over.
  */
 bool ReadOpJournal (const std::filesystem::path& File, SOpJournalContents& Out, FString* OutError)
 {
@@ -313,6 +384,13 @@ bool ReadOpJournal (const std::filesystem::path& File, SOpJournalContents& Out, 
 	while (offset < bytes->size())
 	{
 		const std::optional<record_frames::SFrame> frame = record_frames::ReadFrame(*bytes, offset);
+		const bool bWholeOp = open.has_value() && open->Entry.Op.Steps.size() == open->StepCount;
+		if (!frame.has_value() && bWholeOp)
+		{
+			offset = record_frames::FindNextMagic(*bytes, offset);
+			Out.bDroppedTail = true;
+			continue;
+		}
 		if (!frame.has_value() && HasWholeFrameAfter(*bytes, offset))
 		{
 			Out = SOpJournalContents();
@@ -352,6 +430,9 @@ bool ReadOpJournal (const std::filesystem::path& File, SOpJournalContents& Out, 
 		if (frame->Kind == BeginKind)
 		{
 			open = DecodeBegin(frame->Payload);
+			Out.Held.Clear();
+			Out.bLooked = false;
+			Out.Done.clear();
 			bShaped = open.has_value();
 		}
 		else if (frame->Kind == StepKind && open.has_value() && open->Entry.Op.Steps.size() < open->StepCount)
@@ -364,12 +445,35 @@ bool ReadOpJournal (const std::filesystem::path& File, SOpJournalContents& Out, 
 				bShaped = true;
 			}
 		}
+		else if (frame->Kind == kHoldKind && bWholeOp)
+		{
+			std::optional<HoldNote_D> note = DecodeHold(frame->Payload, open->Entry.Op.Id);
+			bShaped = note.has_value();
+			if (bShaped)
+			{
+				Out.Held = std::move(note->Why);
+				Out.bLooked = note->bLooked;
+			}
+		}
+		else if (frame->Kind == kDoneKind && bWholeOp)
+		{
+			const std::optional<StepNote_D> note = DecodeNote(frame->Payload, open->Entry.Op.Id);
+			bShaped = note.has_value() && note->Step < open->StepCount;
+			if (bShaped)
+			{
+				Out.Done.resize(open->StepCount, false);
+				Out.Done[note->Step] = note->bDone;
+			}
+		}
 		else if (frame->Kind == EndKind && open.has_value())
 		{
 			const std::optional<SGuid> id = DecodeEnd(frame->Payload);
 			if (id.has_value() && *id == open->Entry.Op.Id)
 			{
 				open.reset();
+				Out.Held.Clear();
+				Out.bLooked = false;
+				Out.Done.clear();
 				bShaped = true;
 			}
 		}
@@ -380,7 +484,7 @@ bool ReadOpJournal (const std::filesystem::path& File, SOpJournalContents& Out, 
 		offset += frame->Size;
 	}
 
-	Out.bDroppedTail = offset < bytes->size();
+	Out.bDroppedTail = Out.bDroppedTail || offset < bytes->size();
 	if (open.has_value())
 	{
 		if (open->Entry.Op.Steps.size() == open->StepCount)
@@ -414,18 +518,28 @@ bool COpJournal::Begin (const SOpJournalEntry& Entry, FString* OutError)
 	return Writer.Append(bytes, OutError) && Writer.Flush(OutError);
 }
 
+bool COpJournal::AppendNote (std::span<const uint8> Frame, FString* OutError)
+{
+	return (Writer.IsOpen() || Writer.Open(File, true, OutError)) && Writer.Append(Frame, OutError);
+}
+
+bool COpJournal::Note (const SGuid& OpId, size_t Step, bool bDone, FString* OutError)
+{
+	std::vector<uint8> bytes;
+	record_frames::AppendFrame(bytes, kDoneKind, EncodeNotePayload(OpId, { Step, bDone }));
+	return AppendNote(bytes, OutError);
+}
+
+bool COpJournal::Hold (const SGuid& OpId, FStringView Why, bool bLooked, FString* OutError)
+{
+	std::vector<uint8> bytes;
+	record_frames::AppendFrame(bytes, kHoldKind, EncodeHoldPayload(OpId, Why, bLooked));
+	return AppendNote(bytes, OutError) && Writer.Flush(OutError);
+}
+
 bool COpJournal::End (const SGuid& OpId, FString* OutError)
 {
-	if (!Writer.IsOpen() && !Writer.Open(File, true, OutError))
-	{
-		return false;
-	}
-	const std::vector<uint8> bytes = EncodeOpJournalEnd(OpId);
-	if (!Writer.Append(bytes, OutError) || !Writer.Flush(OutError))
-	{
-		return false;
-	}
-	return Clear(OutError);
+	return AppendNote(EncodeOpJournalEnd(OpId), OutError) && Writer.Flush(OutError) && Clear(OutError);
 }
 
 bool COpJournal::Clear (FString* OutError)

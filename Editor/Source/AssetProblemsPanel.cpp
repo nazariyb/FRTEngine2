@@ -175,6 +175,10 @@ void PushId (FStringView Text)
 {
 	const SDiagnostic& problem = Entry.Problem;
 	const FString text = unicode::ToDisplayText(assets::GetProblemText(Entry));
+	if (Entry.Origin == assets::ProblemOrigin_E::Operation)
+	{
+		return FString(text.View().SplitFirst(". ").Left);   // it is the short one, and the tooltip has them all
+	}
 	if (!Entry.Cause.IsEmpty())
 	{
 		return unicode::ToDisplayText(Entry.Asset);   // the header says what they have in common
@@ -1131,7 +1135,8 @@ void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Inde
 	{
 		return entry.Cause.IsEmpty() || Fix.Kind != assets::EProblemFixKind::Locate;
 	};
-	float buttons = GetButtonWidth("Go to");
+	const bool bGoesTo = entry.Origin != assets::ProblemOrigin_E::Operation;   // it is about no asset
+	float buttons = bGoesTo ? GetButtonWidth("Go to") : 0.0f;
 	if (bFixing)
 	{
 		buttons += GetTextWidth("fixing...") + style.ItemSpacing.x;
@@ -1176,6 +1181,10 @@ void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Inde
 					ImGui::PopID();
 				}
 			}
+		}
+		if (!bGoesTo)
+		{
+			return;
 		}
 		ImGui::SameLine();
 		if (ImGui::SmallButton("Go to"))

@@ -20,6 +20,7 @@
 // and a copy of it in a scratch engine checkout for /Engine. Release builds no AssetTool: skipped there.
 #include <gtest/gtest.h>
 
+#include "Assets/Meta/AssetWriterTestUtils.h"
 #include "Assets/Meta/MigrationsTestUtils.h"
 #include "Assets/Registry/ToolRecordTestSupport.h"
 #include "Assets/Rules/RulesTestUtils.h"
@@ -56,6 +57,7 @@
 #include "Assets/Cook/Cooker.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Io/DdcChunkSource.h"
+#include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/Validation.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Pipeline/ImporterTable.h"
@@ -2410,6 +2412,120 @@ TEST_F(AssetToolRegistryTest, FixSaysOfARepairThatStoppedHalfwayThatTheNextRunFi
 	const test::SProcessResult finished = RunOnProject({ "fix" });
 	EXPECT_EQ(finished.ExitCode, 0) << finished.Output.CStr() << finished.Errors.CStr();
 	EXPECT_TRUE(isWritten(1u)) << finished.Output.CStr();
+}
+
+// A verb that was killed in the middle of a move, and the next one: it says what it finishes, and finishes it. Once somebody
+// has put the files back, by `git reset --hard` for one, a person decides: every verb says so, validate and the hook's run
+// of it end with 1, and fix --retry and fix --abandon are the two ways on.
+TEST_F(AssetToolRegistryTest, AnOperationThatWasInterruptedIsFinishedOnlyWhileNobodyHasPutItsFilesBack)
+{
+	const std::filesystem::path content = ProjectDir / "Content";
+	static constexpr FStringLiteral kFiles[] = { "a.png", "a.png.meta", "b.png", "b.png.meta" };
+	WritePng(content / "Loose" / "a.png", 65u);
+	WritePng(content / "Loose" / "b.png", 66u);
+	WriteText(content / "Loose" / "a.png.meta", "FormatVersion: 1\nGuid: a14c516d7e8f40918c2d3e4f50617283\n");
+	WriteText(content / "Loose" / "b.png.meta", "FormatVersion: 1\nGuid: b14c516d7e8f40918c2d3e4f50617283\n");
+	const auto count = [&content] (FStringView Folder)
+	{
+		return std::ranges::count_if(
+			kFiles,
+			[&] (FStringView File) { return std::filesystem::exists(content / Folder.ToPath() / File.ToPath()); });
+	};
+	const assets::CMountTable mounts = test::meta::ResolveMounts(
+		paths::GetEngineDir(), paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(), ProjectDir);
+	const auto interrupt = [&]
+	{
+		std::error_code ec;
+		std::filesystem::remove(content / "Stock", ec);   // a folder that is there is no step
+		std::vector<assets::SAssetOpStep> steps = {
+			test::meta::PathStep(assets::EAssetOpStep::MakeFolder, "/Project/Stock")
+		};
+		for (const FStringView file : kFiles)
+		{
+			steps.push_back(test::meta::FileStep(
+				assets::EAssetOpStep::Move, FString::Format("/Project/Loose/{}", file),
+				platform::ReadFileText(content / "Loose" / file.ToPath()).value_or(FString()),
+				FString::Format("/Project/Stock/{}", file)));
+		}
+		steps.push_back(test::meta::PathStep(assets::EAssetOpStep::RemoveEmptyFolder, "/Project/Loose"));
+		assets::SAssetWriterDesc desc;
+		desc.Mounts = &mounts;
+		desc.OwnerRoot = ProjectDir;
+		desc.bHoldsLock = true;
+		assets::CAssetWriter writer(std::move(desc));
+		writer.SetStopAfterStepForTest(3u);   // the folder, a.png and its meta
+		EXPECT_NE(writer.Run(test::meta::MakeOp(std::move(steps))).Error, assets::EVcsError::None);
+		EXPECT_EQ(count("Stock"), 2);
+	};
+	const auto putBack = [&content] (FStringView File)
+	{
+		std::error_code ec;
+		std::filesystem::rename(content / "Stock" / File.ToPath(), content / "Loose" / File.ToPath(), ec);
+		EXPECT_FALSE(ec) << ec.message();
+	};
+	constexpr FStringLiteral kWhat = "the move of /Project/Loose to /Project/Stock (4 files)";
+
+	interrupt();
+	const test::SProcessResult finished = RunOnProject({ "validate" });
+	EXPECT_EQ(finished.ExitCode, 0) << finished.Output.CStr() << finished.Errors.CStr();
+	EXPECT_TRUE(finished.Errors.Contains(FString::Format("Finishing {} that an earlier run left unfinished", kWhat)))
+		<< finished.Errors.CStr();
+	EXPECT_EQ(count("Stock"), 4);
+
+	platform::MakeFolder(content / "Loose");
+	for (const FStringView file : kFiles)
+	{
+		putBack(file);
+	}
+	interrupt();
+	putBack("a.png");
+	putBack("a.png.meta");
+	const auto expectWaits = [&] (const std::vector<FString>& Arguments, int32 ExitCode)
+	{
+		SCOPED_TRACE(Arguments.back().CStr());
+		const test::SProcessResult result = RunOnProject(Arguments);
+		const FString said = result.Output + result.Errors;
+		EXPECT_EQ(result.ExitCode, ExitCode) << said.CStr();
+		EXPECT_TRUE(said.Contains(
+			"The move of /Project/Loose to /Project/Stock (4 files) is not finished: the files that it had moved are back at "
+			"their old place."))
+			<< said.CStr();
+		EXPECT_TRUE(said.Contains("\"assets fix --retry\"")) << said.CStr();
+		EXPECT_TRUE(said.Contains("\"assets fix --abandon\"")) << said.CStr();
+		EXPECT_FALSE(said.Contains("finishes it")) << said.CStr();
+		EXPECT_FALSE(said.Contains("Finishing")) << said.CStr();
+		EXPECT_EQ(count("Loose"), 4);
+	};
+	expectWaits({ "validate" }, 1);
+	expectWaits({ "validate", "--staged", "--quick", "--ci" }, 1);
+	expectWaits({ "fix" }, 1);
+	expectWaits({ "scan" }, 0);
+
+	EXPECT_EQ(RunOnProject({ "fix", "--retry", "--abandon" }).ExitCode, 2);
+	EXPECT_EQ(RunOnProject({ "fix", "--abandon", "/Project/Loose" }).ExitCode, 2);
+	EXPECT_EQ(RunOnProject({ "fix", "--retry", "--ci" }).ExitCode, 2);
+	EXPECT_EQ(count("Loose"), 4);
+
+	const test::SProcessResult abandoned = RunOnProject({ "fix", "--abandon" });
+	EXPECT_EQ(abandoned.ExitCode, 0) << abandoned.Output.CStr() << abandoned.Errors.CStr();
+	EXPECT_TRUE(abandoned.Output.Contains(FString::Format("Abandoned {}: every file stays as it is", kWhat)))
+		<< abandoned.Output.CStr();
+	EXPECT_EQ(count("Loose"), 4);
+	const test::SProcessResult none = RunOnProject({ "fix", "--retry" });
+	EXPECT_EQ(none.ExitCode, 0) << none.Errors.CStr();
+	EXPECT_TRUE(none.Output.Contains("Nothing is unfinished in /Project")) << none.Output.CStr();
+
+	interrupt();
+	putBack("a.png");
+	putBack("a.png.meta");
+	const test::SProcessResult retried = RunOnProject({ "fix", "--retry", "--json" });
+	EXPECT_EQ(retried.ExitCode, 0) << retried.Output.CStr() << retried.Errors.CStr();
+	const std::vector<reflect::CDataTree> lines = ParseJsonLines(retried.Output);
+	ASSERT_EQ(lines.size(), 1u) << retried.Output.CStr();
+	EXPECT_EQ(JsonText(lines[0], "outcome"), "finished");
+	EXPECT_EQ(JsonText(lines[0], "operation"), kWhat);
+	EXPECT_EQ(count("Stock"), 4);
+	EXPECT_EQ(RunOnProject({ "validate" }).ExitCode, 0);
 }
 
 // validate --staged, the pre-commit hook's check 6, over what a commit stages outside every mount's content, which the

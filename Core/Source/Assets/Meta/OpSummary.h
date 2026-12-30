@@ -1,0 +1,51 @@
+#pragma once
+
+#include <vector>
+
+#include "Core.h"
+#include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/OpJournal.h"
+#include "Containers/String.h"
+#include "Diagnostics/Diagnostics.h"
+
+
+/**
+ * What a planned operation does, in the words of a person who has only the journal of it: the command that it came from is not
+ * known there. A move or a deletion of one asset, of a folder, or of several things from one folder names them; of anything
+ * else it says the operation's own verb.
+ */
+namespace frt::assets
+{
+// For the middle of a sentence: "the move of /Project/Bulk to /Project/Stock (400 files)".
+[[nodiscard]] FRT_CORE_API FString DescribeOp (const SAssetOp& Op);
+
+// As the undo history names a command: "Rename Bulk to Stock (400 files)".
+[[nodiscard]] FRT_CORE_API FString DescribeOpAsCommand (const SAssetOp& Op);
+
+// For a line of its own: "The move of /Project/Bulk to /Project/Stock (400 files) is not finished: <Why>. ...", with the ways
+// on that a person has, in the editor and by the verbs.
+[[nodiscard]] FRT_CORE_API FString DescribeWaitingOp (const SAssetOp& Op, FStringView Why);
+// The same for the Asset problems panel, whose buttons need no introduction. Its first sentence, "Git changed files of a move",
+// is all that a row of a narrow panel has room for.
+[[nodiscard]] FRT_CORE_API FString DescribeWaitingOpInPanel (const SAssetOp& Op, FStringView Why);
+
+
+// What became of the files of an op that its VCS has stopped; metas are files too.
+struct VcsStop_D
+{
+	FString Vcs;              // "Git"
+	bool bChanged = false;    // it changed files of the op; else it was at work for longer than anybody waits
+	std::vector<bool> Done;   // by step: its work is there now
+	size_t PutBack = 0u;      // files that the VCS had taken away and that the op has put back
+	size_t PutAway = 0u;      // that the VCS has
+	size_t Gone = 0u;         // that nobody has
+};
+
+
+// Why Op waits then: "Git changed files while they were being moved. 149 of 400 files are in RockX, 5 that Git had removed were
+// put back".
+[[nodiscard]] FRT_CORE_API FString DescribeStoppedOp (const SAssetOp& Op, const VcsStop_D& Stop);
+// What to tell whoever gave the command of an op that waits for a person (bAsksPerson): why, what the two ways on are, and
+// each file that the VCS took away, by its mount path.
+[[nodiscard]] FRT_CORE_API std::vector<SDiagnostic> ListStoppedOp (const SAssetWriteReport& Report);
+}

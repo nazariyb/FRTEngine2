@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -85,6 +86,22 @@
  * A step that fails before anything changed gives the op up (the log is emptied, a folder it made is removed again); one that
  * fails after leaves the op in the log, and RollForward finishes it, through the provider as well, or Abandon ends it.
  *
+ * Beside a version control system: somebody may run a command of it at any time, and `git stash -u` takes away every file that
+ * git does not know, also one that the op has brought to its new place since git listed them. So before each file the op looks
+ * at what the provider says of its system (IVcsProvider::Look, OpWatch.h):
+ * - it is at work: the op waits until it is done, on this thread, for as long as the provider gives (GetPatienceMs);
+ * - it is done and the op's files are as the op left them: the op goes on without a word;
+ * - it has changed them: the op stops where it is. It moves nothing back, since the files that are at their new places are
+ *   not what the VCS counts on, one way or the other. The log says that it stopped so (COpJournal::Hold): no start and no
+ *   later Run finishes it by itself, only RollForward and Abandon, when a person asks for them.
+ * No file is lost to it: what the op had moved, and the VCS took away without having it, is put back at its new place from
+ * the second name that it has in the op's undo folder (OpUndo.h). That is looked at when the op stops, and behind its last
+ * step, or the last one that went back, when the VCS has written anything since a second before the first one. Another file in
+ * the place of the op's is a save, where no command was seen that puts files away. A move that fails beside such a command is
+ * tried again, twice at most; one that fails for any other reason goes back, as ever.
+ * Later, files are put back only when a person asks: by RollForward, and by Abandon of an op that stopped while the VCS was at
+ * work. No start and no other op does it, since whatever is gone by then a person may have taken away.
+ *
  * Edit [31]'s TakeOwnership(Root) (the Owner.lock, then RollForward, shared by CEngine and AssetTool) is F4's, which wires
  * the hosts; since Run settles the journal itself, it is what lets a host finish an op at start-up rather than at its
  * first write, not a condition of safety.
@@ -126,6 +143,10 @@ struct SAssetWriteReport
 	bool bRefusedByVcs = false;     // a provider refused a call (VCS002); with bChangedDisk false nothing was written
 	bool bChangedDisk = false;      // a step changed a file
 	bool bLeftUnfinished = false;   // the op stays in the journal, for RollForward
+	// Nothing finishes the op that the journal holds by itself: a person has to say whether it goes on or ends.
+	bool bAsksPerson = false;
+	bool bStoppedByVcs = false;   // its VCS got in its way: the message of the result says that, and where the files are
+	uint32 WaitedMs = 0u;         // for commands of the VCS
 	// Planned against files that have changed since: plan it again from what is there now. bChangedDisk says whether other
 	// steps wrote; a step that was skipped, on a first run or a replay, left its file as it was.
 	bool bStale = false;
@@ -137,6 +158,12 @@ struct SAssetWriteReport
 	std::shared_ptr<const RolledOp_D> Rolled;   // Run: that op and what its roll-forward did, whether or not it changed a file
 	// One for each step of the op, in its order: of Run the op it was given, of RollForward and Abandon the one in the log.
 	std::vector<AssetStepResult_E> Results;
+	std::vector<FString> ReadOnly;   // the files that nothing may write, for which the check-out was refused
+	// Of an op that stopped because of its VCS, the mount paths of the files that the VCS had taken away meanwhile: those that
+	// were put back, those that it has, and those that are gone.
+	std::vector<FString> PutBack;
+	std::vector<FString> PutAway;
+	std::vector<FString> Gone;
 	// Why the op that the log holds is not finished: this one (bLeftUnfinished), or, where Run was given another, the earlier
 	// one that it was to finish first. In its own words, without the name of either.
 	FString WhyUnfinished;
@@ -174,6 +201,24 @@ public:
 	// (bStale): a meta a pull or a teammate put there after the crash is theirs. The op is finished all the same.
 	bool RollForward (FString* OutError = nullptr);
 	bool RollForward (SAssetWriteReport& OutReport, FString* OutError = nullptr);
+	/**
+	 * RollForward for whoever was not asked to: a start, and a Run that finds an earlier op. False, with nothing changed, for an
+	 * op that a person has to decide about (bAsksPerson): one that stopped because of its VCS, and one of which a step is
+	 * undone that the log has as done, since then somebody has put the tree back, by `git reset --hard` for one, and to go on
+	 * would undo what he did. The log of an engine that notes no steps says nothing of that, and neither does one that lost its
+	 * last notes in a power cut: such an op is finished. OnBegin: called right before the first step.
+	 * LongestWaitMs: how long commands of the VCS are waited for at most, all in all.
+	 */
+	bool FinishByItself (
+		SAssetWriteReport& OutReport,
+		FString* OutError = nullptr,
+		uint32 LongestWaitMs = ~0u,
+		const std::function<void(const SAssetOp&)>& OnBegin = {});
+	// Why the op that the log holds waits for a person: empty for one that a start finishes, and where there is none. Reads
+	// only, so also without the lock.
+	[[nodiscard]] FString GetWhyItWaits (SAssetOp* OutOp = nullptr) const;
+	// As long as a start waits, which may be on the main thread.
+	static constexpr uint32 kStartWaitMs = 3000u;
 
 	/**
 	 * Ends the op that the log holds unfinished where it stands: the log is emptied, no file is written, moved or trashed, and
@@ -241,7 +286,19 @@ private:
 	[[nodiscard]] SVcsResult Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, SAssetWriteReport& Report) const;
 	[[nodiscard]] SVcsResult CheckNothingStops (const SPlan& Plan, FStringView Verb) const;
 	[[nodiscard]] SVcsResult CheckOutPlanned (const SPlan& Plan, SAssetWriteReport& Report);
-	[[nodiscard]] SVcsResult Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& Report);
+	// RollForward (bAsked) and FinishByItself.
+	bool FinishLogged (
+		bool bAsked,
+		uint32 LongestWaitMs,
+		const std::function<void(const SAssetOp&)>& OnBegin,
+		SAssetWriteReport& OutReport,
+		FString* OutError);
+	[[nodiscard]] FString DescribeUndone (const SAssetOp& Op, const std::vector<bool>& Done) const;
+	[[nodiscard]] SVcsResult Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& Report, uint32 LongestWaitMs = ~0u);
+	[[nodiscard]] SVcsResult StopForVcs (const SPlan& Plan, bool bReplay, bool bMayWait, SAssetWriteReport& Report);
+	// Of an unfinished op that is not gone on with: puts back what it had moved and the VCS took away without having it. Done:
+	// as the log has it, by step. Not empty: why a file of it is still gone.
+	[[nodiscard]] FString PutBackLost (const SAssetOp& Op, const std::vector<bool>& Done) const;
 	[[nodiscard]] SVcsResult ExecuteMovesOrTrashes (
 		SPlan& Plan,
 		size_t Begin,

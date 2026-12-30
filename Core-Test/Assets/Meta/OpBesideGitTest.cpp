@@ -1,0 +1,259 @@
+// An operation of the asset writer beside a command of the real git in the same work tree (AssetWriter.h, "Beside a version
+// control system"): whatever moment `git stash -u` begins at, each of 200 files that nobody has committed is, by its bytes, in
+// the tree or in the stash, once, and `git stash pop` gives back what the stash holds. Skipped without git on PATH.
+#include <gtest/gtest.h>
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <optional>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "AssetWriterTestUtils.h"
+#include "TestCommon.h"
+#include "TestProcess.h"
+#include "Assets/Vcs/GitTestUtils.h"
+
+#include "Assets/Meta/AssetWriter.h"
+#include "Assets/Vcs/GitVcsProvider.h"
+#include "Containers/String.h"
+#include "Platform/FileSystem.h"
+#include "Platform/Platform.h"
+
+using namespace frt;
+using namespace frt::assets;
+using frt::test::meta::CWriterTree;
+using frt::test::meta::FileStep;
+using frt::test::meta::MakeOp;
+
+
+namespace
+{
+constexpr uint32 kFiles = 200u;
+
+FString GetText (uint32 File)
+{
+	return FString::Format("вміст {}\n", File);
+}
+
+FString GetName (uint32 File)
+{
+	return FString::Format("Файл {:03}.txt", File);
+}
+
+
+// A project in a repository of its own with one commit, and kFiles files in /Project/Bulk that git does not know.
+class RepositoryTree_T
+{
+public:
+	RepositoryTree_T (const std::filesystem::path& InGit, FStringView Name)
+		: Git(InGit)
+		, Tree(Name)
+	{
+		EXPECT_EQ(Run({ "init", "-q" }).ExitCode, 0);
+		EXPECT_TRUE(platform::WriteFileText(Tree.Tree.ProjectDir() / ".gitignore", "Local/\n"));
+		Tree.Write("/Project/Знайомий.txt", "відомий\n");
+		EXPECT_EQ(Run({ "add", "--all" }).ExitCode, 0);
+		EXPECT_EQ(Run({ "commit", "-q", "-m", "Base" }).ExitCode, 0);
+		std::error_code ec;
+		std::filesystem::create_directories(Tree.Abs("/Project/Bulk"), ec);
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			Tree.Write(GetPath("Bulk", file), GetText(file));
+		}
+		EXPECT_TRUE(Provider.Detect(FString::FromPath(Tree.Tree.ProjectContent())));
+		Tree.Writer = Tree.MakeWriter(true, &Provider);
+	}
+
+	test::SProcessResult Run (std::vector<FString> Arguments) const
+	{
+		return test::RunGit(Git, Tree.Tree.ProjectDir(), std::move(Arguments));
+	}
+
+	[[nodiscard]] static FString GetPath (FStringView Folder, uint32 File)
+	{
+		return FString::Format("/Project/{}/{}", Folder, GetName(File));
+	}
+
+	[[nodiscard]] static SAssetOp MakeMoves ()
+	{
+		std::vector<SAssetOpStep> steps;
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			steps.push_back(FileStep(EAssetOpStep::Move, GetPath("Bulk", file), GetText(file), GetPath("BulkA", file)));
+		}
+		return MakeOp(std::move(steps));
+	}
+
+	// How often the bytes of each file are in the tree, at the old place or the new one.
+	[[nodiscard]] std::array<uint32, kFiles> CountInTree () const
+	{
+		std::array<uint32, kFiles> counts {};
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			for (const FStringView folder : { "Bulk", "BulkA" })
+			{
+				counts[file] += Tree.Read(GetPath(folder, file)) == GetText(file) ? 1u : 0u;
+			}
+		}
+		return counts;
+	}
+
+	// Of those files that the newest stash holds, by their names: 0 where there is no stash.
+	[[nodiscard]] std::array<uint32, kFiles> CountInStash () const
+	{
+		std::array<uint32, kFiles> counts {};
+		const FString names = Run({ "ls-tree", "-r", "--name-only", "stash^3" }).Output;
+		for (const FStringView name : names.View().Split('\n', EStringSplit::SkipEmpty))
+		{
+			for (uint32 file = 0u; file < kFiles; ++file)
+			{
+				counts[file] += name.TrimEnd().EndsWith(GetName(file)) ? 1u : 0u;
+			}
+		}
+		return counts;
+	}
+
+	std::filesystem::path Git;
+	CWriterTree Tree;
+	CGitVcsProvider Provider;
+};
+
+
+class OpBesideGitTest_T : public ::testing::Test
+{
+protected:
+	virtual void SetUp () override
+	{
+		Git = platform::FindOnPath("git");
+		if (Git.empty())
+		{
+			GTEST_SKIP() << "no git.exe on PATH";
+		}
+	}
+
+	std::filesystem::path Git;
+};
+
+
+// A program that asks git for the status of Repository again and again, without a pause, for as long as this lives.
+class Asking_T
+{
+public:
+	explicit Asking_T (const RepositoryTree_T& Repository)
+		: Thread([this, &Repository] (std::stop_token Stop)
+		{
+			while (!Stop.stop_requested())
+			{
+				(void)Repository.Run({ "status", "--porcelain" });
+				++Asked;
+			}
+		})
+	{
+		(void)test::WaitUntil([this] { return Asked.load() > 0u; });
+	}
+
+private:
+	std::atomic<uint32> Asked = 0u;
+	std::jthread Thread;
+};
+}
+
+
+TEST_F(OpBesideGitTest_T, AProgramThatAsksForTheStatusAllTheTimeStopsNothing)
+{
+	RepositoryTree_T repository(Git, "Питає");
+	const Asking_T asking(repository);
+	SAssetWriteReport report;
+	const auto began = std::chrono::steady_clock::now();
+	const SVcsResult result = repository.Tree.Writer->Run(RepositoryTree_T::MakeMoves(), report);
+	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
+	EXPECT_EQ(report.StepsRun, kFiles);
+	EXPECT_FALSE(repository.Tree.Writer->GetUnfinished().has_value());
+	EXPECT_LT(std::chrono::steady_clock::now() - began, std::chrono::seconds(25)) << "it waits for no patience to end";
+}
+
+TEST_F(OpBesideGitTest_T, AStashBesideAMoveLosesNoFile)
+{
+	// The stash begins when the move is at this file; the first of all: before it, right behind the stash's first lock, where
+	// git lists the files that it will take.
+	const std::pair<uint32, bool> cases[] = {
+		{ 0u, false }, { 1u, false }, { 60u, false }, { kFiles - 1u, false }, { 60u, true }, { kFiles - 1u, true }
+	};
+	for (const auto& [moment, bAsks] : cases)
+	{
+		SCOPED_TRACE(
+			FString::Format("{}{}", moment, bAsks ? ", beside a program that asks for the status" : "").CStr());
+		RepositoryTree_T repository(Git, FString::Format("Поруч {}{}", moment, bAsks ? " питає" : ""));
+		const CWriterTree& tree = repository.Tree;
+		std::optional<Asking_T> asking;
+		if (bAsks)
+		{
+			asking.emplace(repository);
+		}
+		std::atomic<bool> bStashing = false;
+		std::jthread stash([&, moment = moment]
+		{
+			const std::filesystem::path first = tree.Abs(RepositoryTree_T::GetPath("BulkA", moment));
+			if (moment > 0u)
+			{
+				(void)test::WaitUntil([&] { return platform::Stat(first).has_value(); });
+			}
+			bStashing = true;
+			// It may give up, when a file goes between git's look at it and its read: then nothing is taken away.
+			(void)repository.Run({ "stash", "push", "-q", "-u" });
+		});
+		if (moment == 0u)
+		{
+			const std::filesystem::path lock = repository.Provider.GetGitDir() / "index.lock";
+			(void)test::WaitUntil([&] { return bStashing.load() && platform::Stat(lock).has_value(); });
+			(void)test::WaitUntil([&] { return !platform::Stat(lock).has_value(); });
+		}
+		SAssetWriteReport report;
+		(void)tree.Writer->Run(RepositoryTree_T::MakeMoves(), report);
+		stash.join();
+		asking.reset();
+
+		const std::array<uint32, kFiles> inTree = repository.CountInTree();
+		const std::array<uint32, kFiles> inStash = repository.CountInStash();
+		uint32 lost = 0u;
+		uint32 twice = 0u;
+		uint32 stashed = 0u;
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			lost += inTree[file] + inStash[file] == 0u ? 1u : 0u;
+			twice += inTree[file] + inStash[file] > 1u ? 1u : 0u;
+			stashed += inStash[file];
+		}
+		EXPECT_EQ(lost, 0u) << "of " << kFiles << ", " << stashed << " are in the stash";
+		EXPECT_EQ(twice, 0u);
+		if (stashed > 0u)
+		{
+			const test::SProcessResult popped = repository.Run({ "stash", "pop", "-q" });
+			EXPECT_EQ(popped.ExitCode, 0) << popped.Errors.CStr();
+		}
+		uint32 missing = 0u;
+		for (const uint32 count : repository.CountInTree())
+		{
+			missing += count != 1u ? 1u : 0u;
+		}
+		EXPECT_EQ(missing, 0u) << "after the pop";
+
+		// With all of them there again, a person who asks for the rest gets it.
+		EXPECT_EQ(report.bLeftUnfinished, report.bAsksPerson);
+		SAssetWriteReport retried;
+		FString error;
+		EXPECT_TRUE(tree.Writer->RollForward(retried, &error)) << error.CStr();
+		uint32 atNewPlace = 0u;
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			atNewPlace += tree.Exists(RepositoryTree_T::GetPath("BulkA", file)) ? 1u : 0u;
+		}
+		EXPECT_EQ(atNewPlace, report.bLeftUnfinished || report.StepsRun == kFiles ? kFiles : 0u);
+		RecordProperty(FString::Format("stashed{}{}", moment, bAsks ? "a" : "").CStr(), static_cast<int>(stashed));
+	}
+}

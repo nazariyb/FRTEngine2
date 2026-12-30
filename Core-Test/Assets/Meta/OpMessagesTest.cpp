@@ -1,0 +1,475 @@
+// What a person reads of an operation that did not simply go well: in the line of the commands, in its details, and in the
+// Asset problems panel. In plain words, with numbers, with mount paths and no path of the disk, and with what to do now.
+#include <gtest/gtest.h>
+
+#include "BuildConfig.h"
+
+#if FRT_WITH_DEV_TOOLS
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <memory>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "Assets/Vcs/RecordingVcsProvider.h"
+#include "FileCommandsTestUtils.h"
+#include "TestCommon.h"
+#include "TestProcess.h"
+
+#include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/ProblemList.h"
+#include "Platform/FileSystem.h"
+
+#include <Windows.h>
+
+using namespace frt;
+using namespace frt::assets;
+using namespace frt::test::files;
+using frt::test::meta::FileStep;
+using frt::test::meta::MakeOp;
+using frt::test::meta::PathStep;
+
+
+namespace
+{
+constexpr FStringView kFrom = "/Project/Зброя";   // three assets and their metas
+constexpr FStringView kTo = "/Project/Каміння";
+
+// The Moves that the provider was given, one file each: where it was and where it went.
+std::vector<test::CRecordingVcsProvider::SCall> GetMoves (const FileWorld_T& World)
+{
+	std::vector<test::CRecordingVcsProvider::SCall> moves = World.Tree.Vcs.GetCalls();
+	std::erase_if(moves, [] (const test::CRecordingVcsProvider::SCall& Call) { return Call.Name != "Move"; });
+	return moves;
+}
+
+uint32 CountFilesIn (const FileWorld_T& World, FStringView Folder)
+{
+	uint32 count = 0u;
+	for (const auto& [path, bytes] : World.Capture())
+	{
+		count += path.View().StartsWith(Folder) && !path.View().EndsWith('/') ? 1u : 0u;
+	}
+	return count;
+}
+
+// An editor that ended while it renamed the folder: three files have moved.
+void LeaveARenameUnfinished (FileWorld_T& World)
+{
+	std::vector<SAssetOpStep> steps { PathStep(EAssetOpStep::MakeFolder, kTo) };
+	for (const auto& [path, bytes] : World.Capture())
+	{
+		if (path.View().StartsWith(kFrom) && !path.View().EndsWith('/'))
+		{
+			steps.push_back(FileStep(
+				EAssetOpStep::Move, path, bytes, FString::Format("{}{}", kTo, path.View().RightChop(kFrom.Len()))));
+		}
+	}
+	steps.push_back(PathStep(EAssetOpStep::RemoveEmptyFolder, kFrom));
+	const std::unique_ptr<CAssetWriter> writer = World.Tree.MakeWriter(true, &World.Tree.Vcs);
+	writer->SetStopAfterStepForTest(4u);
+	SAssetWriteReport report;
+	EXPECT_NE(writer->Run(MakeOp(std::move(steps)), report).Error, EVcsError::None);
+	EXPECT_TRUE(report.bLeftUnfinished);
+	EXPECT_EQ(CountFilesIn(World, kTo), 3u);
+}
+
+// A command of the version control system that has taken away the file that moved first, when the fourth is about to go.
+void TakeTheFirstAway (FileWorld_T& World)
+{
+	World.Tree.Vcs.ClearCalls();
+	World.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 1u, 60000u });
+	World.Tree.Vcs.SetBetweenMoves([&World] (size_t File)
+	{
+		if (File == 3u)
+		{
+			platform::RemoveFile(GetMoves(World).front().Files[1].ToPath());
+			World.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 2u, 60000u });
+		}
+	});
+}
+}
+
+
+TEST(OpMessagesTest, WhatTheVersionControlSystemStoppedSaysWhereTheFilesAreAndWhatToDo)
+{
+	FileWorld_T world("Слова");
+	world.WriteProject();
+	world.Open();
+	TakeTheFirstAway(world);
+	const AssetCommandOutcome_D outcome = world.Run(MakeCommand(AssetCommandKind_E::Move, { OfPath(kFrom, kTo) }));
+	world.Tree.Vcs.SetBetweenMoves(nullptr);
+	EXPECT_EQ(outcome.State, AssetCommandState_E::NotApplied);
+	EXPECT_EQ(
+		outcome.Text,
+		"Recording changed files while they were being moved. 3 of 6 files are in Каміння, 1 that Recording had removed was "
+		"put back. \"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" leaves everything as it "
+		"is");
+	EXPECT_EQ(world.Commands->GetStatus().Text, outcome.Text);
+	EXPECT_EQ(CountFilesIn(world, kTo), 3u);
+	EXPECT_EQ(CountFilesIn(world, kFrom), 3u);
+
+	ASSERT_EQ(outcome.Problems.size(), 2u) << FileWorld_T::Describe(outcome).CStr();
+	EXPECT_TRUE(outcome.Problems[1].Subject.View().StartsWith(kTo)) << outcome.Problems[1].Subject.CStr();
+	EXPECT_EQ(outcome.Problems[1].Message, "it had been removed, and was put back");
+
+	const std::vector<SProblemEntry> lines = ListUnfinishedOperations(*world.Registry->GetRepairs());
+	ASSERT_EQ(lines.size(), 1u);
+	EXPECT_EQ(
+		lines[0].Problem.Message,
+		"Recording changed files of a move. The move of /Project/Зброя to /Project/Каміння (6 files) is not finished: "
+		"Recording changed files while they were being moved. 3 of 6 files are in Каміння, 1 that Recording had removed was "
+		"put back. \"Retry\" goes on with what is there now, \"Abandon\" leaves everything as it is");
+
+	SAssetCommand retry = MakeCommand(AssetCommandKind_E::RetryOperation, { OfPath(lines[0].Problem.Subject) });
+	const AssetCommandOutcome_D retried = world.Run(std::move(retry));
+	EXPECT_EQ(retried.State, AssetCommandState_E::Applied) << FileWorld_T::Describe(retried).CStr();
+	EXPECT_EQ(CountFilesIn(world, kTo), 6u);
+	EXPECT_EQ(CountFilesIn(world, kFrom), 0u);
+	EXPECT_TRUE(ListUnfinishedOperations(*world.Registry->GetRepairs()).empty());
+}
+
+// "Cannot be read" sends a person to look for a fault of the file or of the drive. Windows knows that it is open elsewhere.
+TEST(OpMessagesTest, AFileThatAnotherProgramHoldsIsNotOneThatCannotBeRead)
+{
+	for (const bool bSaved : { true, false })
+	{
+		SCOPED_TRACE(bSaved ? "saved since the registry read it" : "as the registry read it");
+		FileWorld_T world("Тримає");
+		world.WriteProject();
+		world.Open();
+		const Files_D before = world.Capture();
+		const std::filesystem::path held = world.Tree.Abs("/Project/Зброя/Bow.frt");
+		if (bSaved)
+		{
+			std::filesystem::last_write_time(held, std::filesystem::last_write_time(held) + std::chrono::seconds(2));
+		}
+		const HANDLE other =
+			CreateFileW(held.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		ASSERT_NE(other, INVALID_HANDLE_VALUE);
+		const AssetCommandOutcome_D moved =
+			world.Run(MakeCommand(AssetCommandKind_E::Move, { OfAsset(3u, "/Project/Зброя/Лук-2.frt") }));
+		const AssetCommandOutcome_D deleted = world.Run(MakeCommand(AssetCommandKind_E::Delete, { OfAsset(3u) }));
+		CloseHandle(other);
+		EXPECT_EQ(
+			moved.Text,
+			bSaved
+				? "Not renamed: another program has '/Project/Зброя/Bow.frt' open"
+				: "Not renamed: 'move' failed: cannot move '/Project/Зброя/Bow.frt': another program has it open");
+		EXPECT_EQ(
+			deleted.Text,
+			bSaved
+				? "Not deleted: another program has '/Project/Зброя/Bow.frt' open"
+				: "Not deleted: 'delete' failed: cannot delete '/Project/Зброя/Bow.frt': another program has it open");
+		EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+	}
+}
+
+// Nobody has refused anything: the line names the file and says how it is.
+TEST(OpMessagesTest, AReadOnlyFileIsNamedAsOne)
+{
+	for (const char* const path : { "/Project/Дерево.png", "/Project/Дерево.png.meta" })
+	{
+		SCOPED_TRACE(path);
+		FileWorld_T world("Лише читання");
+		world.WriteProject();
+		world.Open();
+		const Files_D before = world.Capture();
+		const std::filesystem::path file = world.Tree.Abs(path);
+		constexpr std::filesystem::perms write = std::filesystem::perms::owner_write
+			| std::filesystem::perms::group_write | std::filesystem::perms::others_write;
+		std::filesystem::permissions(file, write, std::filesystem::perm_options::remove);
+		const AssetCommandOutcome_D moved =
+			world.Run(MakeCommand(AssetCommandKind_E::Move, { OfAsset(1u, "/Project/Кора.png") }));
+		ASSERT_TRUE(platform::Stat(file).has_value()) << FileWorld_T::Describe(moved).CStr();
+		std::filesystem::permissions(file, write, std::filesystem::perm_options::add);
+
+		const FString why = FString::Format("'{}' is read-only", GetMountPathLeaf(FStringView(path)));
+		EXPECT_EQ(moved.Text, FString::Format("Not renamed: {}", why));
+		ASSERT_EQ(moved.Problems.size(), 1u) << FileWorld_T::Describe(moved).CStr();
+		EXPECT_EQ(moved.Problems[0].Subject, path);
+		EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+	}
+}
+
+// The line is red for as long as what it says is true, and long enough to be read.
+TEST(OpMessagesTest, ARefusalGoesByItselfWhenGitHasDoneWhatItNames)
+{
+	FileWorld_T world("Минуще");
+	world.WriteProject();
+	world.Open();
+	const auto isSaid = [&world]
+	{
+		world.Commands->Pump();
+		return world.Commands->GetStatus().bRefused;
+	};
+	const SAssetCommand rename = MakeCommand(AssetCommandKind_E::Move, { OfAsset(1u, "/Project/Кора.png") });
+	world.Tree.Vcs.SetBusy(true, true);
+	const AssetCommandOutcome_D outcome = world.Run(rename);
+	EXPECT_EQ(outcome.State, AssetCommandState_E::Refused);
+	EXPECT_EQ(outcome.Text, "Not renamed: Recording is changing the files right now: try again when it is done");
+	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(3))) << "it is true still";
+	world.Tree.Vcs.SetBusy(false, false);
+	EXPECT_TRUE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(10)));
+	EXPECT_EQ(world.Commands->GetStatus(), AssetCommandStatus_D {});
+
+	// Over before anybody can have read it.
+	world.Tree.Vcs.SetBusy(true, true);
+	(void)world.Run(rename);
+	world.Tree.Vcs.SetBusy(false, false);
+	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(1)));
+	EXPECT_TRUE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(10)));
+
+	// One that begins when the command is planned already.
+	const uint64 late = world.Commands->Submit(rename);
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		world.Pool.PumpCompletions();
+		world.Commands->Pump();
+		return world.Registry->GetRepairs()->CountOps() != 0u;
+	}, std::chrono::seconds(10)));
+	world.Tree.Vcs.SetBusy(true, true);
+	EXPECT_EQ(world.Commands->WaitFor(late).State, AssetCommandState_E::Refused);
+	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(3))) << "it is true still";
+	world.Tree.Vcs.SetBusy(false, false);
+	EXPECT_TRUE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(10)));
+
+	// One that no waiting mends.
+	const AssetCommandOutcome_D taken =
+		world.Run(MakeCommand(AssetCommandKind_E::Move, { OfAsset(3u, "/Project/Зброя/Rifle.frt") }));
+	EXPECT_NE(taken.State, AssetCommandState_E::Applied);
+	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(3))) << taken.Text.CStr();
+}
+
+// A folder of thousands of files takes a while, and the line counts each of them.
+TEST(OpMessagesTest, EachFileIsCountedAsItIsMoved)
+{
+	FileWorld_T world("Рахує");
+	world.WriteProject();
+	world.Open();
+	std::atomic<int32> begun = -1;   // the file that is about to move, and the last one that this thread has read the line for
+	std::atomic<int32> read = -1;
+	world.Tree.Vcs.SetBetweenMoves([&] (size_t File)
+	{
+		begun = static_cast<int32>(File);
+		EXPECT_TRUE(test::WaitUntil([&] { return read == begun; }, std::chrono::seconds(30)));
+	});
+	const uint64 ticket = world.Commands->Submit(MakeCommand(AssetCommandKind_E::Move, { OfPath(kFrom, kTo) }));
+	std::vector<FString> lines;
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		world.Pool.PumpCompletions();
+		world.Registry->Pump();
+		world.Commands->Pump();
+		if (const int32 file = begun; file != read)
+		{
+			lines.push_back(world.Commands->GetStatus().Text);
+			read = file;
+		}
+		return lines.size() == 6u;
+	}, std::chrono::seconds(60)));
+	EXPECT_EQ(world.Commands->WaitFor(ticket).State, AssetCommandState_E::Applied);
+	world.Tree.Vcs.SetBetweenMoves(nullptr);
+	ASSERT_EQ(lines.size(), 6u);
+	EXPECT_EQ(lines[0], "Renaming Зброя to Каміння: 0 of 3");
+	EXPECT_EQ(lines[2], "Renaming Зброя to Каміння: 1 of 3");
+	EXPECT_EQ(lines[4], "Renaming Зброя to Каміння: 2 of 3");
+}
+
+// Behind the last of them it writes their metas, each on the disk before the next one: as many files again, and as long.
+TEST(OpMessagesTest, WhatFollowsTheLastFileIsNamedWhenItTakesLong)
+{
+	FileWorld_T world("Метадані");
+	world.WriteProject();
+	world.Open();
+	const std::thread::id self = std::this_thread::get_id();
+	std::atomic<uint32> begun = 0u;   // the looks behind the last move, and those that this thread has let go
+	std::atomic<uint32> gone = 0u;
+	world.Tree.Vcs.SetBetweenMoves([] (size_t) {});   // so that GetMoves has each file
+	world.Tree.Vcs.SetDuringLook([&]
+	{
+		if (std::this_thread::get_id() != self && GetMoves(world).size() == 6u)
+		{
+			const uint32 look = ++begun;
+			EXPECT_TRUE(test::WaitUntil([&] { return gone >= look; }, std::chrono::seconds(30)));
+		}
+	});
+	const uint64 ticket = world.Commands->Submit(MakeCommand(AssetCommandKind_E::Move, { OfPath(kFrom, kTo) }));
+	const auto readUntil = [&] (auto&& IsOver)
+	{
+		EXPECT_TRUE(test::WaitUntil([&]
+		{
+			world.Pool.PumpCompletions();
+			world.Registry->Pump();
+			world.Commands->Pump();
+			return IsOver();
+		}, std::chrono::seconds(20)));
+		return world.Commands->GetStatus().Text;
+	};
+	EXPECT_EQ(readUntil([&] { return begun == 1u; }), "Renaming Зброя to Каміння: 3 of 3")
+		<< "a moment is not worth a word";
+	const FStringView metas = "writing";
+	EXPECT_EQ(
+		readUntil([&] { return world.Commands->GetStatus().Text.Find(metas) != FStringView::NotFound; }),
+		"Renaming Зброя to Каміння: 3 of 3, writing .meta files: 0 of 3");
+	gone = 1u;
+	EXPECT_EQ(readUntil([&] { return begun == 2u; }), "Renaming Зброя to Каміння: 3 of 3, writing .meta files: 1 of 3");
+	gone = 1000u;
+	EXPECT_EQ(world.Commands->WaitFor(ticket).State, AssetCommandState_E::Applied);
+	world.Tree.Vcs.SetDuringLook(nullptr);
+	world.Tree.Vcs.SetBetweenMoves(nullptr);
+	EXPECT_EQ(world.Commands->GetStatus().Text, "Renamed Зброя to Каміння.");
+}
+
+TEST(OpMessagesTest, WhatAStartFinishedIsSaidUntilTheNextCommandEnds)
+{
+	for (const bool bByClaim : { false, true })
+	{
+		SCOPED_TRACE(bByClaim ? "the host's claim finished it" : "the registry's start finished it");
+		FileWorld_T world(bByClaim ? "Початок хоста" : "Початок");
+		world.WriteProject();
+		LeaveARenameUnfinished(world);
+		if (bByClaim)
+		{
+			const std::pair<MountId, IVcsProvider*> provider { ProjectMountId, &world.Tree.Vcs };
+			const SOwnership claimed =
+				TakeOwnership(world.Tree.Tree.ProjectDir(), world.Tree.Mounts, { &provider, 1u });
+			ASSERT_TRUE(claimed.bRolledForward) << claimed.Error.CStr();
+		}
+		world.Open();
+		const AssetCommandStatus_D status = world.Commands->GetStatus();
+		EXPECT_EQ(status.Text, "Finished what was interrupted: Rename Зброя to Каміння (6 files).");
+		EXPECT_TRUE(status.bOfStart);
+		EXPECT_FALSE(status.bRefused);
+		EXPECT_FALSE(status.bCanUndo);
+		EXPECT_EQ(status.Ticket, 0u);
+		EXPECT_EQ(CountFilesIn(world, kTo), 6u);
+
+		(void)world.Do(MakeCommand(AssetCommandKind_E::NewFolder, { { .To = "/Project/Нова" } }));
+		EXPECT_FALSE(world.Commands->GetStatus().bOfStart);
+		EXPECT_EQ(world.Commands->GetStatus().Text.Find("interrupted"), FStringView::NotFound);
+
+		// The next start has nothing to tell.
+		world.Close();
+		world.Open();
+		EXPECT_EQ(world.Commands->GetStatus(), AssetCommandStatus_D {});
+	}
+}
+
+// The host's claim and the start of the repairs both try, one after the other, and nothing is on the screen until then.
+TEST(OpMessagesTest, AStartWaitsForGitOnceAndNotTwice)
+{
+	FileWorld_T world("Чекає");
+	world.WriteProject();
+	LeaveARenameUnfinished(world);
+	world.Tree.Vcs.SetLook({ VcsActivity_E::Locked, 5u, 0u });
+	{
+		const std::pair<MountId, IVcsProvider*> provider { ProjectMountId, &world.Tree.Vcs };
+		const SOwnership claimed = TakeOwnership(world.Tree.Tree.ProjectDir(), world.Tree.Mounts, { &provider, 1u });
+		EXPECT_FALSE(claimed.bRolledForward);
+		EXPECT_TRUE(claimed.bUnfinished);
+	}
+	const auto began = std::chrono::steady_clock::now();
+	world.Open();
+	EXPECT_LT(std::chrono::steady_clock::now() - began, std::chrono::milliseconds(2500));
+	EXPECT_EQ(CountFilesIn(world, kTo), 3u);
+	world.Close();
+
+	// The next start of a registry in this process has its time again.
+	world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 6u, 500u });
+	world.Open();
+	EXPECT_EQ(CountFilesIn(world, kTo), 6u);
+	EXPECT_TRUE(world.Commands->GetStatus().bOfStart) << "it waits for the rest of a second and finishes the rename";
+}
+
+// Then nothing waits for anybody, and what stopped it is all that there is to say.
+TEST(OpMessagesTest, ACommandStoppedBeforeItsFirstFileSaysOnlyWhatStoppedIt)
+{
+	FileWorld_T world("Рано");
+	world.WriteProject();
+	world.Open();
+	world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 1u, 60000u });
+	world.Tree.Vcs.SetBetweenMoves([&world] (size_t)
+	{
+		platform::RemoveFile(world.Tree.Abs("/Project/Дерево.png"));
+		world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 2u, 60000u });
+	});
+	const AssetCommandOutcome_D outcome = world.Run(
+		MakeCommand(AssetCommandKind_E::Move, { OfPath("/Project/Дерево.png", "/Project/Модель/Дерево.png") }));
+	EXPECT_EQ(outcome.State, AssetCommandState_E::Refused);
+	EXPECT_EQ(
+		outcome.Text,
+		"Not moved: Дерево.png: Recording changed files while they were being moved. 0 of 2 files are moved, 1 is gone");
+	EXPECT_TRUE(ListUnfinishedOperations(*world.Registry->GetRepairs()).empty());
+}
+
+// A file that comes while an operation waits gets its meta once that is over, and nothing says any more that it cannot.
+TEST(OpMessagesTest, WhatAnOperationThatWaitsHeldUpIsDoneWhenItIsOver)
+{
+	for (const AssetCommandKind_E kind : { AssetCommandKind_E::AbandonOperation, AssetCommandKind_E::RetryOperation })
+	{
+		SCOPED_TRACE(static_cast<int>(kind));
+		FileWorld_T world(kind == AssetCommandKind_E::AbandonOperation ? "Кинуто" : "Далі");
+		world.WriteProject();
+		world.Open();
+		TakeTheFirstAway(world);
+		(void)world.Run(MakeCommand(AssetCommandKind_E::Move, { OfPath(kFrom, kTo) }));
+		world.Tree.Vcs.SetBetweenMoves(nullptr);
+		const std::filesystem::path meta = world.Tree.Abs("/Project/Нова.png.meta");
+		world.Tree.Write("/Project/Нова.png", MakePngText(7u));
+		const auto isHeldUp = [&world]
+		{
+			return std::ranges::any_of(
+				world.GetProblems(),
+				[] (const FString& Problem) { return Problem.Contains("has to be finished or abandoned first"); });
+		};
+		const FString come[] = { FString("/Project/Нова.png") };
+		ASSERT_TRUE(world.Registry->ScanPathsSynchronous(come, 60.0));
+		world.Settle();
+		world.Settle();   // what was refused in one run is said by the next
+		EXPECT_TRUE(isHeldUp());
+		EXPECT_FALSE(platform::Stat(meta).has_value());
+		const AssetCommandOutcome_D second =
+			world.Run(MakeCommand(AssetCommandKind_E::Move, { OfPath("/Project/Дерево.png", "/Project/Дуб.png") }));
+		EXPECT_TRUE(second.Text.View().StartsWith(
+			"Not renamed: Дерево.png: the move of /Project/Зброя to /Project/Каміння (6 files) has to be finished or "
+			"abandoned first: "))
+			<< second.Text.CStr();
+
+		EXPECT_EQ(world.Run(MakeCommand(kind, { OfPath("/Project") })).State, AssetCommandState_E::Applied);
+		world.Settle();
+		world.Settle();
+		EXPECT_TRUE(platform::Stat(meta).has_value());
+		EXPECT_FALSE(isHeldUp());
+	}
+}
+
+TEST(OpMessagesTest, ARetryThatIsStoppedAgainSaysTheSame)
+{
+	FileWorld_T world("Знову");
+	world.WriteProject();
+	world.Open();
+	TakeTheFirstAway(world);
+	(void)world.Run(MakeCommand(AssetCommandKind_E::Move, { OfPath(kFrom, kTo) }));
+	world.Tree.Vcs.ClearCalls();
+	world.Tree.Vcs.SetBetweenMoves([&world] (size_t File)
+	{
+		if (File == 1u)
+		{
+			platform::RemoveFile(GetMoves(world).front().Files[1].ToPath());
+			world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 3u, 60000u });
+		}
+	});
+	const AssetCommandOutcome_D retried =
+		world.Run(MakeCommand(AssetCommandKind_E::RetryOperation, { OfPath("/Project") }));
+	EXPECT_EQ(retried.State, AssetCommandState_E::NotApplied);
+	EXPECT_EQ(
+		retried.Text,
+		"Recording changed files while they were being moved. 4 of 6 files are in Каміння, 1 that Recording had removed was "
+		"put back. \"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" leaves everything as it "
+		"is");
+}
+#endif

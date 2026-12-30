@@ -198,7 +198,9 @@ struct AssetOpOutcome_D
 	std::vector<SAssetOp> Inverses;
 	FString WhyNoInverse;   // something was written that nothing takes back
 	bool bIsOver = false;   // Refused, and so it will be each time: another file has the identity that it would bring back
-	uint32 Replans = 0u;    // how often it was planned again, a finished op of somebody else's before it not counted
+	// Refused, and for nothing else than that the VCS of this mount is changing the files now (GetRewriteRefusal).
+	MountId HeldMount = InvalidMountId;
+	uint32 Replans = 0u;   // how often it was planned again, a finished op of somebody else's before it not counted
 };
 
 
@@ -248,6 +250,8 @@ struct UnfinishedOp_D
 	// SubmitRetry's and SubmitAbandon's. Invalid where the log cannot be read: a newer engine's, which stays, or a damaged one,
 	// which only SubmitAbandon ends.
 	SGuid Id;
+	// Empty where the log cannot be read; Why has the reason. An op that waits for a person (CAssetWriter::GetWhyItWaits) has none either, since
+	// Why says all of it then, the sentence for a narrow row first (DescribeWaitingOpInPanel).
 	FString Verb;
 	FString Why;
 	uint64 Ticket = 0u;   // SubmitOp's; 0: a repair, or an earlier process's
@@ -402,6 +406,9 @@ public:
 	uint64 SubmitRetry (MountId Mount, const SGuid& Id, std::function<void(const AssetOpOutcome_D& Outcome)> OnDone);
 	uint64 SubmitAbandon (MountId Mount, const SGuid& Id, std::function<void(const AssetOpOutcome_D& Outcome)> OnDone);
 	[[nodiscard]] std::vector<UnfinishedOp_D> GetUnfinishedOps () const;
+	// What Start, and before it the claim of the owner roots (TakeOwnership), finished for a process that had been interrupted:
+	// "Rename Bulk to BulkA (400 files)". For the host to tell somebody, who has no other way to see that his files moved.
+	[[nodiscard]] const std::vector<FString>& GetFinishedAtStart () const noexcept;
 	// Why nobody may write Mount now: its VCS is changing the files. Empty: it is not. Asked again right before an op starts.
 	[[nodiscard]] FString GetRewriteRefusal (MountId Mount) const;
 	// The registry has what the last op wrote, or has taken too long to say so: what is planned now is planned over it.
@@ -529,13 +536,18 @@ struct SOwnership
 	FString Error;                 // any other failure: of the lock, or of the roll-forward
 	bool bRolledForward = false;   // an unfinished operation was finished
 	bool bUnfinished = false;      // one is left in the journal (not owned, or the roll-forward failed)
+	// Not empty: a person has to decide about that one, so no start finishes it (CAssetWriter::FinishByItself). What it is,
+	// why, and the ways on, in a line (DescribeWaitingOp).
+	FString Waits;
 };
 
 
+// OnFinishing: called with an unfinished operation right before it is finished.
 [[nodiscard]] FRT_CORE_API SOwnership TakeOwnership (
 	const std::filesystem::path& Root,
 	const CMountTable& Mounts,
-	std::span<const std::pair<MountId, IVcsProvider*>> Providers);
+	std::span<const std::pair<MountId, IVcsProvider*>> Providers,
+	const std::function<void(const SAssetOp&)>& OnFinishing = {});
 
 // The providers of a roll-forward, asked for only when one is due: detecting them spawns git once per mount, which a process
 // that does not hold the lock, or holds it over a finished journal, never needs (edit [55]). Called at most once per root,
@@ -546,7 +558,8 @@ using FRollForwardProviders = std::function<std::span<const std::pair<MountId, I
 [[nodiscard]] FRT_CORE_API SOwnership TakeOwnership (
 	const std::filesystem::path& Root,
 	const CMountTable& Mounts,
-	const FRollForwardProviders& DetectProviders);
+	const FRollForwardProviders& DetectProviders,
+	const std::function<void(const SAssetOp&)>& OnFinishing = {});
 
 /**
  * How a host stands to the mounts it opens (design §4.7, §5.9), decided once at start-up, before a registry exists: the
@@ -598,6 +611,7 @@ struct SAssetOwnershipRequest
 	// (FRollForwardProviders), and Providers is not read. A host that will not own the root, a refused second writer or a
 	// guest, spawns no git for it.
 	FRollForwardProviders DetectProviders;
+	std::function<void(const SAssetOp&)> OnFinishing;   // TakeOwnership's: a host that a person reads says what it does
 };
 
 
@@ -637,9 +651,10 @@ struct SAssetOwnership
 
 // The lines a host reports at start-up (edit [15]) for each root of a claim whose OpJournal.log holds an unfinished
 // operation, the project's or --engine's root and, in engine-owner mode, the engine's: one this process does not own waits
-// for its owner (named when known); one it owns whose roll-forward failed names the error; one it owns that nothing has
-// rolled forward yet (SAssetOwnershipRequest::Mounts null) waits for the lifecycle, unless bLifecycleRollsForward says the
-// host's registry starts a repairing lifecycle, which finishes it at its Start (CAssetRepairs::Start). Empty: nothing waits.
+// for its owner (named when known); one that a person has to decide about says that; one it owns whose roll-forward failed
+// names the error; one it owns that nothing has rolled forward yet (SAssetOwnershipRequest::Mounts null) waits for the
+// lifecycle, unless bLifecycleRollsForward says the host's registry starts a repairing lifecycle, which finishes it at its
+// Start (CAssetRepairs::Start). Empty: nothing waits.
 [[nodiscard]] FRT_CORE_API std::vector<FString> DescribeUnfinishedOperations (
 	const SAssetOwnershipRequest& Request,
 	const SAssetOwnership& Ownership,

@@ -11,7 +11,10 @@
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/AssetCommandPlanners.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/OpSummary.h"
+#include "Assets/Meta/OpUndo.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Platform/FileSystem.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
@@ -141,11 +144,15 @@ SDiagnostic MakeNotAddedProblem (const CMountTable& Mounts, FStringView Verb, co
 }
 
 
-SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op)
+SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op, bool bKeepsUndo)
 {
 	SAssetCommandResult result;
 	result.Op = std::move(Op);
 	result.Vcs = Writer.Run(result.Op, result.Report);
+	if (!bKeepsUndo && !result.Report.bLeftUnfinished)
+	{
+		platform::RemoveTree(GetUndoFolder(Writer.GetOwnerRoot(), result.Op.Id));
+	}
 	if (result.Vcs.Error == EVcsError::None)
 	{
 		if (!result.Report.NotAdded.empty())
@@ -153,6 +160,11 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op)
 			// Done all the same: the files are right and stay, and the person adds them.
 			result.Problems.push_back(MakeNotAddedProblem(*Writer.GetMounts(), result.Op.Verb, result.Report));
 		}
+		return result;
+	}
+	if (result.Report.bLeftUnfinished && result.Report.bAsksPerson)
+	{
+		result.Problems = ListStoppedOp(result.Report);
 		return result;
 	}
 	const FStringView subject = result.Op.Steps.empty() ? FStringView() : GetSubjectAsset(result.Op.Steps.front().Path);
@@ -169,6 +181,16 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op)
 			Writer, ESeverity::Warning, 0u, changed,
 			FString::Format("'{}' was not run as planned: {}{}", result.Op.Verb, result.Vcs.Message, left)));
 	}
+	else if (!result.Report.ReadOnly.empty() && !result.Report.bLeftUnfinished)
+	{
+		// Nobody has refused anything: the files are so.
+		for (const FString& file : result.Report.ReadOnly)
+		{
+			result.Problems.push_back(MakeProblem(
+				Writer, ESeverity::Error, Vcs002, file,
+				FString::Format("'{}' is read-only", unicode::ToDisplayText(GetMountPathLeaf(file)))));
+		}
+	}
 	else if (result.Report.bRefusedByVcs)
 	{
 		const FStringView outcome = result.Report.bChangedDisk
@@ -183,9 +205,12 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op)
 	}
 	else
 	{
-		result.Problems.push_back(MakeProblem(
-			Writer, ESeverity::Error, 0u, subject,
-			FString::Format("'{}' failed: {}{}", result.Op.Verb, result.Vcs.Message, left)));
+		// What the version control system did, and that an earlier operation waits, is said in full there.
+		const bool bWaits = !result.Report.bLeftUnfinished && !result.Report.WhyUnfinished.IsEmpty();
+		FString message = result.Report.bStoppedByVcs || bWaits
+			? result.Vcs.Message
+			: FString::Format("'{}' failed: {}", result.Op.Verb, result.Vcs.Message);
+		result.Problems.push_back(MakeProblem(Writer, ESeverity::Error, 0u, subject, message + left));
 	}
 	return result;
 }

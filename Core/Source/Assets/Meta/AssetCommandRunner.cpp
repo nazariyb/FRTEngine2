@@ -55,10 +55,17 @@ constexpr FStringView kClosing = "the project is closing";
 constexpr FStringView kUnsaved = "it has unsaved changes: save them first, or revert them";
 // How somebody goes on with an operation that cannot.
 constexpr FStringView kWayOut = "\"Retry\" or \"Abandon\" in the Asset problems panel";
+constexpr FStringView kWaysOn =
+	"\"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" leaves everything as it is";
 // How many rebuilds a command has the build service know of at a time.
 constexpr size_t kMaxRebuildsAtOnce = 32u;
 // How long a plan waits for the files that the registry still reads: whoever asked sees nothing before it is made.
 constexpr double kMaxPlanWaitSeconds = 1.0;
+// How long a refusal stands at least that goes by itself: somebody has to read why nothing happened.
+constexpr double kMinPassingSeconds = 2.0;
+constexpr double kPassingPollSeconds = 0.25;
+// How long an operation writes .meta files behind its last file before the line says so.
+constexpr double kMetasUntoldSeconds = 1.0;
 
 
 // What a worker does for a ticket. bFinished is set when its work is gone, run or dropped (a module barrier's drain), by the
@@ -201,6 +208,17 @@ enum class Stage_E : uint8
 };
 
 
+// A refusal for nothing but a state that ends without anybody's doing. Then it is about nothing any more, and goes.
+struct Passing_D
+{
+	uint64 Ticket = 0u;
+	size_t Problems = 0u;             // of the ticket that are of this kind
+	FString Why;                      // as the status line and a document have it
+	MountId Mount = InvalidMountId;   // its version control system was changing the files
+	uint64 StaysUntil = 0u;           // a deadline
+};
+
+
 struct Ticket_T
 {
 	uint64 Number = 0u;
@@ -235,9 +253,13 @@ struct Ticket_T
 	std::vector<uint64> OpTickets;
 	std::set<uint64> EndedOps;     // those of them that were told of
 	std::vector<bool> FileSteps;   // of the operation that runs: which of its steps are a file that a person counts
+	std::vector<bool> MetaSteps;   // and which, behind the last of those, write a .meta
+	uint64 TellsMetasFrom = 0u;    // a timestamp, once the last of those files is done; 0: it is not
 	uint32 FilesBefore = 0u;       // of the operations before it
 	bool bGivenUp = false;         // an operation of it was planned over changing files, or stopped halfway
+	bool bAsksPerson = false;      // it stopped because of the version control system: its first problem says it all
 	std::vector<SAssetOp> Inverses;
+	Passing_D Passing;
 	FString Remark;           // said after its success
 	bool bHasEntry = false;   // in the history
 };
@@ -716,8 +738,15 @@ void CheckOutFiles (CheckOutJob_T& Job)
 		{
 			if (Result.Error != EVcsError::None)
 			{
+				FString message = Result.Message;
+				for (const FilePair_D* pair : pairs)
+				{
+					// The meta's path begins with it.
+					message =
+						message.Replace(unicode::ToDisplayText(pair->File), unicode::ToDisplayText(pair->MountPath));
+				}
 				Job.Problems.push_back(
-					MakeRefusal(pairs.size() == 1u ? pairs.front()->MountPath : FString(), Result.Message));
+					MakeRefusal(pairs.size() == 1u ? pairs.front()->MountPath : FString(), std::move(message)));
 			}
 			return Result.Error != EVcsError::None;
 		};
@@ -760,6 +789,16 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		if (Desc.Documents != nullptr)
 		{
 			Desc.Documents->SetCommands(this);
+		}
+		FString finished;
+		for (const FString& one : Desc.Repairs != nullptr ? Desc.Repairs->GetFinishedAtStart() : std::vector<FString>())
+		{
+			finished.AppendFormat("{}{}", finished.IsEmpty() ? "" : "; ", one);
+		}
+		if (!finished.IsEmpty())
+		{
+			Status.Text = FString::Format("Finished what was interrupted: {}.", finished);
+			Status.bOfStart = true;
 		}
 	}
 
@@ -806,6 +845,29 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 	static void AddProblem (Ticket_T& Ticket, FStringView MountPath, FStringView Message)
 	{
 		Ticket.Outcome.Problems.push_back(MakeRefusal(MountPath, FString(Message)));
+	}
+
+	// Mount's version control system is changing the files, which Message says.
+	static void AddHeld (Ticket_T& Ticket, MountId Mount, FStringView MountPath, FStringView Message)
+	{
+		AddProblem(Ticket, MountPath, Message);
+		NoteHeld(Ticket, Mount, Message);
+	}
+
+	static void NoteHeld (Ticket_T& Ticket, MountId Mount, FStringView Message)
+	{
+		Ticket.Passing.Mount = Mount;
+		Ticket.Passing.Why = FString(Message);
+		++Ticket.Passing.Problems;
+	}
+
+	// Holder, a command before Ticket, has what is at MountPath. The line tells of Holder until that has ended, and of this
+	// after it: there is nothing to wait for.
+	static void AddHeldBy (Ticket_T& Ticket, const Ticket_T& Holder, FStringView MountPath)
+	{
+		Ticket.Passing.Why = DescribeHolder(Holder);
+		++Ticket.Passing.Problems;
+		AddProblem(Ticket, MountPath, Ticket.Passing.Why);
 	}
 
 	// Ticket names every file that it is about, for its words, for IsTouched and for the mount that it writes.
@@ -963,7 +1025,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			}
 			if (FString refusal = Desc.Repairs->GetRewriteRefusal(mount->Id); !refusal.IsEmpty())
 			{
-				AddProblem(Ticket, {}, refusal);
+				AddHeld(Ticket, mount->Id, {}, refusal);
 				return;
 			}
 			if (!bInOneRoot || mount->OwnerRoot == first->OwnerRoot)
@@ -1000,7 +1062,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			FString refusal = bConcerned ? Desc.Repairs->GetRewriteRefusal(mount.Id) : FString();
 			if (!refusal.IsEmpty())
 			{
-				AddProblem(Ticket, {}, refusal);
+				AddHeld(Ticket, mount.Id, {}, refusal);
 				return;
 			}
 		}
@@ -1551,7 +1613,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			FString error;
 			if (const Ticket_T* const holder = FindHolder(document->GetId(), document->GetMountPath(), Ticket.Number))
 			{
-				AddProblem(Ticket, document->GetMountPath(), DescribeHolder(*holder));
+				AddHeldBy(Ticket, *holder, document->GetMountPath());
 			}
 			// Behind a request that waits, and behind an earlier edit of this command, only the document can say it.
 			else if (asked.insert(target.Guid).second && !Desc.Documents->HasPending(target)
@@ -1784,7 +1846,11 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			OnLateEnd(Number, Outcome);   // a save before a command, which stopped halfway and ended the command
 			return;
 		}
-		if (!bWritten)
+		if (Outcome.HeldMount != InvalidMountId)
+		{
+			AddHeld(*ticket, Outcome.HeldMount, Save.MountPath, why);
+		}
+		else if (!bWritten)
 		{
 			AddProblem(*ticket, Save.MountPath, why);
 			ticket->bGivenUp = ticket->bGivenUp || Outcome.State == AssetOpState_E::Unfinished;
@@ -1832,11 +1898,20 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		ticket->Outcome.State = AssetCommandState_E::Running;
 		ticket->Written.clear();
 		ticket->FileSteps.clear();
+		ticket->MetaSteps.assign(Op.Steps.size(), false);
+		ticket->TellsMetasFrom = 0u;
 		for (const SAssetOpStep& step : Op.Steps)
 		{
 			ForEachWritten(step, [ticket] (const FString& MountPath) { ticket->Written.insert(MountPath); });
 			const bool bFolder = step.Kind == EAssetOpStep::MakeFolder || step.Kind == EAssetOpStep::RemoveEmptyFolder;
-			ticket->FileSteps.push_back(!bFolder && !GetMetaSource(step.ToPath.IsEmpty() ? step.Path : step.ToPath));
+			const bool bMeta = GetMetaSource(step.ToPath.IsEmpty() ? step.Path : step.ToPath).has_value();
+			if (!bFolder && !bMeta)
+			{
+				std::ranges::fill(ticket->MetaSteps, false);
+			}
+			ticket->MetaSteps[ticket->FileSteps.size()] =
+				bMeta && (step.Kind == EAssetOpStep::WriteFile || step.Kind == EAssetOpStep::CopyFile);
+			ticket->FileSteps.push_back(!bFolder && !bMeta);
 		}
 		if (ticket->Command.Kind != AssetCommandKind_E::Save || ticket->Move != nullptr)
 		{
@@ -2294,11 +2369,20 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		Ticket.bGivenUp = Ticket.bGivenUp || Outcome.State != AssetOpState_E::Refused;
 		std::vector<SDiagnostic>& problems = Ticket.Outcome.Problems;
 		const bool bHasError = std::ranges::any_of(Outcome.Problems, IsError);
+		Ticket.bAsksPerson = Outcome.State == AssetOpState_E::Unfinished && Outcome.Report.bAsksPerson;
 		for (const SDiagnostic& problem : Outcome.Problems)
 		{
+			if (Ticket.bAsksPerson && problem.Severity == ESeverity::Info)
+			{
+				continue;   // the ways on, with those of a console: the remark has them for an editor
+			}
 			// A file that somebody saved meanwhile is no error to the writer, but the command has not done its work.
 			problems.push_back(problem);
 			problems.back().Severity = bHasError ? problem.Severity : ESeverity::Error;
+		}
+		if (Outcome.HeldMount != InvalidMountId)
+		{
+			NoteHeld(Ticket, Outcome.HeldMount, Outcome.Problems.front().Message);
 		}
 		if (Outcome.Problems.empty())
 		{
@@ -2311,7 +2395,9 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		if (Outcome.State == AssetOpState_E::Unfinished)
 		{
-			Ticket.Remark = FString::Format(". It stopped halfway: choose {}", kWayOut);
+			Ticket.Remark = Ticket.bAsksPerson
+				? FString::Format(". {}", kWaysOn)
+				: FString::Format(". It stopped halfway: choose {}", kWayOut);
 		}
 	}
 
@@ -2595,7 +2681,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			}
 			if (const Ticket_T* const holder = FindHolder(id, document->GetMountPath(), Ticket.Number))
 			{
-				AddProblem(Ticket, document->GetMountPath(), DescribeHolder(*holder));
+				AddHeldBy(Ticket, *holder, document->GetMountPath());
 				return false;
 			}
 		}
@@ -3161,14 +3247,21 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			outcome.Text = DescribeSuccess(Ticket);
 			// Whoever asked for this had not seen a refusal that came after it.
 			const bool bUnseen = Status.bRefused && Ticket.Number <= LastTicketAtRefusal;
-			if (!bUnseen && (!outcome.Text.IsEmpty() || Status.bRefused))
+			if (bUnseen && !outcome.Text.IsEmpty())
+			{
+				Unseen = { Ticket.Number, outcome.Text, false, false };
+				NextPassingPoll = 0u;   // it may have been waited for
+			}
+			else if (!bUnseen && (!outcome.Text.IsEmpty() || Status.bRefused))
 			{
 				Status = { outcome.Text.IsEmpty() ? 0u : Ticket.Number, outcome.Text, false, false };
 			}
 			return;
 		}
 		outcome.State = Ticket.bGivenUp ? AssetCommandState_E::NotApplied : AssetCommandState_E::Refused;
-		outcome.Text = FString::Format("{}: {}", DescribeFailure(Ticket), DescribeProblem(outcome.Problems.front()));
+		outcome.Text = Ticket.bAsksPerson
+			? outcome.Problems.front().Message
+			: FString::Format("{}: {}", DescribeFailure(Ticket), DescribeProblem(outcome.Problems.front()));
 		if (Ticket.Command.Kind == AssetCommandKind_E::Save && outcome.FilesTotal > 1u)
 		{
 			outcome.Text += FString::Format(" ({} of {} files)", errors, outcome.FilesTotal);
@@ -3183,6 +3276,50 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			TellDocuments(Ticket);
 		}
 		SayRefused(Ticket);
+		if (Ticket.Passing.Problems == errors)
+		{
+			Ticket.Passing.Ticket = Ticket.Number;
+			Ticket.Passing.StaysUntil = platform::MakeDeadline(kMinPassingSeconds);
+			Passing.push_back(Ticket.Passing);
+		}
+	}
+
+	[[nodiscard]] bool IsOver (const Passing_D& Refusal) const
+	{
+		return Refusal.Mount == InvalidMountId || Desc.Repairs->GetRewriteRefusal(Refusal.Mount).IsEmpty();
+	}
+
+	// Takes the refusals away whose reason has gone, from the line and from the documents that say the same.
+	void ForgetPassed ()
+	{
+		const uint64 now = platform::ReadTimestamp();
+		if (Passing.empty() || now < NextPassingPoll)
+		{
+			return;
+		}
+		NextPassingPoll = platform::MakeDeadline(kPassingPollSeconds);
+		std::erase_if(Passing, [&] (const Passing_D& Refusal)
+		{
+			if (now < Refusal.StaysUntil || !IsOver(Refusal))
+			{
+				return false;
+			}
+			if (Status.bRefused && Status.Ticket == Refusal.Ticket)
+			{
+				Status = std::exchange(Unseen, {});
+			}
+			if (Desc.Documents != nullptr)
+			{
+				for (CDataDocument* document : Desc.Documents->GetDocuments())
+				{
+					if (document->GetStatus().Contains(Refusal.Why))
+					{
+						document->SetStatus({}, false);
+					}
+				}
+			}
+			return true;
+		});
 	}
 
 	// A save that did not even begin: each of its documents says so, as it does of one that failed.
@@ -3233,6 +3370,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 	void SayRefused (const Ticket_T& Ticket)
 	{
 		Status = { Ticket.Number, Ticket.Outcome.Text, true, false };
+		Unseen = {};
 		LastTicketAtRefusal = LastTicket;
 	}
 
@@ -3262,18 +3400,47 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 
 	[[nodiscard]] uint32 CountFilesDone (const Ticket_T& Ticket) const
 	{
+		const std::optional<uint32> done = CountDone(Ticket, Ticket.FileSteps);
+		return done.has_value() ? Ticket.FilesBefore + *done : Ticket.Outcome.FilesDone;
+	}
+
+	// Of the steps that Which names, those that are done of the operation that runs for Ticket. Empty: none runs.
+	[[nodiscard]] std::optional<uint32> CountDone (const Ticket_T& Ticket, const std::vector<bool>& Which) const
+	{
 		if (Desc.Repairs == nullptr || Ticket.FileSteps.empty())
 		{
-			return Ticket.Outcome.FilesDone;
+			return std::nullopt;
 		}
 		const RunningOp_D running = Desc.Repairs->GetRunningOp();
 		if (std::ranges::find(Ticket.OpTickets, running.Ticket) == Ticket.OpTickets.end())
 		{
-			return Ticket.Outcome.FilesDone;
+			return std::nullopt;
 		}
-		const size_t steps = std::min<size_t>(running.StepsDone, Ticket.FileSteps.size());
-		const auto begin = Ticket.FileSteps.begin();
-		return Ticket.FilesBefore + static_cast<uint32>(std::count(begin, begin + static_cast<ptrdiff_t>(steps), true));
+		const size_t steps = std::min<size_t>(running.StepsDone, Which.size());
+		return static_cast<uint32>(std::count(Which.begin(), Which.begin() + static_cast<ptrdiff_t>(steps), true));
+	}
+
+	// An operation writes the .meta files that change behind its last file. Thousands of them take as long as the files did, and
+	// the count of those stands still meanwhile.
+	void NoteLastFile (Ticket_T& Ticket) const
+	{
+		if (Ticket.TellsMetasFrom == 0u && std::ranges::find(Ticket.MetaSteps, true) != Ticket.MetaSteps.end()
+			&& CountDone(Ticket, Ticket.FileSteps) == static_cast<uint32>(std::ranges::count(Ticket.FileSteps, true)))
+		{
+			Ticket.TellsMetasFrom = platform::MakeDeadline(kMetasUntoldSeconds);
+		}
+	}
+
+	[[nodiscard]] FString DescribeMetas (const Ticket_T& Ticket) const
+	{
+		if (Ticket.TellsMetasFrom == 0u || platform::ReadTimestamp() < Ticket.TellsMetasFrom)
+		{
+			return {};
+		}
+		const std::optional<uint32> done = CountDone(Ticket, Ticket.MetaSteps);
+		return done.has_value()
+			? FString::Format(", writing .meta files: {} of {}", *done, std::ranges::count(Ticket.MetaSteps, true))
+			: FString();
 	}
 
 	[[nodiscard]] AssetCommandStatus_D GetStatus () const
@@ -3304,7 +3471,8 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		if (head->Outcome.State == AssetCommandState_E::Running && head->Outcome.FilesTotal > 1u)
 		{
-			status.Text += FString::Format(": {} of {}", CountFilesDone(*head), head->Outcome.FilesTotal);
+			status.Text +=
+				FString::Format(": {} of {}{}", CountFilesDone(*head), head->Outcome.FilesTotal, DescribeMetas(*head));
 		}
 		if (waiting != 0u)
 		{
@@ -3327,6 +3495,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			Desc.Repairs->PumpOps();
 		}
+		ForgetPassed();
 		bool bMoved = false;
 		for (Ticket_T& ticket : Tickets)
 		{
@@ -3334,6 +3503,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			{
 				continue;
 			}
+			NoteLastFile(ticket);
 			if (ticket.Planned != nullptr && ticket.Planned->bFinished.load(std::memory_order_acquire))
 			{
 				bMoved = true;
@@ -3417,8 +3587,11 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 	std::vector<std::shared_ptr<SaveJob_T>> SavesUnderWay;   // in the order of the queue
 	std::shared_ptr<const std::vector<SelectionEntry_D>> Selected;
 	uint64 SelectedRevision = 0u;
-	AssetCommandStatus_D Status;                             // of the last ticket that said something, for when none is at work
-	uint64 LastTicketAtRefusal = 0u;                         // LastTicket when Status became one
+	AssetCommandStatus_D Status;       // of the last ticket that said something, for when none is at work
+	uint64 LastTicketAtRefusal = 0u;   // LastTicket when Status became one
+	AssetCommandStatus_D Unseen;       // what went well behind one, for when it goes by itself
+	std::vector<Passing_D> Passing;
+	uint64 NextPassingPoll = 0u;                             // a timestamp
 	std::shared_ptr<int> Alive = std::make_shared<int>(0);   // what the queue still holds of ours asks it
 	bool bQuiesced = false;                                  // from then on nothing of Desc is touched
 };

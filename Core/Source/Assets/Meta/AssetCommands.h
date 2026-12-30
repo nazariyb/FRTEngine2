@@ -110,7 +110,8 @@ struct SAssetDelete
 // VCS003 warning. An op the writer found stale
 // (Report.bStale: a file it would write is no longer what the plan read, or an earlier op it finished first changed the
 // disk) is a code-0 warning on the changed file, not a refusal: its caller plans again.
-[[nodiscard]] FRT_CORE_API SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op);
+// bKeepsUndo: somebody else sees to the op's undo folder (OpUndo.h). If not, it goes with the op's end.
+[[nodiscard]] FRT_CORE_API SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op, bool bKeepsUndo = false);
 
 // VCS003 for what the VCS did not take of an op that is done (Report.NotAdded, not empty): the first file by name, and how many
 // others there are, since a person has to add them all. File is that first one, as it lies on disk.

@@ -47,6 +47,7 @@
 #include "Assets/Discovery/BuiltinExcludes.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/OpSummary.h"
 #include "Assets/Meta/Safety.h"
 #include "Assets/Meta/Migrations.h"
 #include "Assets/MountPaths.h"
@@ -289,6 +290,9 @@ int32 RunAssetTool ()
 		request.Root = context.GetMountRoot();
 		request.RulesFile = rulesFile;
 		request.bReadOnly = context.bReadOnly;
+		// fix --retry and --abandon end an unfinished operation themselves, as a person has decided.
+		const bool bEndsUnfinished =
+			commandlet->Run == &RunFix && (context.HasOption("retry") || context.HasOption("abandon"));
 		// An operation a previous run left unfinished is rolled forward right after the lock is taken, before the verb runs
 		// (assets::TakeOwnership), through the providers of the run's own mounts, detected for that alone and only once
 		// the lock is held: a run that finds no such operation resolves and spawns nothing here, and one another process
@@ -296,8 +300,13 @@ int32 RunAssetTool ()
 		std::shared_ptr<const assets::CMountTable> rollMounts;
 		assets::CVcsProviderSet rollProviders;
 		std::vector<std::pair<assets::MountId, assets::IVcsProvider*>> rollProviderList;
-		if (!request.bReadOnly && assets::HasUnfinishedOperation(request.Root))
+		if (!request.bReadOnly && !bEndsUnfinished && assets::HasUnfinishedOperation(request.Root))
 		{
+			request.OnFinishing = [&context] (const assets::SAssetOp& Op)
+			{
+				context.PrintError(
+					FString::Format("Finishing {} that an earlier run left unfinished", assets::DescribeOp(Op)));
+			};
 			rollMounts = std::make_shared<const assets::CMountTable>(ResolveRunMounts(context));
 			request.Mounts = rollMounts.get();
 			request.DetectProviders = [&] () -> std::span<const std::pair<assets::MountId, assets::IVcsProvider*>>
@@ -356,9 +365,12 @@ int32 RunAssetTool ()
 					"{}: cannot take the writer lock of {}: {}", commandlet->Name, context.GetMountName(),
 					ownership.Root.Error));
 		}
-		for (const FString& line : unfinished)
+		// validate and fix list an operation that waits for a person as an error of theirs. The run's own root comes first.
+		const bool bListed = !unfinished.empty() && (commandlet->Run == &RunValidate || commandlet->Run == &RunFix)
+			&& !DescribeWaitingOperation(context).IsEmpty();
+		for (size_t line = bListed ? 1u : 0u; line < unfinished.size(); ++line)
 		{
-			context.PrintError("warning: " + line);
+			context.PrintError("warning: " + unfinished[line]);
 		}
 	}
 
