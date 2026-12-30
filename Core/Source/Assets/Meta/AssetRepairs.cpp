@@ -399,6 +399,13 @@ private:
 		return File.Record.IsValid() && !File.Record.IsSubEntry() ? Tables.Assets.Guid[File.Record.Value] : SGuid {};
 	}
 
+	[[nodiscard]] bool IsReadOnlyFile (FStringView MountPath) const
+	{
+		const std::optional<std::filesystem::path> path = ToAbsolute(MountPath);
+		const std::optional<platform::SFileStat> stat = path.has_value() ? platform::Stat(*path) : std::nullopt;
+		return stat.has_value() && stat->bReadOnly;
+	}
+
 	[[nodiscard]] bool IsWritableFile (MountId Mount, FStringView MountPath) const
 	{
 		if (Mount >= In.Writable.size() || In.Writable[Mount] == 0u)
@@ -429,11 +436,11 @@ private:
 		return &In.Caches->Metas.insert_or_assign(key, std::move(*read)).first->second;
 	}
 
-	void AddLive (const SGuid& Guid, FStringView MetaPath)
+	void AddLive (const SGuid& Guid, FStringView MetaPath, bool bHasFile = true)
 	{
 		if (Guid.IsValid())
 		{
-			LiveGuids.push_back(SLiveGuid { Guid, FString(MetaPath) });
+			LiveGuids.push_back(SLiveGuid { Guid, FString(MetaPath), bHasFile });
 		}
 	}
 
@@ -509,10 +516,10 @@ private:
 		{
 			if (!bExcluded)
 			{
-				AddLive(read->Guid, Meta.MountPath);
+				AddLive(read->Guid, Meta.MountPath, bBesideSource);
 				for (const SGuid& guid : read->Salvaged)
 				{
-					AddLive(guid, Meta.MountPath);
+					AddLive(guid, Meta.MountPath, bBesideSource);
 				}
 			}
 			if (read->bCrLf || In.CrLfMetas.contains(FString(Meta.MountPath)))
@@ -684,6 +691,7 @@ private:
 			}
 			source.bWritable = bWritableMount && IsWritableFile(MountIdValue, file.MountPath)
 				&& (!bMetaOnDisk || IsWritableFile(MountIdValue, meta.MountPath));
+			source.bReadOnly = !source.bWritable && IsReadOnlyFile(file.MountPath);
 			source.LastEventMs = GetEventMs(file.MountPath);
 			source.MetaGoneMs = !bMetaOnDisk && recordGuid.IsValid() ? GetEventMs(exactMeta) : 0u;
 			if (recordGuid.IsValid() && file.MetaHash != 0u)

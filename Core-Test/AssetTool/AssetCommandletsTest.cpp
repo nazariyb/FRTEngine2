@@ -251,6 +251,88 @@ TEST_F(AssetCommandletsTest_T, WhatWasMovedKeepsItsGuidWhenGitBringsItsOldMetaBa
 		<< same.Output.CStr();
 }
 
+// The same between two mounts of one repository, each of which is looked at by itself. (Fails when the meta without a file is
+// taken for the one that git has and the asset has to give its GUID away.)
+TEST_F(AssetCommandletsTest_T, WhatWasMovedToAnotherMountKeepsItsGuidWhenGitBringsItsOldMetaBack)
+{
+	Tree->WritePluginRules("Гори", "FormatVersion: 1\nScan:\n  Raw: [ \"/Plugin.Гори/**/*.bin\" ]\n");
+	Tree->WritePluginContent("Гори", "Стежка.bin", "a path");
+	Tree->WritePluginContent("Гори", "Стежка.bin.meta", "FormatVersion: 1\nGuid: 7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061\n");
+	const std::filesystem::path git = CommitAll();
+	if (git.empty())
+	{
+		GTEST_SKIP() << "no git.exe on PATH";
+	}
+	const std::filesystem::path plugin = Tree->PluginDir("Гори") / "Content";
+	const auto move = [&] (const std::filesystem::path& From, const std::filesystem::path& To)
+	{
+		for (const char* const ending : { "", ".meta" })
+		{
+			std::filesystem::path from = From;
+			std::filesystem::path to = To;
+			std::error_code error;
+			std::filesystem::rename(from += ending, to += ending, error);
+			ASSERT_FALSE(error) << error.message();
+		}
+	};
+	// One each way: whichever mount is named first, the lone meta is not the asset's.
+	const std::filesystem::path stone = FStringView("Дані/Камінь.bin").ToPath();
+	const std::filesystem::path trail = FStringView("Стежка.bin").ToPath();
+	move(GetContent() / stone, plugin / stone.filename());
+	move(plugin / trail, GetContent() / trail);
+	const auto read = [&]
+	{
+		std::map<FString, FString> texts;
+		for (const std::filesystem::path& file :
+			{ GetContent() / stone, plugin / stone.filename(), plugin / trail, GetContent() / trail })
+		{
+			std::filesystem::path meta = file;
+			meta += ".meta";
+			texts[FString::FromPath(meta)] =
+				platform::ReadFileText(meta, ETextFileEncoding::Raw).value_or(FString("(none)"));
+		}
+		return texts;
+	};
+	const test::SProcessResult back = test::RunGit(
+		git, Tree->Tree.ProjectDir(),
+		{
+			"checkout", "-q", "--", FString("Content/Дані/Камінь.bin.meta"),
+			FString("Plugins/Гори/Content/Стежка.bin.meta")
+		});
+	ASSERT_EQ(back.ExitCode, 0) << back.Errors.CStr();
+	const std::map<FString, FString> before = read();
+	const test::SProcessResult fixed = Run({ "fix" });
+	EXPECT_EQ(fixed.ExitCode, 0) << fixed.Output.CStr() << fixed.Errors.CStr();
+	EXPECT_EQ(read(), before) << fixed.Output.CStr();
+}
+
+// What fix cannot write it does not send its reader to fix for.
+TEST_F(AssetCommandletsTest_T, FixSaysWhatIsInTheWayOfAReadOnlyFile)
+{
+	Tree->WriteProjectContent("Дані/Глина.bin");
+	const std::filesystem::path clay = GetContent() / FStringView("Дані/Глина.bin").ToPath();
+	const auto setReadOnly = [&clay] (bool bReadOnly)
+	{
+		std::error_code error;
+		std::filesystem::permissions(
+			clay,
+			std::filesystem::perms::owner_write | std::filesystem::perms::group_write
+				| std::filesystem::perms::others_write,
+			bReadOnly ? std::filesystem::perm_options::remove : std::filesystem::perm_options::add, error);
+		ASSERT_FALSE(error) << error.message();
+	};
+	setReadOnly(true);
+	const test::SProcessResult fixed = Run({ "fix" });
+	setReadOnly(false);
+	const FString said = fixed.Output + fixed.Errors;
+	EXPECT_TRUE(said.Contains("no meta: the file is read-only. Make it writable, or check it out, first"))
+		<< said.CStr();
+	EXPECT_FALSE(said.Contains("assets fix makes it")) << said.CStr();
+	EXPECT_FALSE(ReadContent().contains("Дані/Глина.bin.meta"));
+	EXPECT_EQ(Run({ "fix" }).ExitCode, 0);
+	EXPECT_TRUE(ReadContent().contains("Дані/Глина.bin.meta"));
+}
+
 TEST_F(AssetCommandletsTest_T, DeleteNamesWhoUsesWhatWouldGo)
 {
 	test::rules::WriteFile(
