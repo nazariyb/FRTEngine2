@@ -7,9 +7,11 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <system_error>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -326,4 +328,148 @@ TEST_F(OpBesideGitTest_T, AStashBesideAMoveLosesNoBytesOfAFileThatWasAddedAndCha
 		EXPECT_EQ(lost, 0u) << "of " << kFiles << ", " << onlyInStash << " are in the stash; put back "
 			<< report.PutBack.size() << ", told as put away " << report.PutAway.size();
 	}
+}
+
+// The files are committed and were changed since. A stash puts the committed ones back at their old places, so a file that it
+// has not listed looks as if it were back. The editor closes meanwhile, or not, and a person ends the operation or goes on.
+TEST_F(OpBesideGitTest_T, AStashBesideAMoveLosesNoChangesToCommittedFiles)
+{
+	uint32 atRisk = 0u;
+	for (const auto& [moment, bCloses, bRetry] : {
+		std::tuple(1u, true, false), std::tuple(40u, true, false), std::tuple(40u, true, true),
+		std::tuple(120u, true, false), std::tuple(120u, false, false)
+	})
+	{
+		SCOPED_TRACE(FString::Format("{}, closes {}, retry {}", moment, bCloses, bRetry).CStr());
+		RepositoryTree_T repository(
+			Git, FString::Format("Зміни {}{}{}", moment, bCloses ? "з" : "", bRetry ? "р" : ""));
+		const CWriterTree& tree = repository.Tree;
+		ASSERT_EQ(repository.Run({ "add", "--all" }).ExitCode, 0);
+		ASSERT_EQ(repository.Run({ "commit", "-q", "-m", "Files" }).ExitCode, 0);
+		const auto getText = [] (uint32 File) { return FString::Format("незбережене в git {}\n", File); };
+		std::vector<SAssetOpStep> steps;
+		std::vector<FString> hashes { "hash-object", "--" };
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			const FString path = RepositoryTree_T::GetPath("Bulk", file);
+			tree.Write(path, getText(file));
+			hashes.push_back(FString::FromPath(tree.Abs(path)));
+			steps.push_back(
+				FileStep(EAssetOpStep::Move, path, getText(file), RepositoryTree_T::GetPath("BulkA", file)));
+		}
+		const FString listed = repository.Run(hashes).Output;
+		std::vector<FString> ids;
+		for (const FStringView id : listed.View().Split('\n', EStringSplit::SkipEmpty | EStringSplit::Trim))
+		{
+			ids.push_back(FString(id));
+		}
+		ASSERT_EQ(ids.size(), kFiles);
+
+		std::atomic<bool> bEndsWaits = false;
+		const std::unique_ptr<CAssetWriter> writer =
+			repository.Tree.MakeWriter(true, &repository.Provider, nullptr, &bEndsWaits);
+		std::jthread stash([&, moment = moment, bCloses = bCloses]
+		{
+			const std::filesystem::path first = tree.Abs(RepositoryTree_T::GetPath("BulkA", moment));
+			(void)test::WaitUntil([&] { return platform::Stat(first).has_value(); });
+			std::jthread close;
+			if (bCloses)
+			{
+				close = std::jthread([&]
+				{
+					(void)test::WaitUntil([&] { return repository.Provider.IsRewritingTree(); });
+					bEndsWaits = true;
+				});
+			}
+			(void)repository.Run({ "stash", "push", "-q", "-u" });
+		});
+		SAssetWriteReport report;
+		(void)writer->Run(MakeOp(std::move(steps)), report);
+		stash.join();
+
+		const auto count = [&]
+		{
+			const FString inStash = repository.Run({ "ls-tree", "-r", "stash" }).Output
+				+ repository.Run({ "ls-tree", "-r", "stash^3" }).Output;
+			uint32 lost = 0u;
+			for (uint32 file = 0u; file < kFiles; ++file)
+			{
+				bool bThere = inStash.Contains(ids[file]);
+				for (const FStringView folder : { "Bulk", "BulkA" })
+				{
+					bThere = bThere || tree.Read(RepositoryTree_T::GetPath(folder, file)) == getText(file);
+				}
+				lost += bThere ? 0u : 1u;
+			}
+			return lost;
+		};
+		if (!report.bLeftUnfinished)
+		{
+			EXPECT_EQ(count(), 0u);
+			continue;
+		}
+		atRisk += count();
+		// The next editor.
+		SAssetWriteReport ended;
+		SOpJournalEntry left;
+		FString error;
+		if (bRetry && !tree.Writer->RollForward(ended, &error))
+		{
+			EXPECT_TRUE(error.Contains("Git's stash")) << error.CStr();
+		}
+		if (tree.Writer->GetUnfinished().has_value())
+		{
+			EXPECT_TRUE(tree.Writer->Abandon(left, ended, &error)) << error.CStr();
+		}
+		EXPECT_EQ(count(), 0u) << "put back " << ended.PutBack.size() << ", in the stash " << ended.PutAway.size();
+	}
+	RecordProperty("atRisk", static_cast<int>(atRisk));
+}
+
+// Nobody has asked for the state of the submodule yet, so its git is not known when the move begins.
+TEST_F(OpBesideGitTest_T, ACommandInASubmoduleIsWaitedForFromTheFirstFileOn)
+{
+	RepositoryTree_T repository(Git, "Підмодуль");
+	const CWriterTree& tree = repository.Tree;
+	const std::filesystem::path source = tree.Tree.Root / "Джерело";
+	ASSERT_TRUE(platform::MakeFolder(source));
+	ASSERT_EQ(test::RunGit(Git, source, { "init", "-q" }).ExitCode, 0);
+	ASSERT_TRUE(platform::WriteFileText(source / "Rock.png", "rock\n"));
+	ASSERT_EQ(test::RunGit(Git, source, { "add", "--all" }).ExitCode, 0);
+	ASSERT_EQ(test::RunGit(Git, source, { "commit", "-q", "-m", "Pack" }).ExitCode, 0);
+	const test::SProcessResult added = repository.Run({
+		"-c", "protocol.file.allow=always", "submodule", "add", "-q", FString::FromPath(source), "Content/Пакет"
+	});
+	ASSERT_EQ(added.ExitCode, 0) << added.Errors.CStr();
+	std::vector<SAssetOpStep> steps;
+	for (uint32 file = 0u; file < 4u; ++file)
+	{
+		const FString path = FString::Format("/Project/Пакет/{}.txt", file);
+		tree.Write(path, GetText(file));
+		steps.push_back(
+			FileStep(EAssetOpStep::Move, path, GetText(file), FString::Format("/Project/Пакет/Тека/{}.txt", file)));
+	}
+	CGitVcsProvider inPack;
+	ASSERT_TRUE(inPack.Detect(FString::FromPath(tree.Abs("/Project/Пакет"))));
+
+	test::CTestProcess stash;
+	FString error;
+	ASSERT_TRUE(stash.Start(Git, std::vector<FString> { "cat-file", "--batch" }, true, source, &error)) << error.CStr();
+	const std::filesystem::path index =
+		inPack.GetGitDir() / FString::Format("index.stash.{}", stash.GetProcessId()).ToPath();
+	ASSERT_TRUE(platform::WriteFileText(index, ""));
+	std::atomic<bool> bMovedMeanwhile = false;
+	std::jthread ends([&]
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+		bMovedMeanwhile = tree.Exists("/Project/Пакет/Тека/0.txt");
+		platform::RemoveFile(index);
+		stash.Kill();
+		(void)stash.Wait();
+	});
+	const SVcsResult result = tree.Writer->Run(MakeOp(std::move(steps)));
+	ends.join();
+	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
+	EXPECT_FALSE(bMovedMeanwhile);
+	EXPECT_TRUE(tree.Exists("/Project/Пакет/Тека/3.txt"));
 }

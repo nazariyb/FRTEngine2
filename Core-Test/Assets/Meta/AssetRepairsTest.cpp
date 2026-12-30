@@ -2376,6 +2376,47 @@ TEST(AssetRepairs, EveryRootWithAnUnfinishedOperationIsReportedAtStartUpWhatever
 	EXPECT_TRUE(secondLines[0].Contains(self + " finishes it")) << secondLines[0].CStr();
 }
 
+// Once somebody has put its files back, the owner goes on with it no more than anybody else does: a reader says who decides.
+TEST(AssetRepairs, OfAnOperationThatWaitsForAPersonNobodySaysThatItsOwnerFinishesIt)
+{
+	CRepairTree tree("Чекає на людину");
+	const SScratchEngine engine(tree);
+	const std::filesystem::path content = engine.ProjectDir / "Content";
+	ASSERT_TRUE(platform::WriteFileText(content / "a.txt", "a"));
+	ASSERT_TRUE(platform::WriteFileText(content / "b.txt", "b"));
+	const std::shared_ptr<const CMountTable> mounts = engine.Mounts();
+	{
+		SAssetWriterDesc desc;
+		desc.Mounts = mounts.get();
+		desc.OwnerRoot = engine.ProjectDir;
+		desc.bHoldsLock = true;
+		CAssetWriter writer(std::move(desc));
+		writer.SetStopAfterStepForTest(1u);
+		EXPECT_NE(
+			writer.Run(frt::test::meta::MakeOp({
+				frt::test::meta::FileStep(EAssetOpStep::Move, "/Project/a.txt", "a", "/Project/c.txt"),
+				frt::test::meta::FileStep(EAssetOpStep::Move, "/Project/b.txt", "b", "/Project/d.txt")
+			})).Error,
+			EVcsError::None);
+	}
+	SAssetOwnershipRequest request = engine.Request();
+	request.Mounts = mounts.get();
+	request.bReadOnly = true;
+	std::vector<FString> lines = DescribeUnfinishedOperations(request, ClaimAssetOwnership(request), false);
+	ASSERT_EQ(lines.size(), 1u);
+	EXPECT_TRUE(lines[0].Contains("its owner finishes it")) << lines[0].CStr();
+
+	std::error_code ec;
+	std::filesystem::rename(content / "c.txt", content / "a.txt", ec);
+	ASSERT_FALSE(ec);
+	lines = DescribeUnfinishedOperations(request, ClaimAssetOwnership(request), false);
+	ASSERT_EQ(lines.size(), 1u);
+	EXPECT_FALSE(lines[0].Contains("finishes it")) << lines[0].CStr();
+	EXPECT_TRUE(
+		lines[0].Contains("is not finished: the files that it had moved are back at their old place. \"Retry\""))
+		<< lines[0].CStr();
+}
+
 // Edits [6], [64]: a host hands Safety.BuilderSourceGuard of the rule file that governs its process to the builder guard at
 // start-up; a missing file gives the default, on.
 TEST(AssetRepairs, AHostAppliesSafetyBuilderSourceGuardOfItsRuleFile)
@@ -4763,4 +4804,102 @@ TEST(AssetRepairs, AnOpThatFinishesAnotherLeavesNoRevisionWithoutItsFiles)
 	EXPECT_EQ(rig.GuidAt("/Project/В/d.png"), MakeGuid(kGuidC));
 	const std::vector<FString> guids = { GuidA, GuidB };
 	ExpectNoGap(*rig.Registry, before, guids);
+}
+
+// New files by the hundred, one operation each, and a lock of git that stays: that is waited for once, and not by each of them.
+TEST(AssetRepairs, GitThatIsAtWorkStopsTheRestOfTheRepairsAndNotEachOfThem)
+{
+	for (const bool bNow : { false, true })
+	{
+		SCOPED_TRACE(bNow ? "of a verb" : "by themselves");
+		CRepairTree tree(bNow ? "Замок команди" : "Замок");
+		CRig rig(tree);
+		rig.Open();
+		rig.Settle();
+		const auto count = [&tree]
+		{
+			uint32 metas = 0u;
+			for (uint32 file = 0u; file < 5u; ++file)
+			{
+				metas += tree.Exists(FString::Format("{}.png.meta", file)) ? 1u : 0u;
+			}
+			return metas;
+		};
+		for (uint32 file = 0u; file < 5u; ++file)
+		{
+			tree.WritePng(FString::Format("{}.png", file), file + 4u);
+		}
+		rig.Vcs.SetPatienceMs(1000u);
+		rig.Vcs.SetLook({ VcsActivity_E::Quiet, 1u, 60000u });
+		std::atomic<bool> bLocked = false;
+		rig.Vcs.SetDuringLook([&]
+		{
+			if (count() == 1u && !bLocked.exchange(true))
+			{
+				rig.Vcs.SetBusy(true, true);
+				rig.Vcs.SetLook({ VcsActivity_E::Locked, 2u, 0u });
+			}
+		});
+		rig.Scan();
+		const auto began = std::chrono::steady_clock::now();
+		if (bNow)
+		{
+			const SRepairReport report = rig.Repairs().RunNow(SRepairOptions {});
+			EXPECT_EQ(report.Applied, 1u);
+			EXPECT_EQ(report.Refused, 0u);
+			EXPECT_TRUE(std::ranges::any_of(report.Problems, [] (const SDiagnostic& Problem)
+			{
+				return Problem.Severity == ESeverity::Error
+					&& Problem.Message.Contains("Recording is changing files, and has not come to an end");
+			}));
+		}
+		else
+		{
+			rig.Settle();
+			rig.Settle(1600u);
+		}
+#if FRT_BUILD_DEBUG
+		constexpr std::chrono::milliseconds kLimit { 3500 };
+#else
+		constexpr std::chrono::milliseconds kLimit { 1900 };
+#endif
+		EXPECT_LT(std::chrono::steady_clock::now() - began, kLimit) << "one patience, of five";
+		EXPECT_TRUE(bLocked);
+		EXPECT_EQ(count(), 1u);
+		EXPECT_FALSE(rig.Repairs().GetWriter()->GetUnfinished().has_value());
+		rig.Vcs.SetDuringLook(nullptr);
+		rig.Vcs.SetBusy(false, false);
+		rig.Vcs.SetLook({ VcsActivity_E::Quiet, 3u, 60000u });
+		if (!bNow)
+		{
+			EXPECT_TRUE(rig.Problems(Vcs002).empty()) << rig.DescribeProblems().CStr();
+		}
+		rig.Settle(60'000u);
+		EXPECT_EQ(count(), 5u) << "without anybody's word: " << rig.DescribeProblems().CStr();
+	}
+}
+
+// The closing beside a repair that waits for git.
+TEST(AssetRepairs, ARepairThatWaitsForGitEndsWithTheRegistry)
+{
+	CRepairTree tree("Кінець ремонту");
+	CRig rig(tree, [] (SLifecycleDesc& Lifecycle, SAssetRegistryDesc&) { Lifecycle.bLive = true; });
+	rig.Open();
+	rig.Settle();
+	tree.WritePng("a.png", 5u);
+	std::atomic<bool> bWaits = false;
+	rig.Vcs.SetLook({ VcsActivity_E::Locked, 2u, 0u });
+	rig.Vcs.SetDuringLook([&] { bWaits = true; });
+	rig.Scan();
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		rig.Pool.PumpCompletions();
+		rig.Registry->Pump();
+		return bWaits.load();
+	}, std::chrono::seconds(30)));
+	const auto began = std::chrono::steady_clock::now();
+	rig.Registry->ShutDown();
+	EXPECT_LT(std::chrono::steady_clock::now() - began, std::chrono::seconds(FRT_BUILD_DEBUG ? 4 : 1));
+	rig.Registry.reset();
+	EXPECT_FALSE(tree.Exists("a.png.meta"));
 }

@@ -2,12 +2,15 @@
 
 #include <algorithm>
 #include <cstring>
+#include <set>
 #include <span>
 #include <thread>
 
 #include "Assets/FileHash.h"
 #include "Assets/Meta/LifecycleTypes.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/OpSummary.h"
+#include "Assets/Meta/OpUndo.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Platform/FileMove.h"
@@ -57,17 +60,6 @@ constexpr uint32 kQuietMs = 1000u;   // of rest: git shows nothing for some 30 m
 		: now->Size == Known->Size && now->LastWriteTime == Known->LastWriteTime;
 }
 
-/**
- * Whether, by Look, which was asked at AtMs, no command that began before SinceMs can still take away files that it has not
- * listed. Such a one shows within kQuietMs that it puts files away, and then a new SinceMs counts. A lock that comes and goes
- * meanwhile is no reason to wait longer, or a `git status` every second would keep everybody waiting for good: its command
- * has begun later, and if it is one that takes files away it finds each of them where it stays.
- */
-[[nodiscard]] bool IsAtRest (const VcsLook_D& Look, uint64 AtMs, uint64 SinceMs)
-{
-	return Look.Activity == VcsActivity_E::Quiet && (Look.QuietMs >= kQuietMs || AtMs >= SinceMs + kQuietMs);
-}
-
 [[nodiscard]] bool IsOnVolumeOf (const platform::SFileIdentity& File, const platform::SFileIdentity& Other) noexcept
 {
 	return File.IsValid() && Other.IsValid() && std::memcmp(File.Bytes, Other.Bytes, sizeof(uint64)) == 0;
@@ -90,17 +82,75 @@ constexpr uint32 kQuietMs = 1000u;   // of rest: git shows nothing for some 30 m
 }
 
 
+Rest_T::Rest_T (const IVcsProvider& InProvider)
+	: Provider(&InProvider)
+	, AskedAtMs(GetClockMs())
+{}
+
+VcsLook_D Rest_T::Look ()
+{
+	constexpr uint64 kMostPerLookMs = 50u;
+	const uint64 beganMs = GetClockMs();
+	const VcsLook_D look = Provider->Look();
+	const uint64 tookMs = GetClockMs() - beganMs;
+	RestMs += std::min(beganMs - AskedAtMs, kMostPerLookMs);
+	AskedAtMs = beganMs;
+	bAtOnce = tookMs <= kMostPerLookMs;
+	StoodMs += bAtOnce ? 0u : tookMs;
+	if (look.Activity == VcsActivity_E::Rewriting)
+	{
+		Restart();
+	}
+	bEnough = look.Activity == VcsActivity_E::Quiet && (HasRested() || (bAtOnce && look.QuietMs >= kQuietMs + StoodMs));
+	return look;
+}
+
+void Rest_T::Restart ()
+{
+	RestMs = 0u;
+	AskedAtMs = GetClockMs();
+}
+
+bool Rest_T::HasRested () const noexcept
+{
+	return RestMs >= kQuietMs;
+}
+
+
+bool HaveSameBytes (const std::filesystem::path& One, const std::filesystem::path& Other)
+{
+	const std::optional<platform::SFileStat> one = StatFile(One);
+	const std::optional<platform::SFileStat> other = StatFile(Other);
+	if (!one.has_value() || !other.has_value() || one->Size != other->Size)
+	{
+		return false;
+	}
+	if (one->Identity.IsValid() && one->Identity == other->Identity)
+	{
+		return true;
+	}
+	const std::optional<hash::SContentHash> hash = HashFileStable(One);
+	return hash.has_value() && hash == HashFileStable(Other);
+}
+
 std::filesystem::path GetSecondNamePath (const std::filesystem::path& UndoFolder, size_t Step)
 {
 	return UndoFolder / FString::Format("second-{}", Step).ToPath();
 }
 
 
-OpWatch_T::OpWatch_T (std::vector<WatchedStep_D> InSteps, std::filesystem::path InUndoFolder, uint32 InLongestWaitMs)
+OpWatch_T::OpWatch_T (
+	std::vector<WatchedStep_D> InSteps,
+	std::filesystem::path InUndoFolder,
+	const std::atomic<bool>* bInEndsWaits,
+	uint32 InLongestWaitMs)
 	: Steps(std::move(InSteps))
 	, States(Steps.size())
+	, Pairs(Steps.size(), kNoStep)
+	, Overwriters(Steps.size(), kNoStep)
 	, UndoFolder(std::move(InUndoFolder))
 	, Since(std::chrono::system_clock::now())
+	, bEndsWaits(bInEndsWaits)
 	, LongestWaitMs(InLongestWaitMs)
 {
 	// An earlier run of the operation made the folder at its beginning.
@@ -121,14 +171,62 @@ OpWatch_T::OpWatch_T (std::vector<WatchedStep_D> InSteps, std::filesystem::path 
 			step.bCaseOnly = step.Step->Path.FoldCase() == step.Step->ToPath.FoldCase();
 			MovedBy.emplace(step.Step->ToPath, index);
 		}
+		else if (MakesFile(*step.Step))
+		{
+			const auto moved =
+				MovedBy.find(step.Step->Kind == EAssetOpStep::WriteFile ? step.Step->Path : step.Step->ToPath);
+			if (moved != MovedBy.end() && Overwriters[moved->second] == kNoStep)
+			{
+				Overwriters[moved->second] = index;
+			}
+		}
 		if (step.Provider != nullptr && FindSeen(index) == nullptr)
 		{
-			const VcsLook_D look = step.Provider->Look();
-			Providers.push_back({
-				step.Provider, look.Stamp, look.Activity == VcsActivity_E::Quiet && look.QuietMs >= kQuietMs
-			});
+			Providers.emplace_back(step.Provider);
 		}
 	}
+	for (const auto& [path, index] : MovedBy)
+	{
+		const std::optional<FStringView> source = GetMetaSource(path);
+		const auto asset = source.has_value() ? MovedBy.find(FString(*source)) : MovedBy.end();
+		if (asset != MovedBy.end())
+		{
+			Pairs[index] = asset->second;
+			Pairs[asset->second] = index;
+		}
+	}
+	for (Seen_D& seen : Providers)
+	{
+		if (!bMetasOnly)
+		{
+			seen.Provider->PrepareLook(ListPlaces(*seen.Provider));
+		}
+		seen.Stamp = seen.Rest.Look().Stamp;
+		seen.bAtRest = seen.Rest.IsEnough();
+	}
+}
+
+// Of each folder that the operation takes a file from or puts one into, one file: all of them are in the same repository.
+std::vector<FString> OpWatch_T::ListPlaces (const IVcsProvider& Provider) const
+{
+	std::vector<FString> files;
+	std::set<std::filesystem::path> folders;
+	for (const WatchedStep_D& step : Steps)
+	{
+		for (const std::filesystem::path* const file : { &step.From, &step.To })
+		{
+			if (step.Provider == &Provider && !file->empty() && folders.insert(file->parent_path()).second)
+			{
+				files.push_back(FString::FromPath(*file));
+			}
+		}
+	}
+	return files;
+}
+
+bool OpWatch_T::IsEnding () const
+{
+	return jobs::CWorkerPool::IsCancelled() || (bEndsWaits != nullptr && bEndsWaits->load(std::memory_order_relaxed));
 }
 
 OpWatch_T::Seen_D* OpWatch_T::FindSeen (size_t Step)
@@ -174,20 +272,34 @@ void OpWatch_T::GiveSecondName (size_t Step)
 	const Seen_D* const seen = FindSeen(Step);
 	const std::filesystem::path name = GetSecondName(Step);
 	if (!stat.has_value() || seen == nullptr || seen->Stamp == 0u || !CanGiveSecondNames()
-		|| !IsOnVolumeOf(stat->Identity, UndoIdentity) || platform::Stat(name).has_value())
+		|| !IsOnVolumeOf(stat->Identity, UndoIdentity))
 	{
 		return;
 	}
+	const std::filesystem::path& file = state.bDone ? GetTarget(Step) : Steps[Step].From;
+	if (const std::optional<platform::SFileStat> named = platform::Stat(name); named.has_value())
+	{
+		// It had its name when the other one of its asset moved, and may have been saved into a new file since.
+		const std::optional<platform::SFileStat> now = state.bDone ? std::nullopt : StatFile(file);
+		if (!now.has_value() || now->Identity == named->Identity)
+		{
+			return;
+		}
+		platform::RemoveFile(name);
+	}
 	bool bLinked = false;
-	if (!platform::LinkOrCopyFile(state.bDone ? GetTarget(Step) : Steps[Step].From, name, nullptr, &bLinked)
-		|| !bLinked)
+	if (!platform::LinkOrCopyFile(file, name, nullptr, &bLinked) || !bLinked)
 	{
 		platform::RemoveFile(name);
 	}
 }
 
-FString OpWatch_T::PutBackOfEarlierRun ()
+FString OpWatch_T::PutBackOfEarlierRun (const std::vector<bool>& Done)
 {
+	for (size_t index = 0u; index < std::min(Steps.size(), Done.size()); ++index)
+	{
+		States[index].bNoted = Done[index];
+	}
 	const std::vector<size_t> missing = FindMissing();
 	return std::ranges::any_of(missing, [this] (size_t Step) { return HasLastBytes(Step); })
 		? BringBackAtRest(false)
@@ -211,6 +323,18 @@ FString OpWatch_T::PutBackAtEnd (const std::vector<bool>& Done, bool bLookedThen
 	return BringBackAtRest(true);
 }
 
+void OpWatch_T::FindLost (const std::vector<bool>& Done, uint32 LongestMs)
+{
+	AnswerUntilMs = LongestMs != ~0u ? GetClockMs() + LongestMs : AnswerUntilMs;
+	TakeNotes(Done);
+	Gone = FindMissing();
+	PutAway = FindPutAway(Gone);
+	std::erase_if(Gone, [this] (size_t Step)
+	{
+		return std::ranges::binary_search(PutAway, Step) || FindPlace(Step) == Place_E::Nowhere;
+	});
+}
+
 // Of an earlier run, whose journal says which steps were done; it may have lost that, and then every Move may be done.
 void OpWatch_T::TakeNotes (const std::vector<bool>& Done)
 {
@@ -219,6 +343,7 @@ void OpWatch_T::TakeNotes (const std::vector<bool>& Done)
 		const SAssetOpStep& step = *Steps[index].Step;
 		State_D& state = States[index];
 		state.bDone = Done[index];
+		state.bNoted = Done[index];
 		state.bBack = step.Kind == EAssetOpStep::Move && !state.bDone;
 		if (state.bDone && MakesFile(step))
 		{
@@ -233,20 +358,21 @@ FString OpWatch_T::BringBackAtRest (bool bEnds)
 	const uint64 beganMs = GetClockMs();
 	while (true)
 	{
-		for (const Seen_D& seen : Providers)
+		for (Seen_D& seen : Providers)
 		{
 			const WatchStop_E stop = WaitForRest(seen, beganMs);
 			if (stop == WatchStop_E::No)
 			{
 				continue;
 			}
-			if (!bEnds)
-			{
-				return FString::Format("{} is changing files, and has not come to an end", seen.Provider->GetName());
-			}
 			if (stop == WatchStop_E::Cancelled)
 			{
+				bCutShort = true;
 				return "this process ends";
+			}
+			if (!bEnds)
+			{
+				return DescribeStillChanging(seen.Provider->GetName(), FindLeftLock(seen));
 			}
 			if (seen.Provider->Look().Activity == VcsActivity_E::Rewriting)
 			{
@@ -262,21 +388,26 @@ FString OpWatch_T::BringBackAtRest (bool bEnds)
 		for (const size_t step : missing)
 		{
 			States[step].bStays = States[step].bStays || !HasLastBytes(step);
+			if (bEnds)
+			{
+				JoinPair(step);
+			}
 		}
 		const size_t count = BringBack(missing);
-		if (const auto gone = std::ranges::find_if(Gone, [this] (size_t Step) { return !States[Step].bStays; });
-			gone != Gone.end())
+		if (bCutShort)
 		{
-			const SAssetOpStep& step = *Steps[*gone].Step;
-			return FString::Format(
-				"'{}' is gone, and could not be put back",
-				unicode::ToDisplayText(States[*gone].bBack || step.ToPath.IsEmpty() ? step.Path : step.ToPath));
+			return "this process ends";
+		}
+		if (!WhyNotBack.IsEmpty())
+		{
+			return WhyNotBack;
 		}
 		// Once more after files that have come, unless nothing was written meanwhile that could take them again.
-		if (count == 0u || std::ranges::all_of(Providers, [] (const Seen_D& Seen)
+		if (count == 0u || std::ranges::all_of(Providers, [] (Seen_D& Seen)
 			{
-				const VcsLook_D look = Seen.Provider->Look();
-				return look.Activity == VcsActivity_E::Quiet && look.QuietMs >= kQuietMs;
+				Seen.Rest.Restart();
+				(void)Seen.Rest.Look();
+				return Seen.Rest.IsEnough();
 			}))
 		{
 			return {};
@@ -284,8 +415,80 @@ FString OpWatch_T::BringBackAtRest (bool bEnds)
 	}
 }
 
-std::vector<size_t> OpWatch_T::FindMissing () const
+bool OpWatch_T::HasLastBytesAtOldPlace (size_t Step, const platform::SFileStat& From)
 {
+	std::optional<Compared_D>& known = States[Step].Compared;
+	const std::filesystem::path name = GetSecondName(Step);
+	const std::optional<platform::SFileStat> named = StatFile(name);
+	const auto isAsBefore = [] (const platform::SFileStat& Now, const platform::SFileStat& Then)
+	{
+		return Now.Identity == Then.Identity && Now.Size == Then.Size && Now.LastWriteTime == Then.LastWriteTime;
+	};
+	if (known.has_value() && isAsBefore(From, known->From) && named.has_value() == known->Name.has_value()
+		&& (!named.has_value() || isAsBefore(*named, *known->Name)))
+	{
+		return known->bSame;
+	}
+	// The second name first: the file may have been saved after the operation was planned.
+	const hash::SContentHash& planned = Steps[Step].Step->Hash;
+	const bool bSame = named.has_value()
+		? HaveSameBytes(Steps[Step].From, name)
+		: !planned.IsValid() || HashFileStable(Steps[Step].From) == planned;
+	known = Compared_D { From, named, bSame };
+	return bSame;
+}
+
+/**
+ * Of a Move that nobody has noted, a file at the old place that is another one than the second name's may be what somebody has
+ * saved since. Then it is his, and the older one is no loss. Only one that is as the VCS has it was put there by the VCS.
+ */
+void OpWatch_T::MarkReplaced (IVcsProvider& Provider)
+{
+	std::vector<size_t> asked;
+	std::vector<FString> files;
+	for (size_t index = 0u; index < Steps.size(); ++index)
+	{
+		const WatchedStep_D& step = Steps[index];
+		State_D& state = States[index];
+		if (step.Provider != &Provider || step.Step->Kind != EAssetOpStep::Move)
+		{
+			continue;
+		}
+		state.bReplaced = false;
+		const std::optional<platform::SFileStat> from =
+			state.bWrittenOver || StatFile(step.To).has_value() ? std::nullopt : StatFile(step.From);
+		const bool bMoved = state.bDone || state.bNoted;
+		if (!from.has_value() || (!bMoved && !StatFile(GetSecondName(index)).has_value())
+			|| HasLastBytesAtOldPlace(index, *from))
+		{
+			continue;
+		}
+		state.bReplaced = bMoved;
+		if (!bMoved)
+		{
+			asked.push_back(index);
+			files.push_back(FString::FromPath(step.From));
+		}
+	}
+	std::vector<SVcsStatus> states;
+	if (!asked.empty() && Provider.StatusOf(files, states).Error == EVcsError::None)
+	{
+		for (size_t one = 0u; one < std::min(asked.size(), states.size()); ++one)
+		{
+			States[asked[one]].bReplaced = states[one].State == EVcsState::Clean;
+		}
+	}
+}
+
+std::vector<size_t> OpWatch_T::FindMissing ()
+{
+	for (const Seen_D& seen : Providers)
+	{
+		if (seen.Stamp != 0u)
+		{
+			MarkReplaced(*seen.Provider);
+		}
+	}
 	std::vector<size_t> missing;
 	for (size_t index = 0u; index < Steps.size(); ++index)
 	{
@@ -296,7 +499,8 @@ std::vector<size_t> OpWatch_T::FindMissing () const
 		{
 			continue;
 		}
-		if (!StatFile(GetTarget(index)).has_value() && !(bMove && StatFile(step.From).has_value()))
+		if (!StatFile(GetTarget(index)).has_value()
+			&& !(bMove && !States[index].bReplaced && StatFile(step.From).has_value()))
 		{
 			missing.push_back(index);
 		}
@@ -309,7 +513,67 @@ bool OpWatch_T::HasLastBytes (size_t Step) const
 {
 	const auto seen = std::ranges::find(Providers, Steps[Step].Provider, &Seen_D::Provider);
 	return seen != Providers.end() && seen->Stamp != 0u
-		&& (Steps[Step].Step->Kind == EAssetOpStep::WriteFile || StatFile(GetSecondName(Step)).has_value());
+		&& (Steps[Step].Step->Kind == EAssetOpStep::WriteFile || !FindLastName(Step).empty());
+}
+
+/**
+ * A meta that has moved is written over at its new place, and a command that has put its asset back at the old one has most often
+ * put the meta there too, as it was. What was written would only be a meta without an asset. Where the VCS knew the asset alone,
+ * the meta has to be beside it again. One that is there with other bytes is another state: it had changes that are only in what
+ * was written.
+ */
+OpWatch_T::Place_E OpWatch_T::FindPlace (size_t Step)
+{
+	const size_t moved = Steps[Step].Step->Kind != EAssetOpStep::Move ? FindMoveUnder(Step) : kNoStep;
+	if (moved == kNoStep)
+	{
+		return Place_E::New;
+	}
+	const size_t pair = Pairs[moved];
+	const bool bPairAtOld = pair != kNoStep && StatFile(Steps[pair].From).has_value();
+	const bool bPairAtNew = pair != kNoStep && StatFile(Steps[pair].To).has_value();
+	if (const std::optional<platform::SFileStat> from = StatFile(Steps[moved].From); from.has_value())
+	{
+		return (!bPairAtNew || bPairAtOld) && HasLastBytesAtOldPlace(moved, *from) ? Place_E::Nowhere : Place_E::New;
+	}
+	return bPairAtOld && !bPairAtNew && !FindLastName(moved).empty() ? Place_E::Old : Place_E::New;
+}
+
+std::filesystem::path OpWatch_T::FindLastName (size_t Step) const
+{
+	if (std::filesystem::path name = GetSecondName(Step); StatFile(name).has_value())
+	{
+		return name;
+	}
+	const size_t pair = Pairs[Step];
+	if (pair == kNoStep || Overwriters[Step] == kNoStep
+		|| (!StatFile(Steps[pair].To).has_value() && !StatFile(Steps[pair].From).has_value()
+			&& !StatFile(GetSecondName(pair)).has_value()))
+	{
+		return {};
+	}
+	return FindKeptFile(Steps[Overwriters[Step]].Step->PriorHash);
+}
+
+std::filesystem::path OpWatch_T::FindKeptFile (const hash::SContentHash& Hash) const
+{
+	if (!Kept.has_value())
+	{
+		Kept.emplace();
+		platform::EnumerateDirectory(UndoFolder, [this] (const platform::SDirectoryEntry& Entry)
+		{
+			const std::filesystem::path file = UndoFolder / Entry.Name.ToPath();
+			const FString place =
+				FString::Format("Local/Assets/Undo/{}/{}", FString::FromPath(UndoFolder.filename()), Entry.Name);
+			const std::optional<hash::SContentHash> hash = IsKeptFile(place) ? HashFileStable(file) : std::nullopt;
+			if (hash.has_value())
+			{
+				Kept->emplace_back(*hash, file);
+			}
+		});
+	}
+	const auto found = std::ranges::find(*Kept, Hash, &std::pair<hash::SContentHash, std::filesystem::path>::first);
+	return Hash.IsValid() && found != Kept->end() ? found->second : std::filesystem::path();
 }
 
 void OpWatch_T::Begin (bool bReplay)
@@ -356,20 +620,31 @@ bool OpWatch_T::Before (size_t Step)
 	}
 	if (Steps[Step].Step->Kind == EAssetOpStep::Move && !States[Step].bDone)
 	{
-		GiveSecondName(Step);   // before the look: the move follows that at once
+		// Before the look: the move follows that at once. The other one of the asset first: a process that ends between the two
+		// leaves no name of a file whose meta has none.
+		if (const size_t pair = Pairs[Step]; pair != kNoStep && !States[pair].bDone)
+		{
+			GiveSecondName(pair);
+		}
+		GiveSecondName(Step);
 	}
 	const VcsLook_D look = seen->Provider->Look();
 	return (look.Activity == VcsActivity_E::Quiet && look.Stamp == seen->Stamp) || Settle(*seen, false);
 }
 
-// Step has made its file: where that is one that a Move has brought, it is no longer the Move's.
-void OpWatch_T::MarkWrittenOver (size_t Step)
+size_t OpWatch_T::FindMoveUnder (size_t Step) const
 {
 	const SAssetOpStep& step = *Steps[Step].Step;
 	const auto moved = MovedBy.find(step.Kind == EAssetOpStep::WriteFile ? step.Path : step.ToPath);
-	if (moved != MovedBy.end() && moved->second != Step)
+	return moved != MovedBy.end() && moved->second != Step ? moved->second : kNoStep;
+}
+
+// Step has made its file: where that is one that a Move has brought, it is no longer the Move's.
+void OpWatch_T::MarkWrittenOver (size_t Step)
+{
+	if (const size_t moved = FindMoveUnder(Step); moved != kNoStep)
 	{
-		States[moved->second].bWrittenOver = true;
+		States[moved].bWrittenOver = true;
 	}
 }
 
@@ -403,6 +678,7 @@ void OpWatch_T::After (size_t Step)
 	if (const VcsLook_D look = step.bCaseOnly ? seen->Provider->Look() : VcsLook_D();
 		step.bCaseOnly && look.Activity == VcsActivity_E::Quiet)
 	{
+		seen->bAtRest = seen->bAtRest && look.Stamp == seen->Stamp;   // or another command wrote there, and nobody can tell
 		seen->Stamp = look.Stamp;
 	}
 }
@@ -431,7 +707,7 @@ VcsFailure_E OpWatch_T::OnFailure (size_t Step)
 	}
 	const VcsLook_D look = seen->Provider->Look();
 	if ((look.Activity == VcsActivity_E::Quiet && look.Stamp == seen->Stamp) || States[Step].Retries == kMostRetries
-		|| jobs::CWorkerPool::IsCancelled())
+		|| IsEnding())
 	{
 		return VcsFailure_E::GoBack;
 	}
@@ -449,8 +725,15 @@ bool OpWatch_T::Finish ()
 	}
 	for (Seen_D& seen : Providers)
 	{
-		const VcsLook_D look = seen.Provider->Look();
-		if (seen.bAtRest && look.Activity == VcsActivity_E::Quiet && look.Stamp == seen.Stamp)
+		const VcsLook_D look = seen.Rest.Look();
+		// Git deletes the files of a stash one by one and writes nothing of its own meanwhile.
+		if (seen.bAtRest && seen.Rest.WasAtOnce() && look.Activity == VcsActivity_E::Quiet && look.Stamp == seen.Stamp
+			&& (seen.Stamp == 0u || !HasChanged(seen, false)))
+		{
+			continue;
+		}
+		// Nobody waits for new metas: one that a command takes yet is made again.
+		if (bMetasOnly && !HasChanged(seen, false))
 		{
 			continue;
 		}
@@ -471,7 +754,7 @@ bool OpWatch_T::Finish ()
 
 WatchStop_E OpWatch_T::WaitABit (const Seen_D& Seen, uint64 BeganMs)
 {
-	if (jobs::CWorkerPool::IsCancelled())
+	if (IsEnding())
 	{
 		return WatchStop_E::Cancelled;
 	}
@@ -485,15 +768,13 @@ WatchStop_E OpWatch_T::WaitABit (const Seen_D& Seen, uint64 BeganMs)
 	return WatchStop_E::No;
 }
 
-WatchStop_E OpWatch_T::WaitForRest (const Seen_D& Seen, uint64 BeganMs)
+WatchStop_E OpWatch_T::WaitForRest (Seen_D& Seen, uint64 BeganMs)
 {
-	uint64 sinceMs = GetClockMs();
+	Seen.Rest.Restart();
 	while (true)
 	{
-		const uint64 atMs = GetClockMs();
-		const VcsLook_D look = Seen.Provider->Look();
-		sinceMs = look.Activity == VcsActivity_E::Rewriting ? GetClockMs() : sinceMs;
-		if (IsAtRest(look, atMs, sinceMs))
+		(void)Seen.Rest.Look();
+		if (Seen.Rest.IsEnough())
 		{
 			return WatchStop_E::No;
 		}
@@ -504,31 +785,36 @@ WatchStop_E OpWatch_T::WaitForRest (const Seen_D& Seen, uint64 BeganMs)
 	}
 }
 
+FString OpWatch_T::FindLeftLock (const Seen_D& Seen) const
+{
+	return LongestWaitMs == ~0u && Seen.Provider->Look().Activity == VcsActivity_E::Locked
+		? Seen.Provider->FindLockFile()
+		: FString();
+}
+
 /**
  * Waits until the VCS of Seen is at rest, and says whether the files are as they were left. A lock alone is most often a
  * command that looks at the tree, a `git status` of somebody's editor every second or so: the files are looked at as soon as it
  * is gone. After a command that puts files away, when something is another way, and behind the last step (bAtEnd), only
- * IsAtRest will do. Behind new metas alone it is as before any step: each is an operation of its own, by the thousand at
+ * Rest_T::IsEnough will do. Behind new metas alone it is as before any step: each is an operation of its own, by the thousand at
  * times, and a second for each would hold up whatever a person does meanwhile.
  */
 bool OpWatch_T::Settle (Seen_D& Seen, bool bAtEnd)
 {
 	const uint64 beganMs = GetClockMs();
-	uint64 sinceMs = beganMs;
+	Seen.Rest.Restart();
 	bool bLong = bAtEnd && !bMetasOnly;
 	bool bPutsAway = false;
 	while (true)
 	{
-		const uint64 atMs = GetClockMs();
-		const VcsLook_D look = Seen.Provider->Look();
+		const VcsLook_D look = Seen.Rest.Look();
 		if (look.Activity == VcsActivity_E::Rewriting)
 		{
 			bLong = true;
 			bPutsAway = true;
-			sinceMs = GetClockMs();
 		}
 		Seen.bAtRest = Seen.bAtRest && look.Activity == VcsActivity_E::Quiet && look.Stamp == Seen.Stamp;
-		if (look.Activity != VcsActivity_E::Quiet || (bLong && !IsAtRest(look, atMs, sinceMs)))
+		if (look.Activity != VcsActivity_E::Quiet || (bLong && !Seen.Rest.IsEnough()))
 		{
 			Stopped = WaitABit(Seen, beganMs);
 			if (Stopped == WatchStop_E::No)
@@ -538,12 +824,13 @@ bool OpWatch_T::Settle (Seen_D& Seen, bool bAtEnd)
 			// A lock that stays, which may be one that a git which crashed has left.
 			const bool bLockStays = Stopped == WatchStop_E::Waited && look.Activity == VcsActivity_E::Locked;
 			const bool bChanged = bLockStays && HasChanged(Seen, bPutsAway);
-			if (bAtEnd && bLockStays && !bChanged && atMs >= sinceMs + kQuietMs)
+			if (bAtEnd && bLockStays && !bChanged && Seen.Rest.HasRested())
 			{
 				Stopped = WatchStop_E::No;
 				return true;
 			}
 			StoppedBy = Seen.Provider;
+			LockFile = bLockStays ? FindLeftLock(Seen) : FString();
 			// Not at a start, which waits for a moment only: its files may be on their way.
 			if (bChanged && LongestWaitMs == ~0u)
 			{
@@ -568,7 +855,7 @@ bool OpWatch_T::Settle (Seen_D& Seen, bool bAtEnd)
 			break;
 		}
 		bLong = true;
-		sinceMs = startMs;
+		Seen.Rest.Restart();
 	}
 	Stopped = WatchStop_E::Changed;
 	StoppedBy = Seen.Provider;
@@ -638,29 +925,52 @@ bool OpWatch_T::HasChanged (const Seen_D& Seen, bool bPutsAway)
 	return false;
 }
 
+bool OpWatch_T::WaitsBesideMoved (size_t Step) const
+{
+	const State_D& state = States[Step];
+	const size_t pair = Pairs[Step];
+	return pair != kNoStep && States[pair].bDone && !state.bDone && !state.bBack && state.Source.has_value();
+}
+
+void OpWatch_T::JoinPair (size_t Step)
+{
+	const size_t pair = Pairs[Step];
+	if (pair == kNoStep)
+	{
+		return;
+	}
+	State_D& state = States[Step];
+	const State_D& other = States[pair];
+	state.bDone = StatFile(Steps[pair].To).has_value() || (other.bReplaced && !other.bStays && HasLastBytes(pair))
+		|| (!StatFile(Steps[pair].From).has_value() && (state.bDone || other.bDone));
+	state.bBack = !state.bDone;
+}
+
 /**
  * Of the files that the operation has moved or made: those that are gone, and are not at their old place either, are asked for
  * at the VCS, and get their place back where it does not have them. Then once more, unless it was quiet for so long that no
- * command can have listed the files before they came. bAtRest: IsAtRest, by now.
+ * command can have listed the files before they came. bAtRest: Rest_T::IsEnough, by now.
  */
-void OpWatch_T::PutBackLost (const Seen_D& Seen, uint64 BeganMs, bool bAtRest)
+void OpWatch_T::PutBackLost (Seen_D& Seen, uint64 BeganMs, bool bAtRest)
 {
 	while (true)
 	{
 		const uint64 stamp = Seen.Provider->Look().Stamp;
+		MarkReplaced(*Seen.Provider);
 		std::vector<size_t> lost;
 		for (size_t index = 0u; index < Steps.size(); ++index)
 		{
 			const WatchedStep_D& step = Steps[index];
 			const State_D& state = States[index];
-			if (step.Provider != Seen.Provider || !(state.bDone || state.bBack) || state.bWrittenOver)
+			const bool bAtOldPlace = state.bBack || WaitsBesideMoved(index);
+			if (step.Provider != Seen.Provider || !(state.bDone || bAtOldPlace) || state.bWrittenOver)
 			{
 				continue;
 			}
-			if (state.bBack)
+			if (bAtOldPlace)
 			{
 				// It may be in none of the lists of a command that looked at its old place too early and at its new one too late.
-				if (!StatFile(step.From).has_value() && !StatFile(step.To).has_value())
+				if ((state.bReplaced || !StatFile(step.From).has_value()) && !StatFile(step.To).has_value())
 				{
 					lost.push_back(index);
 				}
@@ -676,18 +986,22 @@ void OpWatch_T::PutBackLost (const Seen_D& Seen, uint64 BeganMs, bool bAtRest)
 				continue;
 			}
 			// Back at its old place, with what it held: as the VCS has it. With anything else, that is another state of it.
-			if (step.Step->Kind == EAssetOpStep::Move && StatFile(step.From).has_value()
-				&& (!step.Step->Hash.IsValid() || HashFileStable(step.From) == step.Step->Hash))
+			if (step.Step->Kind == EAssetOpStep::Move && !state.bReplaced && StatFile(step.From).has_value())
 			{
 				continue;
 			}
 			lost.push_back(index);
 		}
 		const size_t count = BringBack(lost);
-		const VcsLook_D look = Seen.Provider->Look();
+		if (bCutShort)
+		{
+			Stopped = WatchStop_E::Cancelled;
+			return;
+		}
+		Seen.Rest.Restart();
+		const VcsLook_D look = Seen.Rest.Look();
 		bCameToRest = bAtRest && look.Activity != VcsActivity_E::Rewriting
-			&& (count == 0u
-				|| (look.Activity == VcsActivity_E::Quiet && look.Stamp == stamp && look.QuietMs >= kQuietMs));
+			&& (count == 0u || (look.Stamp == stamp && Seen.Rest.IsEnough()));
 		// When it does not come to rest: the operation has stopped already, and whoever goes on with it brings them back.
 		if (bCameToRest || WaitForRest(Seen, BeganMs) != WatchStop_E::No)
 		{
@@ -698,11 +1012,21 @@ void OpWatch_T::PutBackLost (const Seen_D& Seen, uint64 BeganMs, bool bAtRest)
 	}
 }
 
-size_t OpWatch_T::BringBack (const std::vector<size_t>& Lost)
+SVcsResult OpWatch_T::AskPutAway (
+	IVcsProvider& Provider,
+	const std::vector<VcsMissing_D>& Files,
+	std::vector<bool>& Out)
 {
-	size_t count = 0u;
-	PutAway.clear();
-	Gone.clear();
+	const auto shouldStop = [this] { return IsEnding() || GetClockMs() >= AnswerUntilMs; };
+	SVcsResult result = Provider.FindPutAway(Files, Since, Out, shouldStop);
+	bCutShort = bCutShort || (!Files.empty() && shouldStop());
+	Out.resize(Files.size(), false);
+	return result;
+}
+
+std::vector<size_t> OpWatch_T::FindPutAway (const std::vector<size_t>& Lost)
+{
+	std::vector<size_t> putAway;
 	for (size_t begin = 0u; begin < Lost.size();)
 	{
 		IVcsProvider* const provider = Steps[Lost[begin]].Provider;
@@ -712,47 +1036,76 @@ size_t OpWatch_T::BringBack (const std::vector<size_t>& Lost)
 		{
 			const WatchedStep_D& step = Steps[Lost[end]];
 			const bool bMove = step.Step->Kind == EAssetOpStep::Move;
-			const std::filesystem::path name = GetSecondName(Lost[end]);
 			VcsMissing_D file { FString::FromPath(GetTarget(Lost[end])), {}, !bMove };
-			if (step.Step->Kind != EAssetOpStep::WriteFile && StatFile(name).has_value())
+			if (step.Step->Kind != EAssetOpStep::WriteFile)
 			{
-				file.LastName = FString::FromPath(name);
+				file.LastName = FString::FromPath(FindLastName(Lost[end]));
 			}
 			files.push_back(file);
 			file.File = bMove ? FString::FromPath(step.From) : file.File;
 			files.push_back(std::move(file));
 		}
 		std::vector<bool> held;
-		const SVcsResult asked = provider->FindPutAway(files, Since, held);
+		const SVcsResult asked = AskPutAway(*provider, files, held);
+		if (bCutShort)
+		{
+			return {};
+		}
 		if (asked.Error != EVcsError::None)
 		{
 			// All of them then: one that is there twice is in the way of getting it from the VCS, and one that is nowhere is lost.
 			log::Warning(
 				log::Assets, "{} does not say which files it has put away: {}", provider->GetName(), asked.Message);
 		}
-		held.resize(files.size(), false);
 		for (size_t at = begin; at < end; ++at)
 		{
-			const size_t step = Lost[at];
 			const size_t file = 2u * (at - begin);
 			if (held[file] || held[file + 1u])
 			{
-				PutAway.push_back(step);
-			}
-			else if (States[step].bStays || !GiveBack(step))
-			{
-				Gone.push_back(step);
-			}
-			else
-			{
-				++count;
-				if (std::ranges::find(PutBack, step) == PutBack.end())
-				{
-					PutBack.push_back(step);
-				}
+				putAway.push_back(Lost[at]);
 			}
 		}
 		begin = end;
+	}
+	return putAway;
+}
+
+size_t OpWatch_T::BringBack (const std::vector<size_t>& Lost)
+{
+	size_t count = 0u;
+	PutAway = FindPutAway(Lost);
+	Gone.clear();
+	WhyNotBack = FString();
+	if (bCutShort)
+	{
+		return 0u;
+	}
+	for (const size_t lost : Lost)
+	{
+		// In the order of the steps: an asset has its place by now when the turn of its meta comes.
+		const Place_E place = std::ranges::binary_search(PutAway, lost) ? Place_E::Nowhere : FindPlace(lost);
+		if (place == Place_E::Nowhere)
+		{
+			continue;
+		}
+		size_t step = lost;
+		if (place == Place_E::Old && !States[lost].bStays)
+		{
+			step = FindMoveUnder(lost);
+			States[step].bWrittenOver = false;
+			States[step].bDone = false;
+			States[step].bBack = true;
+		}
+		if (States[lost].bStays || !GiveBack(step))
+		{
+			Gone.push_back(lost);
+			continue;
+		}
+		++count;
+		if (std::ranges::find(PutBack, step) == PutBack.end())
+		{
+			PutBack.push_back(step);
+		}
 	}
 	return count;
 }
@@ -785,7 +1138,7 @@ std::vector<bool> OpWatch_T::FindDone () const
 	return done;
 }
 
-void OpWatch_T::AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<size_t>& InOutGone) const
+void OpWatch_T::AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<size_t>& InOutGone)
 {
 	for (const Seen_D& seen : Providers)
 	{
@@ -794,15 +1147,15 @@ void OpWatch_T::AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<
 		for (size_t index = 0u; index < Steps.size(); ++index)
 		{
 			if (Steps[index].Provider == seen.Provider && !States[index].bDone && !States[index].bBack
-				&& States[index].Source.has_value() && !StatFile(Steps[index].From).has_value())
+				&& States[index].Source.has_value() && !StatFile(Steps[index].From).has_value()
+				&& !std::ranges::contains(PutAway, index) && !std::ranges::contains(Gone, index))
 			{
 				taken.push_back(index);
 				files.push_back({ FString::FromPath(Steps[index].From) });
 			}
 		}
 		std::vector<bool> held;
-		(void)seen.Provider->FindPutAway(files, Since, held);   // that it does not say was told of with those that were moved
-		held.resize(files.size(), false);
+		(void)AskPutAway(*seen.Provider, files, held);   // that it does not say was told of with those that were moved
 		for (size_t at = 0u; at < taken.size(); ++at)
 		{
 			(held[at] ? InOutPutAway : InOutGone).push_back(taken[at]);
@@ -810,27 +1163,43 @@ void OpWatch_T::AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<
 	}
 }
 
-// The file that Step had moved or made, at the place where it wanted it, or where it had gone back to, never over another one.
+// The file that Step had moved or made, at the place where it wanted it, or where it had gone back to, never over another one:
+// where an older state of it has the old place, it gets the new one.
 bool OpWatch_T::GiveBack (size_t Step)
 {
 	const SAssetOpStep& step = *Steps[Step].Step;
 	State_D& state = States[Step];
-	const std::filesystem::path& target = state.bBack ? Steps[Step].From : GetTarget(Step);
+	const bool bToOldPlace = !state.bReplaced && (state.bBack || WaitsBesideMoved(Step));
+	const std::filesystem::path& target = bToOldPlace ? Steps[Step].From : GetTarget(Step);
+	const std::filesystem::path name =
+		step.Kind != EAssetOpStep::WriteFile ? FindLastName(Step) : std::filesystem::path();
 	platform::MakeFolder(target.parent_path());
 	FString error;
 	const bool bBack = step.Kind == EAssetOpStep::WriteFile
 		? platform::WriteFileNew(target, step.Bytes, &error)
-		: platform::LinkOrCopyFile(GetSecondName(Step), target, &error);
+		: platform::LinkOrCopyFile(name, target, &error);
 	if (!bBack)
 	{
-		log::Error(
-			log::Assets, "'{}' is gone, and could not be put back: {}",
-			unicode::ToDisplayText(step.Kind == EAssetOpStep::WriteFile || state.bBack ? step.Path : step.ToPath),
-			unicode::ToDisplayText(error));
+		const FString file =
+			unicode::ToDisplayText(step.Kind == EAssetOpStep::WriteFile || bToOldPlace ? step.Path : step.ToPath);
+		log::Error(log::Assets, "'{}' is gone, and could not be put back: {}", file, unicode::ToDisplayText(error));
+		if (WhyNotBack.IsEmpty())
+		{
+			WhyNotBack = FString::Format(
+				"'{}' is gone, and could not be put back: {}", file,
+				unicode::ToDisplayText(error).Replace(unicode::ToDisplayText(FString::FromPath(target)), file));
+			if (step.Kind != EAssetOpStep::WriteFile)
+			{
+				WhyNotBack.AppendFormat(
+					". Its content is in Local/Assets/Undo/{}/{}", FString::FromPath(UndoFolder.filename()),
+					FString::FromPath(name.filename()));
+			}
+		}
 		return false;
 	}
-	state.bDone = !state.bBack;
-	(state.bBack ? state.Source : state.Target) = StatFile(target);
+	state.bDone = !bToOldPlace;
+	state.bBack = state.bBack && bToOldPlace;
+	(bToOldPlace ? state.Source : state.Target) = StatFile(target);
 	return true;
 }
 }

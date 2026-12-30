@@ -1416,7 +1416,8 @@ void ReadUnfinished (const WriterSet_D& Set, std::span<const FString> Whys, Writ
 struct SOpsOutput
 {
 	std::vector<SOpResult> Results;
-	std::vector<SDiagnostic> Untracked;   // VCS003
+	std::vector<SDiagnostic> Untracked;      // VCS003
+	std::vector<SDiagnostic> StoppedByVcs;   // why nothing more was run, where a command of the VCS did not come to an end
 	WriterSetResult_D Set;
 };
 
@@ -1497,13 +1498,19 @@ void RecordOutcomes (const SOpsOutput& Output, SRepairReport& Report, std::vecto
 		{
 			continue;   // planned for a writer since rebuilt without that root: proposed again by the next run
 		}
-		if (bUnfinished)
+		if (bUnfinished || !out.StoppedByVcs.empty())
 		{
 			// An op of this set was left in the journal: the next would roll it forward first and then be stale, or fail on
-			// the same cause and be refused for it. Nothing more is run; the next run plans from what is on disk then.
+			// the same cause and be refused for it. Or each would wait for the VCS as long as the one before. Nothing more is
+			// run; the next run plans from what is on disk then.
 			result.Result.Op = std::move(planned.Op);
 			result.Result.Report.bStale = true;
-			result.Result.Vcs = { EVcsError::Failed, "not run: an earlier repair of this round was left unfinished" };
+			result.Result.Vcs = {
+				EVcsError::Failed,
+				bUnfinished
+					? "not run: an earlier repair of this round was left unfinished"
+					: "not run: an earlier repair of this round had to wait for the version control system for too long"
+			};
 			out.Results.push_back(std::move(result));
 			continue;
 		}
@@ -1524,6 +1531,12 @@ void RecordOutcomes (const SOpsOutput& Output, SRepairReport& Report, std::vecto
 			// plans again, and its first op rolls this one forward first and is then planned again itself; a cause that
 			// persists fails that roll-forward, which refuses the next op.
 			result.Result.Report.bStale = true;
+		}
+		else if (result.Result.Report.bStoppedByVcs && !result.Result.Report.bChangedDisk)
+		{
+			// Nothing refused it, so it needs no event to come again: the next run waits until the VCS is at rest.
+			result.Result.Report.bStale = true;
+			out.StoppedByVcs = result.Result.Problems;
 		}
 		const SAssetWriteReport& report = result.Result.Report;
 		AddTouched(result.Result.Op, report, out.Set.Touched);
@@ -1938,6 +1951,13 @@ uint32 GetStartWaitMs () noexcept
 	return CAssetWriter::kStartWaitMs - std::min(CAssetWriter::kStartWaitMs, gStartWaitedMs.load());
 }
 
+// An interrupted op that a start has finished.
+[[nodiscard]] FString DescribeFinishedOp (const SAssetOp& Op, const SAssetWriteReport& Report)
+{
+	const FString op = DescribeOpAsCommand(Op);
+	return Report.Whys.empty() ? op : FString::Format("{}: {}", op, DescribeLeftFiles(Report.Whys.size()));
+}
+
 void AddFinishedByClaim (const std::filesystem::path& Root, FString What)
 {
 	const std::lock_guard lock(gFinishedByClaimMutex);
@@ -2082,6 +2102,7 @@ struct CAssetRepairs::SImpl
 			desc.Mounts = Desc.Mounts;
 			desc.OwnerRoot = entry.Path;
 			desc.bHoldsLock = Desc.bWriter;
+			desc.bEndsWaits = &bEndsWaits;
 			for (const MountId mount : entry.Mounts)
 			{
 				if (mount < Providers.size() && Providers[mount] != nullptr)
@@ -2543,6 +2564,7 @@ struct CAssetRepairs::SImpl
 			OnWritten();
 		}
 		Desc.Host->CountRepairs(OutApplied, OutRefused);
+		LastBusyPollMs = Output.StoppedByVcs.empty() ? LastBusyPollMs : 0u;
 		bDirty = true;
 		++Changes;
 	}
@@ -3474,6 +3496,7 @@ struct CAssetRepairs::SImpl
 
 	bool bInitialComplete = false;
 	bool bStopping = false;
+	std::atomic<bool> bEndsWaits = false;   // the writers read it (SAssetWriterDesc)
 	bool bWorking = false;
 	bool bInCommand = false;   // RunNow: the registry's pump inside it must not start a live run
 
@@ -3567,14 +3590,14 @@ void CAssetRepairs::Start ()
 		SAssetWriteReport report;
 		const bool bFinished = error.IsEmpty() && writer->FinishByItself(report, &error, GetStartWaitMs());
 		gStartWaitedMs += report.WaitedMs;
-		if (bFinished)
+		if (bFinished && !report.bStoppedByVcs)
 		{
-			impl.FinishedAtStart.push_back(DescribeOpAsCommand(unfinished->Op));
+			impl.FinishedAtStart.push_back(DescribeFinishedOp(unfinished->Op, report));
 			log::Info(
 				log::Assets, "finished an operation a previous run left unfinished ({})",
 				FString::FromPath(writer->GetJournalPath()));
 		}
-		else
+		else if (!bFinished)
 		{
 			log::Warning(
 				log::Assets, "an unfinished operation in {} could not be finished: {}",
@@ -3598,6 +3621,7 @@ void CAssetRepairs::ShutDown ()
 {
 	Impl->DropOps();
 	Impl->bStopping = true;
+	Impl->bEndsWaits = true;
 	Impl->ClearBusyQuery();
 	Impl->ForgetKeptAtExit();
 }
@@ -3788,6 +3812,7 @@ SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)
 	}
 	const bool bHold = Options.bCommand ? false : impl.ComputeHold(now);
 	std::vector<HalfwayOp_D> halfway;
+	bool bStoppedByVcs = false;
 	for (uint32 round = 0u; round < MaxCommandRounds; ++round)
 	{
 		std::shared_ptr<SCycleInput> input = impl.MakeInput(now, Options.bCommand, bHold, !Options.bDryRun);
@@ -3815,6 +3840,16 @@ SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)
 		{
 			(void)impl.Desc.Host->ScanNow(ops.Set.Touched);
 		}
+		if (!ops.StoppedByVcs.empty())
+		{
+			for (SDiagnostic& problem : ops.StoppedByVcs)
+			{
+				problem.Severity = ESeverity::Error;
+				report.Problems.push_back(std::move(problem));
+			}
+			bStoppedByVcs = true;
+			break;
+		}
 	}
 	for (const HalfwayOp_D& op : halfway)
 	{
@@ -3841,7 +3876,7 @@ SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)
 			report.Problems.push_back(std::move(problem));
 		}
 	}
-	impl.bDirty = false;
+	impl.bDirty = bStoppedByVcs;   // then the rest comes by itself
 	impl.bInCommand = false;
 	return report;
 }
@@ -3976,6 +4011,14 @@ RunningOp_D CAssetRepairs::GetRunningOp () const noexcept
 void CAssetRepairs::DropOps ()
 {
 	Impl->DropOps();
+}
+
+void CAssetRepairs::EndOps ()
+{
+	Impl->DropOps();
+	const bool bEnded = Impl->bEndsWaits.exchange(true);
+	(void)WaitForOps();
+	Impl->bEndsWaits = bEnded;
 }
 
 void CAssetRepairs::PumpOps ()
@@ -4278,15 +4321,15 @@ SOwnership TakeOwnership (
 	SAssetWriteReport report;
 	const bool bFinished = writer.FinishByItself(report, &rollError, GetStartWaitMs(), OnFinishing);
 	gStartWaitedMs += report.WaitedMs;
-	if (bFinished)
+	if (bFinished && !report.bStoppedByVcs)
 	{
 		out.bRolledForward = true;
-		AddFinishedByClaim(Root, DescribeOpAsCommand(unfinished->Op));
+		AddFinishedByClaim(Root, DescribeFinishedOp(unfinished->Op, report));
 		log::Info(
 			log::Assets, "finished an operation a previous run left unfinished: {} ({})", DescribeOp(unfinished->Op),
 			FString::FromPath(writer.GetJournalPath()));
 	}
-	else
+	else if (!bFinished)
 	{
 		out.bUnfinished = true;
 		if (report.bAsksPerson)
@@ -4399,13 +4442,22 @@ std::vector<FString> DescribeUnfinishedOperations (
 		const FString what = bRead
 			? FString::Format("{} is not finished (its journal is {})", DescribeOp(contents.Unfinished->Op), journal)
 			: FString::Format("an unfinished operation waits in {}", journal);
+		FString held = contents.Held;
+		if (bRead && held.IsEmpty() && !Claim.Lock.has_value() && Request.Mounts != nullptr)
+		{
+			// Its owner goes on with it no more than this process does, once somebody has put its files back.
+			SAssetWriterDesc desc;
+			desc.Mounts = Request.Mounts;
+			desc.OwnerRoot = Root;
+			held = CAssetWriter(std::move(desc)).GetWhyItWaits();
+		}
 		if (!Claim.Waits.IsEmpty())
 		{
 			lines.push_back(Claim.Waits);
 		}
-		else if (bRead && !contents.Held.IsEmpty() && !(Claim.Lock.has_value() && bLifecycleRollsForward))
+		else if (bRead && !held.IsEmpty() && !(Claim.Lock.has_value() && bLifecycleRollsForward))
 		{
-			lines.push_back(DescribeWaitingOp(contents.Unfinished->Op, contents.Held));
+			lines.push_back(DescribeWaitingOp(contents.Unfinished->Op, held));
 		}
 		else if (!Claim.Lock.has_value())
 		{

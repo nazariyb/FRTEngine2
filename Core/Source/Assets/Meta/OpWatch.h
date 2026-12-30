@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -27,7 +28,9 @@
  *
  * Every file that moves has a second name in the operation's undo folder before it does, where the file system has second
  * names (OpUndo.h). One that is gone, is not back at its old place and is not put away by the VCS either gets its
- * place back from there.
+ * place back from there. It is back when its last bytes are: a VCS that knows the file puts an older state of it at the old
+ * place. That one stays, and the file comes to its new place. An asset and its meta have their second names together, before
+ * the first of the two moves: an asset that comes back without its meta is another one to all that refer to it.
  */
 namespace frt::assets
 {
@@ -51,6 +54,42 @@ enum class WatchStop_E : uint8
 };
 
 
+/**
+ * For how long a VCS that is asked again and again has been at rest. After a second no command that was there before can still
+ * take away files that it has not listed: such a one shows by then that it puts files away, and that begins the time anew. A
+ * lock that comes and goes meanwhile is no reason to wait longer, or a `git status` every second would keep everybody waiting
+ * for good: its command has begun later, and if it is one that takes files away it finds each of them where it stays.
+ * A drive that answers nobody for a while holds up the command as well. So the time from one question to the next counts for
+ * 50 ms at most, and what the VCS itself says of the time before only where it said so at once, less all that the drive stood.
+ */
+class Rest_T
+{
+public:
+	explicit Rest_T (const IVcsProvider& InProvider);
+
+	[[nodiscard]] VcsLook_D Look ();
+	// The time before counts no more, but for what the VCS says of it.
+	void Restart ();
+
+	// By the last look.
+	[[nodiscard]] bool IsEnough () const noexcept { return bEnough; }
+	[[nodiscard]] bool WasAtOnce () const noexcept { return bAtOnce; }
+	// For a second no command was seen to put files away, though a lock may be there all the time.
+	[[nodiscard]] bool HasRested () const noexcept;
+
+private:
+	const IVcsProvider* Provider;
+	uint64 AskedAtMs;
+	uint64 RestMs = 0u;
+	uint64 StoodMs = 0u;
+	bool bAtOnce = false;
+	bool bEnough = false;
+};
+
+
+// False as well when one of them cannot be read.
+[[nodiscard]] bool HaveSameBytes (const std::filesystem::path& One, const std::filesystem::path& Other);
+
 // The second name of the file of the operation's step Step.
 [[nodiscard]] std::filesystem::path GetSecondNamePath (const std::filesystem::path& UndoFolder, size_t Step);
 
@@ -62,20 +101,29 @@ public:
 	std::function<void(size_t Step, bool bDone)> OnStep;
 
 	// LongestWaitMs: where nobody may wait for as long as a provider would (IVcsProvider::GetPatienceMs), for all waits together.
-	OpWatch_T (std::vector<WatchedStep_D> InSteps, std::filesystem::path InUndoFolder, uint32 InLongestWaitMs = ~0u);
+	// bEndsWaits, set: from any thread, no wait goes on once it is true.
+	OpWatch_T (
+		std::vector<WatchedStep_D> InSteps,
+		std::filesystem::path InUndoFolder,
+		const std::atomic<bool>* bInEndsWaits = nullptr,
+		uint32 InLongestWaitMs = ~0u);
 
 	OpWatch_T (const OpWatch_T&) = delete;
 	OpWatch_T& operator= (const OpWatch_T&) = delete;
 
 	// What an earlier run of the operation had moved, has a second name, and is nowhere any more: puts it back where it had
-	// been moved to, if the VCS does not have it. Waits until the VCS is at rest. Not empty: why one of them is still gone.
-	[[nodiscard]] FString PutBackOfEarlierRun ();
+	// been moved to, if the VCS does not have it. Done, by step, is what the journal has. Waits until the VCS is at rest. Not
+	// empty: why one of them is still gone.
+	[[nodiscard]] FString PutBackOfEarlierRun (const std::vector<bool>& Done);
 	// The same for an operation that ends where it stands: afterwards its undo folder may go. Done, by step, is what the journal
 	// has: a Move that is not done gets its old place, and what the operation has copied and written comes back too. bLooked:
 	// nothing was missing when it stopped, so what is by now stays so, unless a command is putting files away at this moment.
 	// The lists of steps name what came back and what stays missing.
 	// Not empty as well when such a command does not come to an end. A lock that stays is none: a git that crashed leaves one.
 	[[nodiscard]] FString PutBackAtEnd (const std::vector<bool>& Done, bool bLooked);
+	// Of an operation that stands still, by what the journal has of it (Done): fills the lists of the steps whose file is at none
+	// of its places, GetPutAway() where the VCS has it, and GetGone(). LongestMs: how long the VCS has for its answer.
+	void FindLost (const std::vector<bool>& Done, uint32 LongestMs = ~0u);
 	// Looks at the files as they are, and gives a second name to those that an earlier run has moved. Before the first step.
 	void Begin (bool bReplay);
 	// Whether the operation may go on with Step, a Move with its second name. Waits while the VCS is at work; false once the
@@ -98,10 +146,19 @@ public:
 
 
 	[[nodiscard]] WatchStop_E GetStop () const noexcept { return Stopped; }
+	// This process ends or the time was up, and the VCS has not said yet which of the missing files it has: nothing was put back, and the lists of
+	// steps say nothing.
+	[[nodiscard]] bool WasCutShort () const noexcept { return bCutShort; }
+	// The lifecycle makes what gets lost again.
+	[[nodiscard]] bool IsOfNewMetasOnly () const noexcept { return bMetasOnly; }
 	[[nodiscard]] uint32 GetWaitedMs () const noexcept { return static_cast<uint32>(WaitedMs); }
 	[[nodiscard]] bool IsDone (size_t Step) const { return States[Step].bDone; }
+	// The provider that has the files of Step.
+	[[nodiscard]] const IVcsProvider* GetProvider (size_t Step) const { return Steps[Step].Provider; }
 	// The provider whose tree it is about, once stopped.
 	[[nodiscard]] const IVcsProvider* GetStoppedBy () const noexcept { return StoppedBy; }
+	// Its lock file, when that stayed for longer than anybody waits: one that a command which crashed may have left.
+	[[nodiscard]] const FString& GetLockFile () const noexcept { return LockFile; }
 	// Once stopped: every file that the operation has done was looked for behind the last write of the only VCS that it is
 	// about, and is there or with the VCS. What goes later goes because somebody wants it.
 	[[nodiscard]] bool HasLooked () const noexcept { return bLooked; }
@@ -115,45 +172,99 @@ public:
 	// The steps whose work is there now.
 	[[nodiscard]] std::vector<bool> FindDone () const;
 	// Adds to the two the steps that were not done yet and whose file is not there any more.
-	void AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<size_t>& InOutGone) const;
+	void AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<size_t>& InOutGone);
 
 private:
+	// Of the file at the old place of a Move, whether it has the last bytes of the one that went: asked again and again.
+	struct Compared_D
+	{
+		platform::SFileStat From;
+		std::optional<platform::SFileStat> Name;
+		bool bSame = false;
+	};
+
+
 	struct State_D
 	{
 		std::optional<platform::SFileStat> Source;   // of a file that is still to go
 		std::optional<platform::SFileStat> Target;   // of one that the step has made or moved
 		bool bDone = false;
 		bool bBack = false;          // of a Move: it was done, and the file is at its old place again
+		bool bNoted = false;         // of a Move: an earlier run had done it
+		bool bReplaced = false;      // of a Move: MarkReplaced
 		bool bWrittenOver = false;   // the file that a Move brought is by now what a later step made of it
 		bool bStays = false;         // a missing file that nobody puts back
 		uint32 Retries = 0u;         // after a failure beside a command
+		std::optional<Compared_D> Compared;
+	};
+
+
+	// Where the file belongs that a step had written and that is gone.
+	enum class Place_E : uint8
+	{
+		New,      // where the step had made it
+		Old,      // where the file was before it moved, and as it was then
+		Nowhere   // it is there already
 	};
 
 
 	struct Seen_D
 	{
-		IVcsProvider* Provider = nullptr;
+		explicit Seen_D (IVcsProvider* InProvider)
+			: Provider(InProvider)
+			, Rest(*InProvider)
+		{}
+
+		IVcsProvider* Provider;
+		Rest_T Rest;
 		uint64 Stamp = 0u;
 		bool bAtRest = false;     // nothing was written for a second before the operation, nor since
 		uint64 NextLookMs = 0u;   // a look at all the files that took long is not made again at once
 	};
 
 
+	[[nodiscard]] bool IsEnding () const;
+	[[nodiscard]] std::vector<FString> ListPlaces (const IVcsProvider& Provider) const;
 	[[nodiscard]] Seen_D* FindSeen (size_t Step);
 	[[nodiscard]] bool Settle (Seen_D& Seen, bool bAtEnd);
 	// A moment, unless this process ends or it has been too long since BeganMs.
 	[[nodiscard]] WatchStop_E WaitABit (const Seen_D& Seen, uint64 BeganMs);
-	[[nodiscard]] WatchStop_E WaitForRest (const Seen_D& Seen, uint64 BeganMs);
+	[[nodiscard]] WatchStop_E WaitForRest (Seen_D& Seen, uint64 BeganMs);
+	// Behind a wait that came to no end: the lock file of Seen's VCS. Empty at a start, which waits for a moment only, and
+	// while anything but a lock was in the way.
+	[[nodiscard]] FString FindLeftLock (const Seen_D& Seen) const;
 	// bPutsAway: a command was seen that puts files away. Without, another file in the place of the op's is somebody's save.
 	[[nodiscard]] bool HasChanged (const Seen_D& Seen, bool bPutsAway);
 	[[nodiscard]] bool TakeAsSaved (size_t Step);
-	void PutBackLost (const Seen_D& Seen, uint64 BeganMs, bool bAtRest);
+	void PutBackLost (Seen_D& Seen, uint64 BeganMs, bool bAtRest);
+	// Whether Step moves the other one of an asset and its meta, which has moved already, and has not moved yet.
+	[[nodiscard]] bool WaitsBesideMoved (size_t Step) const;
+	// The file of the Move Step, which is gone, is to come back to where the other one of its asset is, or comes back to.
+	void JoinPair (size_t Step);
 	void MarkWrittenOver (size_t Step);
 	void TakeNotes (const std::vector<bool>& Done);
 	[[nodiscard]] FString BringBackAtRest (bool bEnds);
+	// Sets bReplaced of the Moves that have no file at the new place, and another state of it than the one that moved at the old
+	// one: a VCS that knows the file has put its own there, and the last bytes may be nowhere else.
+	void MarkReplaced (IVcsProvider& Provider);
+	[[nodiscard]] bool HasLastBytesAtOldPlace (size_t Step, const platform::SFileStat& From);
 	// The steps whose file is not where the operation, or an earlier run of it, may have left it.
-	[[nodiscard]] std::vector<size_t> FindMissing () const;
+	[[nodiscard]] std::vector<size_t> FindMissing ();
 	[[nodiscard]] bool HasLastBytes (size_t Step) const;
+	[[nodiscard]] Place_E FindPlace (size_t Step);
+	// The Move that brought the file which the WriteFile or the CopyFile Step has written over; kNoStep: none.
+	[[nodiscard]] size_t FindMoveUnder (size_t Step) const;
+	// Where the file of the Move or the CopyFile Step is yet: its second name; else what the undo keeps of a file that is written
+	// after it has moved, unless its asset would have the one of its two files without the other. Empty: nowhere.
+	[[nodiscard]] std::filesystem::path FindLastName (size_t Step) const;
+	[[nodiscard]] std::filesystem::path FindKeptFile (const hash::SContentHash& Hash) const;
+	// Those of Lost, which are in order, whose file the VCS has put away.
+	[[nodiscard]] std::vector<size_t> FindPutAway (const std::vector<size_t>& Lost);
+	// Sets bCutShort when this process ends meanwhile, or the time is up.
+	[[nodiscard]] SVcsResult AskPutAway (
+		IVcsProvider& Provider,
+		const std::vector<VcsMissing_D>& Files,
+		std::vector<bool>& Out);
 	// How many of them have their place again.
 	[[nodiscard]] size_t BringBack (const std::vector<size_t>& Lost);
 	[[nodiscard]] bool GiveBack (size_t Step);
@@ -166,21 +277,33 @@ private:
 		return GetSecondNamePath(UndoFolder, Step);
 	}
 
+	static constexpr size_t kNoStep = ~size_t(0u);
+
 	std::vector<WatchedStep_D> Steps;
-	std::vector<State_D> States;   // beside Steps
+	std::vector<State_D> States;       // beside Steps
+	std::vector<size_t> Pairs;         // beside Steps: of the Move of an asset or its meta, the Move of the other one
+	std::vector<size_t> Overwriters;   // beside Steps: of a Move, the first step that writes over what it has brought
+	// What the undo keeps, by its bytes: it is numbered as the steps were given, and the writer may have put them in another
+	// order. Not read yet: none.
+	mutable std::optional<std::vector<std::pair<hash::SContentHash, std::filesystem::path>>> Kept;
 	std::vector<Seen_D> Providers;
 	TStringMapIgnoreCase<size_t> MovedBy;   // by a Move's ToPath: its step
 	std::filesystem::path UndoFolder;
 	std::chrono::system_clock::time_point Since;   // the operation's beginning: an older stash has nothing of it
 	bool bMetasOnly = false;                       // nothing is lost with what it writes
+	const std::atomic<bool>* bEndsWaits = nullptr;
 	uint32 LongestWaitMs = ~0u;
 	uint64 WaitedMs = 0u;
+	uint64 AnswerUntilMs = ~uint64(0u);     // by the clock: for the VCS to say what it has put away
 	std::optional<bool> bCanLink;           // not asked yet: none
 	platform::SFileIdentity UndoIdentity;   // of a file in UndoFolder: only its volume has a second name there
 	WatchStop_E Stopped = WatchStop_E::No;
 	const IVcsProvider* StoppedBy = nullptr;
+	FString LockFile;
+	FString WhyNotBack;         // of the first file that BringBack could not give its place
 	bool bCameToRest = false;   // when what was lost was put back: nothing takes it again
 	bool bLooked = false;
+	bool bCutShort = false;
 	std::vector<size_t> PutBack;
 	std::vector<size_t> PutAway;
 	std::vector<size_t> Gone;

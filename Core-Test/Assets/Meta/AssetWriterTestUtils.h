@@ -4,6 +4,7 @@
 // mount table, a recording provider per mount, a writer that holds the lock, and file helpers by mount path; the steps of a
 // planned operation, over files whose text the test knows.
 
+#include <atomic>
 #include <gtest/gtest.h>
 
 #include <filesystem>
@@ -150,9 +151,11 @@ public:
 	[[nodiscard]] std::unique_ptr<assets::CAssetWriter> MakeWriter (
 		bool bHoldsLock = true,
 		assets::IVcsProvider* ProjectVcs = nullptr,
-		assets::IVcsProvider* PluginVcs = nullptr)
+		assets::IVcsProvider* PluginVcs = nullptr,
+		const std::atomic<bool>* bEndsWaits = nullptr)
 	{
 		assets::SAssetWriterDesc desc;
+		desc.bEndsWaits = bEndsWaits;
 		desc.Mounts = &Mounts;
 		desc.OwnerRoot = Tree.ProjectDir();
 		desc.bHoldsLock = bHoldsLock;

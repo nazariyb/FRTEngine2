@@ -2495,12 +2495,19 @@ TEST_F(AssetToolRegistryTest, AnOperationThatWasInterruptedIsFinishedOnlyWhileNo
 		EXPECT_TRUE(said.Contains("\"assets fix --abandon\"")) << said.CStr();
 		EXPECT_FALSE(said.Contains("finishes it")) << said.CStr();
 		EXPECT_FALSE(said.Contains("Finishing")) << said.CStr();
+		EXPECT_FALSE(said.Contains("The next start")) << said.CStr();
 		EXPECT_EQ(count("Loose"), 4);
 	};
 	expectWaits({ "validate" }, 1);
 	expectWaits({ "validate", "--staged", "--quick", "--ci" }, 1);
 	expectWaits({ "fix" }, 1);
 	expectWaits({ "scan" }, 0);
+	expectWaits({ "scan", "--ci" }, 0);
+	expectWaits({ "status" }, 1);
+	expectWaits({ "migrate", "metas" }, 1);
+	expectWaits({ "delete", "/Project/Loose/b.png", "--dry-run" }, 1);
+	expectWaits({ "move", "/Project/Loose/b.png", "/Project/Loose/c.png", "--dry-run" }, 1);
+	expectWaits({ "move", "/Project/Loose/b.png", "/Project/Loose/c.png" }, 1);
 
 	EXPECT_EQ(RunOnProject({ "fix", "--retry", "--abandon" }).ExitCode, 2);
 	EXPECT_EQ(RunOnProject({ "fix", "--abandon", "/Project/Loose" }).ExitCode, 2);
@@ -2563,6 +2570,64 @@ TEST_F(AssetToolRegistryTest, AnOperationThatIsAbandonedGivesBackWhatIsGone)
 		abandoned.Output.Contains("Abandoned the operation \"test\" (2 files): 1 file that was gone was put back"))
 		<< abandoned.Output.CStr();
 	EXPECT_EQ(platform::ReadFileText(notes).value_or(FString()), "текст");
+}
+
+// The verb of a retry sends whoever has run `git stash -u` meanwhile to `git stash pop`, and names what it had to leave.
+TEST_F(AssetToolRegistryTest, ARetryWaitsForTheStashToBeEmptyAndNamesWhatItLeft)
+{
+	const std::filesystem::path git = platform::FindOnPath("git");
+	if (git.empty())
+	{
+		GTEST_SKIP() << "no git.exe on PATH";
+	}
+	WriteText(ProjectDir / ".gitignore", "Local/\n");
+	ASSERT_EQ(test::RunGit(git, ProjectDir, { "init", "-q" }).ExitCode, 0);
+	ASSERT_EQ(test::RunGit(git, ProjectDir, { "add", "--all" }).ExitCode, 0);
+	ASSERT_EQ(test::RunGit(git, ProjectDir, { "commit", "-q", "-m", "A project" }).ExitCode, 0);
+	const std::filesystem::path content = ProjectDir / "Content";
+	std::vector<assets::SAssetOpStep> steps = {
+		test::meta::PathStep(assets::EAssetOpStep::MakeFolder, "/Project/Stock")
+	};
+	for (const FStringView name : { "a.txt", "b.txt", "c.txt" })
+	{
+		WriteText(content / "Loose" / name.ToPath(), name);
+		steps.push_back(test::meta::FileStep(
+			assets::EAssetOpStep::Move, FString::Format("/Project/Loose/{}", name), name,
+			FString::Format("/Project/Stock/{}", name)));
+	}
+	const assets::CMountTable mounts = test::meta::ResolveMounts(
+		paths::GetEngineDir(), paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(), ProjectDir);
+	assets::SAssetWriterDesc desc;
+	desc.Mounts = &mounts;
+	desc.OwnerRoot = ProjectDir;
+	desc.bHoldsLock = true;
+	assets::CAssetWriter writer(std::move(desc));
+	writer.SetStopAfterStepForTest(2u);   // the folder and a.txt
+	EXPECT_NE(writer.Run(test::meta::MakeOp(std::move(steps))).Error, assets::EVcsError::None);
+	ASSERT_TRUE(std::filesystem::exists(content / "Stock" / "a.txt"));
+	ASSERT_EQ(test::RunGit(git, ProjectDir, { "stash", "push", "-q", "-u" }).ExitCode, 0);
+	ASSERT_FALSE(std::filesystem::exists(content / "Stock" / "a.txt"));
+
+	const test::SProcessResult refused = RunOnProject({ "fix", "--retry" });
+	const FString said = refused.Output + refused.Errors;
+	EXPECT_EQ(refused.ExitCode, 1) << said.CStr();
+	EXPECT_TRUE(said.Contains(
+		"The move of 3 assets in /Project/Loose to /Project/Stock (3 files) is not finished: 3 of 3 files are in Git's "
+		"stash: take them out first (git stash pop), then retry. \"Retry\""))
+		<< said.CStr();
+	EXPECT_TRUE(said.Contains("\"assets fix --abandon\"")) << said.CStr();
+
+	ASSERT_EQ(test::RunGit(git, ProjectDir, { "stash", "pop", "-q" }).ExitCode, 0);
+	ASSERT_TRUE(platform::RemoveFile(content / "Loose" / "b.txt"));
+	const test::SProcessResult retried = RunOnProject({ "fix", "--retry" });
+	EXPECT_EQ(retried.ExitCode, 1) << retried.Output.CStr() << retried.Errors.CStr();
+	EXPECT_TRUE(retried.Output.Contains("  '/Project/Loose/b.txt' was left as it is: it is gone"))
+		<< retried.Output.CStr();
+	EXPECT_TRUE(retried.Output.Contains(
+		"Finished the move of 3 assets in /Project/Loose to /Project/Stock (3 files): 1 file was left as it is"))
+		<< retried.Output.CStr();
+	EXPECT_TRUE(std::filesystem::exists(content / "Stock" / "a.txt"));
+	EXPECT_TRUE(std::filesystem::exists(content / "Stock" / "c.txt"));
 }
 
 // validate --staged, the pre-commit hook's check 6, over what a commit stages outside every mount's content, which the

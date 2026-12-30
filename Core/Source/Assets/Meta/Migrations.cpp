@@ -12,6 +12,7 @@
 #include "Assets/Meta/MigrateMaterials.h"
 #include "Assets/Meta/MigrateModels.h"
 #include "Assets/Meta/MigrateTextures.h"
+#include "Assets/Meta/OpSummary.h"
 #include "Assets/Vcs/VcsFileOps.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Config/Config.h"
@@ -164,6 +165,13 @@ SMigrateResult RunAndRecord (
 		Context.Writer != nullptr ? Context.Writer->GetUnfinished() : std::nullopt;
 		unfinished.has_value())
 	{
+		if (const FString why = Context.Writer->GetWhyItWaits(); !why.IsEmpty())
+		{
+			result.Error = FString::Format(
+				"{} was not run, and nothing else in the root is written until a person has decided: {}", What,
+				DescribeWaitingOp(unfinished->Op, why));
+			return result;
+		}
 		result.Error = FString::Format(
 			"{} was not run: the operation '{}' is unfinished in {}. The next start tries to finish it and says what it cannot "
 			"write; nothing else in the root is written until then",

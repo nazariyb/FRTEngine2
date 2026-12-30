@@ -68,6 +68,8 @@ public:
 	// The stamp is the write time of the git dir: every command that writes makes, renames or deletes a file right in it. A
 	// commit that waits for its message is Quiet, as it is for IsRewritingTree.
 	[[nodiscard]] virtual VcsLook_D Look () const override;
+	virtual void PrepareLook (std::span<const FString> Files) override;
+	[[nodiscard]] virtual FString FindLockFile () const override;
 	[[nodiscard]] virtual uint32 GetPatienceMs () const override { return LockWarningMs; }
 	// In a stash made since: among what it holds of the files that git did not know, or, unless they are new, of the changes to
 	// those that it knew. The bytes are compared by the ids that git gives them, as they are or as git would store them. What
@@ -75,7 +77,8 @@ public:
 	virtual SVcsResult FindPutAway (
 		std::span<const VcsMissing_D> Files,
 		std::chrono::system_clock::time_point Since,
-		std::vector<bool>& Out) override;
+		std::vector<bool>& Out,
+		const std::function<bool()>& ShouldStop = {}) override;
 	// In HEAD, under the portable fold, so a file renamed in another case outside git still counts. An unborn HEAD
 	// (`FRT.bat new` commits nothing) means nothing is committed, not an error.
 	virtual SVcsResult GetCommittedFacts (std::span<const FString> Files, std::vector<bool>& OutCommitted) override;
@@ -124,14 +127,15 @@ private:
 	// The mount root, or while it does not exist the nearest folder above it that did at Detect (git cannot start in a folder
 	// that is not there). RunGit runs there; RunGitIn where it is told.
 	[[nodiscard]] std::filesystem::path GetWorkingDir () const;
-	// bStopsWithTask: git ends when the pool cancels the task that asks (a module barrier waits for it). For reading alone.
+	// ShouldStop: git ends once it says so (the pool cancels the task that asks, and a module barrier waits for it). For
+	// reading alone.
 	[[nodiscard]] platform::SToolProcessResult RunGit (
 		std::vector<FString> Arguments,
-		bool bStopsWithTask = false) const;
+		const std::function<bool()>& ShouldStop = {}) const;
 	[[nodiscard]] platform::SToolProcessResult RunGitIn (
 		const std::filesystem::path& WorkingDir,
 		std::vector<FString> Arguments,
-		bool bStopsWithTask = false,
+		const std::function<bool()>& ShouldStop = {},
 		uint32 TimeoutMs = kTimeoutMs) const;
 	// A case-only rename of a file below a gitlink is the submodule's to make: git here does not know the file.
 	[[nodiscard]] SVcsResult MoveOne (const SVcsMove& Move);
@@ -146,16 +150,23 @@ private:
 	};
 
 
+	// FindPutAway, but for what a stop leaves in Out.
+	[[nodiscard]] SVcsResult FindInStashes (
+		std::span<const VcsMissing_D> Files,
+		std::chrono::system_clock::time_point Since,
+		std::vector<bool>& Out,
+		const std::function<bool()>& ShouldStop);
 	// Sets those of Out whose LastName has the bytes of one of the ids.
 	void CompareWithStash (
 		std::span<const VcsMissing_D> Files,
 		std::vector<Candidate_D> Candidates,
-		std::vector<bool>& Out) const;
+		std::vector<bool>& Out,
+		const std::function<bool()>& ShouldStop) const;
 	// The gitlinks (mode 160000) the index holds below the working directory, as git names ("/"-ended). Whatever the
 	// submodule's ignore setting or state: `git status` leaves out a clean one, and one .gitmodules or
 	// diff.ignoreSubmodules tells it to ignore, whose files must still be asked of their own repository. Empty when git
 	// cannot say.
-	[[nodiscard]] std::vector<FString> ListIndexGitlinks () const;
+	[[nodiscard]] std::vector<FString> ListIndexGitlinks (const std::function<bool()>& ShouldStop = {}) const;
 	// The deepest of Gitlinks that File (absolute) is below; null when none.
 	[[nodiscard]] const FString* FindGitlinkOf (const FString& File, std::span<const FString> Gitlinks) const;
 	// The name below the top level git would print for File; empty when File is not under this mount.

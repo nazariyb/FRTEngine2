@@ -337,13 +337,58 @@ TEST(OpSummaryTest, AnOperationIsNamedByWhatAPersonKnows)
 		},
 		{
 			{ WriteStep("/Project/x.frt", "x"), WriteStep("/Project/x.frt.meta", "x") },
-			"the operation \"test\" (2 files)", "test (2 files)"
+			"the operation \"test\" (2 files)", "Test (2 files)"
 		},
 	};
 	for (const auto& one : cases)
 	{
 		const SAssetOp op = MakeOp(one.Steps);
 		EXPECT_EQ(DescribeOp(op), one.Said);
+		EXPECT_EQ(DescribeOpAsCommand(op), one.Command);
+	}
+}
+
+TEST(OpSummaryTest, WhatIsNotAsAnOperationWantedItIsSaidInNumbers)
+{
+	EXPECT_EQ(DescribeRest({}), "");
+	EXPECT_EQ(DescribeRest({ .Missing = 1u }), "1 file is missing");
+	EXPECT_EQ(
+		DescribeRest({ 3u, 1u, 2u, 251u, 4u, 1u }),
+		"3 files are missing, 1 is in the stash, 2 are both at their old place and at their new one, 251 were not moved, 4 "
+		"were not deleted, 1 was not written");
+}
+
+// The journal has no more of a command than its verb and its steps.
+TEST(OpSummaryTest, AnOperationThatMakesFilesIsNamedAsItsCommand)
+{
+	const auto copy = [] (FStringView To) { return CopyStep("/Project/x.png", To, "x"); };
+	const auto meta = [] (FStringView Path) { return WriteStep(Path, "x"); };
+	const struct
+	{
+		FStringView Verb;
+		std::vector<SAssetOpStep> Steps;
+		FStringView Command;
+	} cases[] = {
+		{
+			"import",
+			{
+				meta("/Project/Bulk/1.png.meta"), meta("/Project/Bulk/In/2.png.meta"), copy("/Project/Bulk/1.png"),
+				copy("/Project/Bulk/In/2.png")
+			},
+			"Import 2 files into Bulk"
+		},
+		{
+			"import", { meta("/Project/Bulk/1.png.meta"), copy("/Project/Bulk/1.png") }, "Import 1.png into Bulk"
+		},
+		{ "duplicate", { copy("/Project/A/1.png"), copy("/Project/A/2.png") }, "Duplicate 2 files" },
+		{ "create", { meta("/Project/A/1.frt.meta"), WriteStep("/Project/A/1.frt", "x") }, "Create 1.frt" },
+		{ "import", { meta("/Project/Bulk/1.png.meta") }, "Import (1 file)" },
+		{ "replace-references", { WriteStep("/Project/A/1.frt", "x") }, "Replace references (1 file)" },
+	};
+	for (const auto& one : cases)
+	{
+		SAssetOp op = MakeOp(one.Steps);
+		op.Verb = FString(one.Verb);
 		EXPECT_EQ(DescribeOpAsCommand(op), one.Command);
 	}
 }
@@ -409,6 +454,31 @@ TEST(OpSummaryTest, WhereTheFilesOfAStoppedOperationAreIsSaidInNumbers)
 			"Git is changing files, and has not come to an end. 1 of 4 files is in B"
 		},
 		{ move, { "Git", false, {}, 0u, 0u, 0u }, "Git is changing files, and has not come to an end" },
+		{
+			move,
+			{ "Git", false, { true, true, false, false, false, false }, 0u, 0u, 0u, "P:/x/.git/index.lock" },
+			"Git is changing files, and has not come to an end. 1 of 4 files is in B. If no git is running, delete "
+			"'P:/x/.git/index.lock'"
+		},
+		{
+			move,
+			{ "Git", false, {}, 0u, 0u, 0u, "P:/x/.git/index.lock" },
+			"Git is changing files, and has not come to an end. If no git is running, delete 'P:/x/.git/index.lock'"
+		},
+		{
+			move,
+			{
+				"",
+				false,
+				{ true, true, true, false, false, false },
+				0u,
+				0u,
+				2u,
+				{},
+				"cannot move '/Project/A/3.png': X"
+			},
+			"cannot move '/Project/A/3.png': X. 2 of 4 files are in B, 2 are gone"
+		},
 	};
 	for (const auto& one : cases)
 	{
@@ -422,6 +492,7 @@ TEST(OpSummaryTest, WhereTheFilesOfAStoppedOperationAreIsSaidInNumbers)
 		{ DescribeStoppedOp(move, cases[6].Stop), "Git got in the way of a move" },
 		{ "the files that it had moved are back at their old place", "Files of a move are back" },
 		{ "files that it had moved are gone", "Files of a move are gone" },
+		{ DescribeStoppedOp(move, std::end(cases)[-1].Stop), "A move could not go on" },
 	};
 	for (const auto& [why, row] : rows)
 	{

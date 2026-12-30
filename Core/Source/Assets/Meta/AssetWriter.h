@@ -96,10 +96,11 @@
  *   not what the VCS counts on, one way or the other. The log says that it stopped so (COpJournal::Hold): no start and no
  *   later Run finishes it by itself, only RollForward and Abandon, when a person asks for them.
  * No file is lost to it: what the op had moved, and the VCS took away without having it, is put back at its new place from
- * the second name that it has in the op's undo folder (OpUndo.h). That is looked at when the op stops, and behind its last
- * step, or the last one that went back, when the VCS has written anything since a second before the first one. Another file in
- * the place of the op's is a save, where no command was seen that puts files away. A move that fails beside such a command is
- * tried again, twice at most; one that fails for any other reason goes back, as ever.
+ * the second name that it has in the op's undo folder (OpUndo.h), also where the VCS has put an older state of the file at
+ * its old place, which stays there. The files are looked at when the op stops, and behind its last step, or the last one that
+ * went back, when the VCS has written anything since a second before the first one. Another file in the place of the op's is a
+ * save, where no command was seen that puts files away. A move that fails beside such a command is tried again, twice at most;
+ * one that fails for any other reason goes back, as ever.
  * Later, files are put back only when a person asks: by RollForward and by Abandon, and not where the op had looked for its
  * files when it stopped, since what is gone then a person has taken away. No start and no other op does it.
  *
@@ -114,12 +115,18 @@ class CNoneVcsProvider;
 class OwnPaths_T;
 
 
+struct WatchedStep_D;
+
+
 struct SAssetWriterDesc
 {
 	const CMountTable* Mounts = nullptr;
 	std::filesystem::path OwnerRoot;
 	std::vector<std::pair<MountId, IVcsProvider*>> Providers;   // as SLifecycleDesc's; absent or null: None
 	bool bHoldsLock = false;                                    // false: every op is refused
+	// Set: once it is true, no op waits for a command of its VCS any more, nor for the VCS to tell what it has put away. One
+	// that would have to stays in the journal as it is, for the next start to go on with.
+	const std::atomic<bool>* bEndsWaits = nullptr;
 };
 
 
@@ -129,13 +136,27 @@ enum class AssetStepResult_E : uint8
 	NotRun,   // the op ended before it
 	Ran,
 	AlreadySo,   // nothing to do: its bytes were there, the file was moved, copied or gone already
-	// Left as it was, with a warning (SAssetWriteReport::Changed). Not in Changed: a folder that still holds something, and a
-	// file that a replay was to move and somebody has deleted since.
+	// Left as it was, with a warning (SAssetWriteReport::Changed). Not in Changed: a folder that still holds something.
 	Skipped
 };
 
 
 struct RolledOp_D;
+
+
+// The files of an op, metas too, that are not as it wanted them, by what is on the disk. A new meta whose file is missing goes
+// with it, and is not counted.
+struct AssetOpRest_D
+{
+	size_t Missing = 0u;   // neither at the old place nor at the new one
+	size_t InStash = 0u;   // the same, and the VCS has them put away
+	size_t AtBoth = 0u;    // of those that the op moves
+	size_t NotMoved = 0u;
+	size_t NotDeleted = 0u;
+	size_t NotWritten = 0u;   // there, with other bytes
+
+	[[nodiscard]] bool operator== (const AssetOpRest_D&) const = default;
+};
 
 
 // What one Run, RollForward or Abandon did, beside its result: what a caller turns into VCS002, VCS003 and its counters, and
@@ -166,6 +187,7 @@ struct SAssetWriteReport
 	std::vector<FString> PutBack;
 	std::vector<FString> PutAway;
 	std::vector<FString> Gone;
+	AssetOpRest_D Rest;   // of RollForward and Abandon, once the op is over
 	// Why the op that the log holds is not finished: this one (bLeftUnfinished), or, where Run was given another, the earlier
 	// one that it was to finish first. In its own words, without the name of either.
 	FString WhyUnfinished;
@@ -199,7 +221,8 @@ public:
 	// False when one could not be finished (it stays in the log, and OutError says why, as WhyUnfinished does), or without the
 	// writer lock: a read-only process or a guest reports an unfinished journal and never rolls it forward. A step whose file
 	// is gone by now (deleted meanwhile) is skipped with a warning: no replay can bring it back, and the lifecycle reconciles
-	// what is on disk. So is a WriteFile whose target no longer holds its Prior, or a created meta's whose source is gone
+	// what is on disk. False as well, with nothing changed, while the VCS has files of the op put away (OutReport.PutAway): what
+	// a stash holds would be left out, and come back at its old place afterwards. Skipped is also a WriteFile whose target no longer holds its Prior, or a created meta's whose source is gone
 	// (bStale): a meta a pull or a teammate put there after the crash is theirs. The op is finished all the same.
 	bool RollForward (FString* OutError = nullptr);
 	bool RollForward (SAssetWriteReport& OutReport, FString* OutError = nullptr);
@@ -273,6 +296,7 @@ private:
 	std::unique_ptr<CNoneVcsProvider> NoneProvider;
 	COpJournal Journal;
 	std::atomic<uint32> StepsDone = 0u;
+	SGuid AskedStashFor;   // the logged op whose files were looked for in the VCS's stash already
 	uint32 StopAfterStep = ~0u;
 	uint32 StopInCopy = ~0u;
 	TUniqueFunction<void()> OnStopForTest;
@@ -300,8 +324,22 @@ private:
 		SAssetWriteReport& OutReport,
 		FString* OutError);
 	[[nodiscard]] FString DescribeUndone (const SAssetOp& Op, const std::vector<bool>& Done) const;
+	// Of an op that waits for a person because of Why, which DescribeUndone has said: once, whether the VCS has files of it put
+	// away. Then the log keeps that as the reason, with numbers. Returns the reason.
+	[[nodiscard]] FString LookInStash (
+		const SAssetOp& Op,
+		const std::vector<bool>& Done,
+		FString Why,
+		uint32 LongestWaitMs,
+		SAssetWriteReport& OutReport);
 	[[nodiscard]] SVcsResult Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& Report, uint32 LongestWaitMs = ~0u);
-	[[nodiscard]] SVcsResult StopForVcs (const SPlan& Plan, bool bReplay, bool bMayWait, SAssetWriteReport& Report);
+	[[nodiscard]] SVcsResult StopForVcs (SPlan& Plan, bool bReplay, bool bMayWait, SAssetWriteReport& Report);
+	// For a watch that looks for the files of a logged op.
+	[[nodiscard]] std::vector<WatchedStep_D> ListWatched (const SAssetOp& Op) const;
+	// After a run that a person had asked for: the op waits on, for Reason. bLooked: SOpJournalContents.
+	void HoldAgain (const SAssetOp& Op, const FString& Reason, bool bLooked, SAssetWriteReport& OutReport);
+	// Fills OutReport.Rest, for an op that is over; OutReport.Results are its.
+	void CountRest (const SAssetOp& Op, SAssetWriteReport& OutReport) const;
 	// Of an unfinished op that is not gone on with: puts back what it had moved and the VCS took away without having it. Done:
 	// as the log has it, by step. Not empty: why a file of it is still gone.
 	[[nodiscard]] FString PutBackAtEnd (const SOpJournalContents& Contents, SAssetWriteReport& OutReport) const;
@@ -312,6 +350,7 @@ private:
 		bool bReplay,
 		SAssetWriteReport& Report);
 	[[nodiscard]] static bool IsMoveDone (SPlan& Plan, size_t Index);
+	[[nodiscard]] static bool IsLeftByItsMove (const SPlan& Plan, const FString& Path, const SAssetWriteReport& Report);
 	[[nodiscard]] static FString GetUntakenReason (const SPlan& Plan, size_t Index, const SAssetWriteReport& Report);
 	static void SetRanIfThere (
 		SPlan& Plan,

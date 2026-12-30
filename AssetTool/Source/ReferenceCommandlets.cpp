@@ -251,6 +251,16 @@ int32 RunCommand (
 		outcome = commands.Commands->WaitFor(commands.Commands->Submit(Command));
 		bDone = outcome.State == assets::AssetCommandState_E::Applied;
 	}
+	if (const FString waiting = bDone && files > 0u && bDryRun ? DescribeWaitingOperation(Context) : FString();
+		!waiting.IsEmpty())
+	{
+		bDone = false;
+		Context.PrintError("error: " + waiting);
+		outcome.Text = FString::Format(
+			"{}: {} file(s) would change (a dry run: nothing written). It would be refused until that operation is "
+			"finished or abandoned",
+			Verb, files);
+	}
 	PrintProblems(Context, commands, outcome);
 	Context.Print(
 		!bDone && !outcome.Text.IsEmpty() ? outcome.Text

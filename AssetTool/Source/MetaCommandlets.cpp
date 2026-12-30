@@ -426,7 +426,11 @@ int32 EndUnfinishedOperation (CCommandletContext& Context, bool bRetry)
 	}
 	if (bRetry ? !writer.RollForward(report, &error) : !writer.Abandon(left, report, &error))
 	{
-		return Context.Fail(ExitProblems, FString::Format("{}: {} could not be ended: {}", option, what, error));
+		return Context.Fail(
+			ExitProblems,
+			report.bAsksPerson
+				? FString::Format("{}: {}", option, assets::DescribeWaitingOp(unfinished->Op, error))
+				: FString::Format("{}: {} could not be ended: {}", option, what, error));
 	}
 	if (unfinished.has_value())
 	{
@@ -453,7 +457,9 @@ int32 EndUnfinishedOperation (CCommandletContext& Context, bool bRetry)
 	const FStringView outcome = bRetry ? "finished" : "abandoned";
 	Context.Print(
 		bRetry
-			? FString::Format("Finished {}", what)
+			? FString::Format(
+				"Finished {}{}{}", what, report.Whys.empty() ? "" : ": ",
+				report.Whys.empty() ? FString() : assets::DescribeLeftFiles(report.Whys.size()))
 			: FString::Format(
 				"Abandoned {}: {}", what,
 				report.PutBack.empty()

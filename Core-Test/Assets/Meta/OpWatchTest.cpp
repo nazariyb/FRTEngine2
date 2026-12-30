@@ -50,6 +50,11 @@ FString GetText (uint32 File)
 	return FString::Format("вміст {}", File);
 }
 
+FString GetOlderText (uint32 File)
+{
+	return FString::Format("старе {}", File);
+}
+
 FString GetPath (FStringView Folder, uint32 File)
 {
 	return FString::Format("/Project/{}/{}.txt", Folder, File);
@@ -96,7 +101,17 @@ public:
 	virtual SVcsResult CheckOut (std::span<const FString>) override { return {}; }
 	virtual SVcsResult Add (std::span<const FString>) override { return {}; }
 	virtual SVcsResult GetCommittedFacts (std::span<const FString>, std::vector<bool>&) override { return {}; }
-	virtual SVcsResult StatusOf (std::span<const FString>, std::vector<SVcsStatus>&) override { return {}; }
+
+	virtual SVcsResult StatusOf (std::span<const FString> Files, std::vector<SVcsStatus>& Out) override
+	{
+		Out.clear();
+		for (const FString& file : Files)
+		{
+			Out.push_back({ Committed.contains(file) ? EVcsState::Clean : EVcsState::Modified });
+		}
+		return {};
+	}
+
 	virtual SVcsResult GetStaged (std::vector<FString>&) override { return {}; }
 	virtual FStringView GetName () const override { return "Git"; }
 
@@ -161,11 +176,21 @@ public:
 
 	virtual uint32 GetPatienceMs () const override { return PatienceMs; }
 
+	virtual FString FindLockFile () const override
+	{
+		return Activity == VcsActivity_E::Locked ? FString("P:/x/.git/index.lock") : FString();
+	}
+
 	virtual SVcsResult FindPutAway (
 		std::span<const VcsMissing_D> Files,
 		std::chrono::system_clock::time_point,
-		std::vector<bool>& Out) override
+		std::vector<bool>& Out,
+		const std::function<bool()>& ShouldStop) override
 	{
+		if (OnAsk)
+		{
+			OnAsk(ShouldStop);
+		}
 		Out.clear();
 		for (const VcsMissing_D& file : Files)
 		{
@@ -198,9 +223,11 @@ public:
 	using Clock_T = std::chrono::steady_clock;
 
 	std::filesystem::path Bin;
-	std::function<void(size_t)> OnFile;    // before the file with this number in its batch
-	std::function<void(size_t)> OnReady;   // the same, once the writer has looked and lets it go
-	std::set<FString> PutAway;             // absolute
+	std::function<void(size_t)> OnFile;                                   // before the file with this number in its batch
+	std::function<void(size_t)> OnReady;                                  // the same, once the writer has looked and lets it go
+	std::function<void(const std::function<bool()>& ShouldStop)> OnAsk;   // when somebody asks what was put away
+	std::set<FString> PutAway;                                            // absolute
+	std::set<FString> Committed;                                          // the same, of files that are as the last commit has them
 	uint32 PatienceMs = 20000u;
 	// Not 0: beside all that a program asks the system for its status again and again, so often after the last answer.
 	uint32 PollEveryMs = 0u;
@@ -297,6 +324,15 @@ protected:
 		}
 	}
 
+	// What the VCS does that has an older state of the file: it is at the old place now, and nothing is at the new one.
+	void PutOlderBack (uint32 File)
+	{
+		Take("BulkA", File, false);
+		platform::RemoveFile(Tree->Abs(GetPath("Bulk", File)));
+		Tree->Write(GetPath("Bulk", File), GetOlderText(File));
+		Provider.Committed.insert(FString::FromPath(Tree->Abs(GetPath("Bulk", File))));
+	}
+
 	// "N" for a file at its new place with its bytes, "O" at its old one, "-" nowhere, "2" at both.
 	[[nodiscard]] FString Where () const
 	{
@@ -326,7 +362,9 @@ protected:
 		Provider.OnFile = nullptr;
 		Provider.OnReady = nullptr;
 		Provider.OnLook = nullptr;
+		Provider.OnAsk = nullptr;
 		Provider.PutAway.clear();
+		Provider.Committed.clear();
 		Provider.Write(VcsActivity_E::Quiet);
 		Provider.WrittenAt = PlayedProvider_T::Clock_T::now() - std::chrono::hours(1);
 	}
@@ -355,6 +393,61 @@ protected:
 	std::unique_ptr<CWriterTree> Tree;
 	PlayedProvider_T Provider;
 	SAssetWriteReport Report;
+};
+
+
+// An asset with its meta, which a move takes along and writes anew afterwards, as a rename that leaves an alias does.
+class OpWatchPairTest_T : public OpWatchTest_T
+{
+protected:
+	static constexpr FStringLiteral kFile = "/Project/Bulk/Бочка.png";
+	static constexpr FStringLiteral kMeta = "/Project/Bulk/Бочка.png.meta";
+	static constexpr FStringLiteral kNewFile = "/Project/BulkA/Діжка.png";
+	static constexpr FStringLiteral kNewMeta = "/Project/BulkA/Діжка.png.meta";
+	static constexpr FStringLiteral kPicture = "картинка";
+	static constexpr FStringLiteral kOldText = "guid: 1";
+	static constexpr FStringLiteral kNewText = "guid: 1, aliases";
+
+	// Both at their old place, and a new process.
+	void SetPairBack ()
+	{
+		for (const FStringView path :
+			{ FStringView(kFile), FStringView(kMeta), FStringView(kNewFile), FStringView(kNewMeta) })
+		{
+			platform::RemoveFile(Tree->Abs(path));
+		}
+		SetBack();
+		Tree->Write(kFile, kPicture);
+		Tree->Write(kMeta, kOldText);
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+	}
+
+	[[nodiscard]] static SAssetOp MakePairMove ()
+	{
+		return MakeOp({
+			FileStep(EAssetOpStep::Move, kFile, kPicture, kNewFile),
+			FileStep(EAssetOpStep::Move, kMeta, kOldText, kNewMeta),
+			RewriteStep(kNewMeta, kNewText, kOldText)
+		});
+	}
+
+	// The process of Op ends before its step Step.
+	void EndBefore (const SAssetOp& Op, uint32 Step)
+	{
+		Tree->Writer->SetStopAfterStepForTest(Step);
+		EXPECT_NE(Run(Op).Error, EVcsError::None);
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+	}
+
+	void Finish (bool bRetry, SAssetWriteReport& OutReport)
+	{
+		SOpJournalEntry left;
+		FString error;
+		EXPECT_TRUE(
+			bRetry ? Tree->Writer->RollForward(OutReport, &error) : Tree->Writer->Abandon(left, OutReport, &error))
+			<< error.CStr();
+		EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
+	}
 };
 }
 
@@ -585,6 +678,150 @@ TEST_F(OpWatchTest_T, WhatWasTakenAwayAfterTheWaitComesBackWhateverAPersonDecide
 	}
 }
 
+// The files are known, and were changed since the last commit. A `git stash` that has listed them when they had moved puts the
+// committed ones at their old places and takes the others away: the changes are nowhere but in the undo folder.
+TEST_F(OpWatchTest_T, ChangesComeBackThoughAnOlderStateIsAtTheOldPlace)
+{
+	enum class End_E : uint8
+	{
+		Killed,
+		Closed,    // while the operation waited for the command
+		GivenUp,   // the command took too long
+		Count
+	};
+	for (uint8 end = 0u; end < static_cast<uint8>(End_E::Count); ++end)
+	{
+		for (const bool bRetry : { false, true })
+		{
+			SCOPED_TRACE(FString::Format("end {}, retry {}", end, bRetry).CStr());
+			SetBack();
+			std::atomic<bool> bCloses = false;
+			Provider.PatienceMs = static_cast<End_E>(end) == End_E::GivenUp ? 60u : 20000u;
+			Tree->Writer = Tree->MakeWriter(true, &Provider, nullptr, &bCloses);
+			if (static_cast<End_E>(end) == End_E::Killed)
+			{
+				Tree->Writer->SetStopAfterStepForTest(4u);
+			}
+			else
+			{
+				Provider.OnFile = [&] (size_t File)
+				{
+					if (File == 4u)
+					{
+						Provider.Write(VcsActivity_E::Rewriting);
+						bCloses = static_cast<End_E>(end) == End_E::Closed;
+					}
+				};
+			}
+			EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+			ASSERT_STREQ(Where().CStr(), "NNNNOOOO");
+			for (const uint32 file : { 0u, 1u, 2u })
+			{
+				PutOlderBack(file);
+			}
+			Provider.OnFile = nullptr;
+			Provider.PatienceMs = 20000u;
+			Provider.Write(VcsActivity_E::Quiet);
+			Tree->Writer = Tree->MakeWriter(true, &Provider);
+			if (static_cast<End_E>(end) != End_E::GivenUp)   // it says what it saw
+			{
+				EXPECT_EQ(
+					Tree->Writer->GetWhyItWaits(),
+					"files that it had moved are gone, with other versions at their old place, and \"Retry\" and "
+					"\"Abandon\" both bring back those that are nowhere else");
+			}
+
+			SOpJournalEntry left;
+			SAssetWriteReport ended;
+			FString error;
+			EXPECT_TRUE(bRetry ? Tree->Writer->RollForward(ended, &error) : Tree->Writer->Abandon(left, ended, &error))
+				<< error.CStr();
+			EXPECT_STREQ(Where().CStr(), bRetry ? "NNNNNNNN" : "NNNNOOOO");
+			for (const uint32 file : { 0u, 1u, 2u })
+			{
+				EXPECT_EQ(Tree->Read(GetPath("Bulk", file)), GetOlderText(file)) << "never over a file that is there";
+			}
+			EXPECT_EQ(ended.PutBack.size(), bRetry ? 0u : 3u);
+			EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
+		}
+	}
+}
+
+// Without the note of the move only the VCS can tell an older state that it has put there from what somebody has saved.
+TEST_F(OpWatchTest_T, WhatWasSavedAfterACrashIsNotTakenForAnOlderState)
+{
+	for (const bool bCommitted : { false, true })
+	{
+		for (const bool bRetry : { false, true })
+		{
+			SCOPED_TRACE(FString::Format("committed {}, retry {}", bCommitted, bRetry).CStr());
+			SetBack();
+			Tree->Writer = Tree->MakeWriter(true, &Provider);
+			Tree->Writer->SetStopAfterStepForTest(4u);
+			const SAssetOp op = MakeMoves();
+			EXPECT_NE(Run(op).Error, EVcsError::None);
+			ASSERT_STREQ(Where().CStr(), "NNNNOOOO");
+			Tree->Writer = Tree->MakeWriter(true, &Provider);
+			// The process ended when the fifth had its second name.
+			ASSERT_TRUE(platform::LinkOrCopyFile(Tree->Abs(GetPath("Bulk", 4u)), GetFolder(op) / "second-4", nullptr));
+			PutOlderBack(4u);
+			if (!bCommitted)
+			{
+				Provider.Committed.clear();
+			}
+			SOpJournalEntry left;
+			SAssetWriteReport ended;
+			FString error;
+			EXPECT_TRUE(bRetry ? Tree->Writer->RollForward(ended, &error) : Tree->Writer->Abandon(left, ended, &error))
+				<< error.CStr();
+			EXPECT_EQ(Tree->Read(GetPath("Bulk", 4u)), GetOlderText(4u));
+			EXPECT_EQ(Tree->Exists(GetPath("BulkA", 4u)), bCommitted);
+			EXPECT_STREQ(
+				Where().CStr(),
+				bRetry ? (bCommitted ? "NNNNNNNN" : "NNNN-NNN") : (bCommitted ? "NNNNNOOO" : "NNNN-OOO"));
+		}
+	}
+}
+
+// The same with a file that was on its way back: its old place is taken now, so it gets the new one.
+TEST_F(OpWatchTest_T, AFileOnItsWayBackWhoseOldPlaceIsTakenIsNotLost)
+{
+	for (const bool bWaits : { true, false })
+	{
+		SCOPED_TRACE(bWaits);
+		SetBack();
+		Provider.PatienceMs = bWaits ? 20000u : 60u;
+		uint32 seen = 0u;
+		Provider.OnReady = [&] (size_t File)
+		{
+			if (File == 4u && ++seen == 2u)   // 5 is back, 4 follows
+			{
+				if (bWaits)
+				{
+					PutOlderBack(5u);
+				}
+				Provider.Play(VcsActivity_E::Rewriting, bWaits ? 2u : ~0u, [] {});
+			}
+		};
+		EXPECT_NE(RunWithTheSeventhHeld().Error, EVcsError::None);
+		EXPECT_EQ(seen, 2u);
+		EXPECT_TRUE(Report.bAsksPerson);
+		if (!bWaits)
+		{
+			PutOlderBack(5u);   // when nobody looks any more
+			Provider.OnLook = nullptr;
+			Provider.Write(VcsActivity_E::Quiet);
+		}
+		SOpJournalEntry left;
+		SAssetWriteReport ended;
+		FString error;
+		Provider.PatienceMs = 20000u;
+		EXPECT_TRUE(Tree->Writer->Abandon(left, ended, &error)) << error.CStr();
+		EXPECT_EQ(Tree->Read(GetPath("BulkA", 5u)), GetText(5u));
+		EXPECT_EQ(Tree->Read(GetPath("Bulk", 5u)), GetOlderText(5u));
+	}
+}
+
 TEST_F(OpWatchTest_T, WhatSomebodyTakesAwayFromAnOperationThatWaitsStaysAway)
 {
 	for (const bool bRetry : { false, true })
@@ -611,11 +848,11 @@ TEST_F(OpWatchTest_T, WhatSomebodyTakesAwayFromAnOperationThatWaitsStaysAway)
 		EXPECT_STREQ(Where().CStr(), "--------");
 		SOpJournalEntry left;
 		FString error;
+		Provider.PutAway.clear();   // the stash is dropped
 		EXPECT_TRUE(bRetry ? restarted.RollForward(later, &error) : restarted.Abandon(left, later, &error))
 			<< error.CStr();
 		EXPECT_STREQ(Where().CStr(), "--------");
 
-		Provider.PutAway.clear();
 		for (uint32 file = 0u; file < kFiles; ++file)
 		{
 			Tree->Write(GetPath("Bulk", file), GetText(file));
@@ -634,26 +871,29 @@ TEST_F(OpWatchTest_T, WhatARetryHasMovedIsLookedForAgainWhenItsProcessEnds)
 	};
 	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
 	Provider.OnFile = nullptr;
-	for (uint32 file = 4u; file < kFiles; ++file)
+	for (uint32 file = 0u; file < kFiles; ++file)
 	{
-		Tree->Write(GetPath("Bulk", file), GetText(file));
-		Provider.PutAway.erase(FString::FromPath(Tree->Abs(GetPath("Bulk", file))));
+		if (file != 3u)
+		{
+			Tree->Write(GetPath(file < 3u ? "BulkA" : "Bulk", file), GetText(file));
+		}
 	}
+	Provider.PutAway.clear();
 
 	// A command took the sixth away, and the process that had moved it ended before it could look.
 	Tree->Writer->SetStopAfterStepForTest(6u, [&] { Take("BulkA", 5u, false); });
 	SAssetWriteReport retried;
 	FString error;
 	EXPECT_FALSE(Tree->Writer->RollForward(retried, &error));
-	ASSERT_STREQ(Where().CStr(), "---NN-OO");
+	ASSERT_STREQ(Where().CStr(), "NNNNN-OO");
 	std::unique_ptr<CAssetWriter> restarted = Tree->MakeWriter(true, &Provider);
 	SAssetWriteReport started;
 	EXPECT_FALSE(restarted->FinishByItself(started, &error));
 	EXPECT_TRUE(started.bAsksPerson);
-	EXPECT_STREQ(Where().CStr(), "---NN-OO") << "a start changes nothing";
+	EXPECT_STREQ(Where().CStr(), "NNNNN-OO") << "a start changes nothing";
 	SOpJournalEntry left;
 	EXPECT_TRUE(restarted->Abandon(left, started, &error)) << error.CStr();
-	EXPECT_STREQ(Where().CStr(), "---NNNOO");
+	EXPECT_STREQ(Where().CStr(), "NNNNNNOO");
 }
 
 TEST_F(OpWatchTest_T, AnOperationThatNobodyGoesOnWithKeepsTheLastNameOfAFile)
@@ -711,6 +951,42 @@ TEST_F(OpWatchTest_T, AMoveThatFailsWhileACommandRunsIsTriedAgain)
 		}
 		Provider.WrittenAt = PlayedProvider_T::Clock_T::now() - std::chrono::hours(1);
 	}
+}
+
+// Nor does a file that somebody has deleted since keep a retry from it.
+TEST_F(OpWatchTest_T, AWriteThatFailsWhileACommandRunsIsTriedAgainByARetryToo)
+{
+	Tree->Write("/Project/n.txt", "old");
+	SAssetOp op = MakeMoves();
+	op.Steps.push_back(RewriteStep("/Project/n.txt", "new", "old"));
+	Tree->Writer->SetStopAfterStepForTest(0u);
+	EXPECT_NE(Run(op).Error, EVcsError::None);
+	Take("Bulk", 0u, false);
+	std::optional<HeldFile_T> held;
+	Provider.OnLook = [&, looks = 0u] () mutable
+	{
+		if (Where() != "-NNNNNNN")
+		{
+			return;
+		}
+		++looks;
+		if (looks == 1u)
+		{
+			held.emplace(Tree->Abs("/Project/n.txt"));   // right before it is written
+		}
+		else if (looks == 2u)
+		{
+			Provider.Play(VcsActivity_E::Locked, 3u, [&] { held.reset(); });
+		}
+	};
+	SAssetWriteReport retried;
+	FString error;
+	EXPECT_TRUE(Tree->Writer->RollForward(retried, &error)) << error.CStr();
+	EXPECT_FALSE(held.has_value());
+	held.reset();
+	EXPECT_EQ(retried.Changed, (std::vector<FString> { "/Project/Bulk/0.txt" }));
+	EXPECT_EQ(Tree->Read("/Project/n.txt"), "new");
+	EXPECT_STREQ(Where().CStr(), "-NNNNNNN");
 }
 
 TEST_F(OpWatchTest_T, ABatchThatGoesBackStopsWhereACommandHasChangedFiles)
@@ -1037,6 +1313,7 @@ TEST_F(OpWatchTest_T, AStartHasOneTimeForAllThatItWaitsFor)
 	SAssetWriteReport started;
 	EXPECT_FALSE(restarted->FinishByItself(started, nullptr, 300u));
 	EXPECT_FALSE(started.bAsksPerson) << "the next operation finishes it";
+	EXPECT_EQ(started.WhyUnfinished.Contains("delete"), false) << "too soon to tell: " << started.WhyUnfinished.CStr();
 	EXPECT_TRUE(Tree->Exists(GetPath("BulkA", 1u)));
 	EXPECT_TRUE(Tree->Exists(GetPath("Bulk", 5u))) << Where().CStr();
 	Provider.OnFile = nullptr;
@@ -1277,6 +1554,45 @@ TEST_F(OpWatchTest_T, WhatIsTakenBesideALockThatStaysIsLookedForWhenAPersonDecid
 	EXPECT_STREQ(Where().CStr(), "NNONNNNN");
 }
 
+// A git that crashed leaves its lock, and no wait ends then: only a person can tell, and has to know which file it is.
+TEST_F(OpWatchTest_T, ALockThatStaysIsNamedToWhoeverWaits)
+{
+	constexpr FStringView kSaid = ". If no git is running, delete 'P:/x/.git/index.lock'";
+	Provider.PatienceMs = 60u;
+	Provider.OnFile = [&] (size_t File)
+	{
+		if (File == 4u)
+		{
+			Provider.Write(VcsActivity_E::Locked);
+		}
+	};
+	const SVcsResult stopped = Run(MakeMoves());
+	Provider.OnFile = nullptr;
+	EXPECT_TRUE(stopped.Message.EndsWith(kSaid)) << stopped.Message.CStr();
+	EXPECT_TRUE(Tree->Writer->GetWhyItWaits().EndsWith(kSaid)) << Tree->Writer->GetWhyItWaits().CStr();
+
+	// Nor does a retry get further, whatever it waits for first.
+	for (const bool bGone : { false, true })
+	{
+		if (bGone)
+		{
+			Take("BulkA", 1u, false);
+		}
+		SAssetWriteReport retried;
+		FString error;
+		EXPECT_FALSE(Tree->Writer->RollForward(retried, &error));
+		EXPECT_TRUE(error.StartsWith("Git is changing files, and has not come to an end")) << error.CStr();
+		EXPECT_TRUE(error.Contains(kSaid)) << error.CStr();
+	}
+
+	Provider.Write(VcsActivity_E::Quiet);
+	Provider.PatienceMs = 20000u;
+	SAssetWriteReport retried;
+	FString error;
+	EXPECT_TRUE(Tree->Writer->RollForward(retried, &error)) << error.CStr();
+	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+}
+
 TEST_F(OpWatchTest_T, AFileThatStaysHeldEndsTheMoveWhateverIsWrittenMeanwhile)
 {
 	uint32 tries = 0u;
@@ -1427,6 +1743,84 @@ TEST_F(OpWatchTest_T, AProcessThatEndsKeepsTheLastNameOfAFileOnItsWayBack)
 	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
 }
 
+// To compare files with a stash takes a while. Nobody waits for that who closes the editor, and what was not compared is
+// neither put back, since the stash may have it, nor told as gone: the next start looks again.
+TEST_F(OpWatchTest_T, WhoClosesTheEditorDoesNotWaitForTheStashToBeCompared)
+{
+	enum class Asked_E : uint8
+	{
+		ByTheRun,
+		ByAbandon,
+		ByRetry,
+		Count
+	};
+	for (uint8 asked = 0u; asked < static_cast<uint8>(Asked_E::Count); ++asked)
+	{
+		SCOPED_TRACE(asked);
+		SetBack();
+		std::atomic<bool> bCloses = false;
+		Tree->Writer = Tree->MakeWriter(true, &Provider, nullptr, &bCloses);
+		std::chrono::milliseconds waited(0);
+		uint32 questions = 0u;
+		const auto compare = [&] (const std::function<bool()>& ShouldStop)
+		{
+			++questions;
+			bCloses = true;
+			const auto began = PlayedProvider_T::Clock_T::now();
+			(void)test::WaitUntil([&] { return ShouldStop && ShouldStop(); }, std::chrono::seconds(3));
+			waited += std::chrono::duration_cast<std::chrono::milliseconds>(PlayedProvider_T::Clock_T::now() - began);
+		};
+		const auto take = [&]
+		{
+			Take("BulkA", 1u, false);
+			Take("BulkA", 2u, false);
+		};
+		SOpJournalEntry left;
+		FString error;
+		if (static_cast<Asked_E>(asked) == Asked_E::ByTheRun)
+		{
+			Provider.OnAsk = compare;
+			Provider.OnFile = [&] (size_t File)
+			{
+				if (File == 4u)
+				{
+					Provider.Play(VcsActivity_E::Rewriting, 5u, take);
+				}
+			};
+			EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+			EXPECT_TRUE(Report.bLeftUnfinished);
+			EXPECT_FALSE(Report.bAsksPerson) << "nobody knows yet what there is to decide";
+		}
+		else
+		{
+			Tree->Writer->SetStopAfterStepForTest(4u);
+			EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+			Tree->Writer = Tree->MakeWriter(true, &Provider, nullptr, &bCloses);
+			take();
+			Provider.OnAsk = compare;
+			EXPECT_FALSE(
+				static_cast<Asked_E>(asked) == Asked_E::ByRetry
+					? Tree->Writer->RollForward(Report, &error)
+					: Tree->Writer->Abandon(left, Report, &error));
+			EXPECT_EQ(error, "this process ends");
+		}
+		EXPECT_EQ(questions, 1u);
+		EXPECT_LT(waited, std::chrono::milliseconds(500));
+		EXPECT_STREQ(Where().CStr(), "N--NOOOO");
+		ASSERT_TRUE(Tree->Writer->GetUnfinished().has_value());
+
+		Provider.OnAsk = nullptr;
+		Provider.OnFile = nullptr;
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+		EXPECT_EQ(
+			Tree->Writer->GetWhyItWaits(),
+			"files that it had moved are gone, and \"Retry\" and \"Abandon\" both bring back those that are nowhere else");
+		SAssetWriteReport ended;
+		EXPECT_TRUE(Tree->Writer->Abandon(left, ended, &error)) << error.CStr();
+		EXPECT_STREQ(Where().CStr(), "NNNNOOOO");
+	}
+}
+
 // A command that is at work when a person ends the operation has listed the files already, and takes them away later.
 TEST_F(OpWatchTest_T, TheEndOfAnOperationWaitsForACommandThatIsAtWork)
 {
@@ -1545,4 +1939,548 @@ TEST_F(OpWatchTest_T, AnAbandonedOperationPutsBackWhatItHadMadeToo)
 	EXPECT_STREQ(Tree->Read("/Project/a.txt").CStr(), "чуже") << "never over a file that is there";
 	EXPECT_FALSE(Tree->Exists("/Project/z.txt")) << "it had not come to that one";
 	EXPECT_EQ(ended.PutBack.size(), 3u);
+}
+
+// Behind its last write a stash takes the files away without a further sign.
+TEST_F(OpWatchTest_T, WhatIsGoneBehindTheLastFileIsSeenThoughNothingWasWritten)
+{
+	bool bTaken = false;
+	Provider.OnLook = [&]
+	{
+		if (!bTaken && Where() == "NNNNNNNN")
+		{
+			bTaken = true;
+			Take("BulkA", 3u, false);
+		}
+	};
+	const SVcsResult result = Run(MakeMoves());
+	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
+	EXPECT_TRUE(bTaken);
+	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+}
+
+// The drive answers nobody for a second and more: neither did the command get on in that time.
+TEST_F(OpWatchTest_T, AnAnswerThatTookLongIsNoRest)
+{
+	Provider.WrittenAt = PlayedProvider_T::Clock_T::now();   // the command lists the files
+	std::optional<PlayedProvider_T::Clock_T::time_point> answered;
+	bool bTaken = false;
+	Provider.OnLook = [&]
+	{
+		if (!answered.has_value() && Where() == "NNNNNNNN")
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1300));
+			answered = PlayedProvider_T::Clock_T::now();
+		}
+		else if (answered.has_value() && !bTaken
+			&& PlayedProvider_T::Clock_T::now() - *answered >= std::chrono::milliseconds(300))
+		{
+			Provider.Play(VcsActivity_E::Rewriting, 2u, [&]
+			{
+				bTaken = true;
+				Take("BulkA", 2u, false);
+			});
+		}
+	};
+	const SVcsResult result = Run(MakeMoves());
+	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
+	EXPECT_TRUE(bTaken) << "the operation ended before the command could show itself";
+	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+}
+
+TEST_F(OpWatchTest_T, AFirstAnswerThatTookLongKeepsNobodyWaiting)
+{
+	bool bAnswered = false;
+	Provider.OnLook = [&]
+	{
+		if (!std::exchange(bAnswered, true))
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(120));
+		}
+	};
+	const PlayedProvider_T::Clock_T::time_point began = PlayedProvider_T::Clock_T::now();
+	EXPECT_EQ(Run(MakeMoves()).Error, EVcsError::None);
+	EXPECT_LT(PlayedProvider_T::Clock_T::now() - began, std::chrono::milliseconds(900)) << "git was quiet for an hour";
+}
+
+// The lifecycle makes new metas again as soon as it can: that is nothing to ask a person about.
+TEST_F(OpWatchTest_T, NewMetasThatACommandTakesLeaveNothingToDecide)
+{
+	for (const bool bReplay : { false, true })
+	{
+		SCOPED_TRACE(bReplay);
+		std::vector<SAssetOpStep> steps;
+		for (uint32 file = 0u; file < 4u; ++file)
+		{
+			steps.push_back(WriteStep(GetPath("Bulk", bReplay ? file + 4u : file) + ".meta", "$version: 1\n"));
+		}
+		const FString first = steps.front().Path;
+		const FString second = steps[1u].Path;
+		const SAssetOp op = MakeOp(std::move(steps));
+		if (bReplay)
+		{
+			Tree->Writer->SetStopAfterStepForTest(1u);
+			EXPECT_NE(Run(op).Error, EVcsError::None);
+			Tree->Writer = Tree->MakeWriter(true, &Provider);
+		}
+		bool bTaken = false;
+		Provider.OnLook = [&]
+		{
+			if (!bTaken && Tree->Exists(bReplay ? second : first))
+			{
+				bTaken = true;
+				Provider.Play(
+					VcsActivity_E::Rewriting, 2u,
+					[&, first, second] { EXPECT_TRUE(platform::RemoveFile(Tree->Abs(bReplay ? second : first))); });
+			}
+		};
+		if (bReplay)
+		{
+			FString error;
+			EXPECT_TRUE(Tree->Writer->RollForward(Report, &error)) << error.CStr();
+		}
+		else
+		{
+			EXPECT_NE(Run(op).Error, EVcsError::None);
+		}
+		EXPECT_TRUE(bTaken);
+		EXPECT_TRUE(Report.bStale) << "it is planned again from what is there now";
+		EXPECT_FALSE(Report.bLeftUnfinished);
+		EXPECT_FALSE(Report.bAsksPerson);
+		EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
+		Provider.OnLook = nullptr;
+		Provider.Write(VcsActivity_E::Quiet);
+		Provider.WrittenAt = PlayedProvider_T::Clock_T::now() - std::chrono::hours(1);
+		EXPECT_EQ(
+			Run(MakeOp({ WriteStep(FString::Format("/Project/n{}.txt", bReplay ? 1 : 0), "n") })).Error,
+			EVcsError::None);
+	}
+}
+
+// Nobody saw what the command did: the editor was closed, or its process had ended. The start is the first to look.
+TEST_F(OpWatchTest_T, AStartSaysThatFilesAreInTheStash)
+{
+	std::atomic<bool> bCloses = false;
+	Tree->Writer = Tree->MakeWriter(true, &Provider, nullptr, &bCloses);
+	Provider.OnFile = [&] (size_t File)
+	{
+		if (File == 4u)
+		{
+			Provider.Write(VcsActivity_E::Rewriting);
+			bCloses = true;
+		}
+	};
+	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+	Stash(3u);
+	Provider.OnFile = nullptr;
+	Provider.Write(VcsActivity_E::Quiet);
+	ASSERT_STREQ(Where().CStr(), "--------");
+
+	uint32 questions = 0u;
+	Provider.OnAsk = [&questions] (const std::function<bool()>&) { ++questions; };
+	Tree->Writer = Tree->MakeWriter(true, &Provider);
+	SAssetWriteReport started;
+	FString error;
+	EXPECT_FALSE(Tree->Writer->FinishByItself(started, &error));
+	const FStringView why =
+		"files that it had moved are gone. 0 of 8 files are in BulkA, 7 are in Git's stash, 1 is gone";
+	EXPECT_TRUE(started.bAsksPerson);
+	EXPECT_EQ(error, why);
+	EXPECT_EQ(Tree->Writer->GetWhyItWaits(), why);
+	EXPECT_EQ(questions, 1u);
+
+	// Popped: then the person decides.
+	Provider.PutAway.clear();
+	for (const uint32 file : { 0u, 1u, 2u, 4u, 5u, 6u, 7u })
+	{
+		Tree->Write(GetPath(file < 3u ? "BulkA" : "Bulk", file), GetText(file));
+	}
+	EXPECT_TRUE(Tree->Writer->RollForward(started, &error)) << error.CStr();
+	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+}
+
+// Without a stash the reason is what the files say, and that is over once a person has put them where they were.
+TEST_F(OpWatchTest_T, AStartAsksForTheStashOnlyOnce)
+{
+	Tree->Writer->SetStopAfterStepForTest(4u);
+	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+	Take("BulkA", 1u, false);
+	uint32 questions = 0u;
+	Tree->Writer = Tree->MakeWriter(true, &Provider);
+	// A start shows nothing meanwhile. An answer that takes longer is left to whoever asks next.
+	Provider.OnAsk = [] (const std::function<bool()>& ShouldStop)
+	{
+		(void)test::WaitUntil(ShouldStop, std::chrono::seconds(3));
+	};
+	SAssetWriteReport hurried;
+	const auto began = PlayedProvider_T::Clock_T::now();
+	EXPECT_FALSE(Tree->Writer->FinishByItself(hurried, nullptr, 100u));
+	EXPECT_LT(PlayedProvider_T::Clock_T::now() - began, std::chrono::seconds(2));
+	EXPECT_GE(hurried.WaitedMs, 100u);
+	Provider.OnAsk = [&questions] (const std::function<bool()>&) { ++questions; };
+	for (uint32 time = 0u; time < 3u; ++time)
+	{
+		SAssetWriteReport started;
+		EXPECT_FALSE(Tree->Writer->FinishByItself(started));
+		EXPECT_TRUE(started.WhyUnfinished.View().StartsWith("files that it had moved are gone, and \"Retry\""));
+	}
+	EXPECT_EQ(questions, 1u);
+	Tree->Write(GetPath("BulkA", 1u), GetText(1u));
+	SAssetWriteReport started;
+	EXPECT_TRUE(Tree->Writer->FinishByItself(started));
+	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+}
+
+// What the stash holds would be left out of a move that goes on, and come back at its old place afterwards.
+TEST_F(OpWatchTest_T, ARetryIsRefusedWhileTheStashHoldsFilesOfTheMove)
+{
+	Provider.OnFile = [&] (size_t File)
+	{
+		if (File == 4u)
+		{
+			Provider.Play(VcsActivity_E::Rewriting, 5u, [&] { Stash(3u); });
+		}
+	};
+	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+	ASSERT_STREQ(Where().CStr(), "---N----");
+	Provider.OnFile = nullptr;
+	Tree->Writer = Tree->MakeWriter(true, &Provider);
+	SAssetWriteReport retried;
+	FString error;
+	EXPECT_FALSE(Tree->Writer->RollForward(retried, &error));
+	EXPECT_EQ(error, "7 of 8 files are in Git's stash: take them out first (git stash pop), then retry");
+	EXPECT_TRUE(retried.bLeftUnfinished);
+	EXPECT_TRUE(retried.bAsksPerson);
+	EXPECT_STREQ(Where().CStr(), "---N----");
+
+	// The person has taken out what he wanted, and dropped the stash with the rest.
+	Provider.PutAway.clear();
+	for (const uint32 file : { 0u, 1u, 2u })
+	{
+		Tree->Write(GetPath("BulkA", file), GetText(file));
+	}
+	for (const uint32 file : { 4u, 7u })
+	{
+		Tree->Write(GetPath("Bulk", file), GetText(file));
+	}
+	EXPECT_TRUE(Tree->Writer->RollForward(retried, &error)) << error.CStr();
+	EXPECT_STREQ(Where().CStr(), "NNNNN--N");
+	EXPECT_EQ(retried.Changed, (std::vector<FString> { "/Project/Bulk/5.txt", "/Project/Bulk/6.txt" }));
+	ASSERT_EQ(retried.Whys.size(), 2u);
+	EXPECT_EQ(retried.Whys[0], "'/Project/Bulk/5.txt' was left as it is: it is gone");
+}
+
+// Git renames a file that it knows in the case only by a command of its own. What another one wrote meanwhile looks the same.
+TEST_F(OpWatchTest_T, ARenameInTheCaseAloneHidesNoCommand)
+{
+	Tree->Write("/Project/Знак.txt", "знак");
+	SAssetOp op = MakeMoves();
+	op.Steps.push_back(FileStep(EAssetOpStep::Move, "/Project/Знак.txt", "знак", "/Project/знак.txt"));
+	std::optional<PlayedProvider_T::Clock_T::time_point> written;
+	Provider.OnReady = [&] (size_t)
+	{
+		if (!written.has_value() && Where() == "NNNNNNNN")
+		{
+			Provider.Write(VcsActivity_E::Quiet);
+			written = PlayedProvider_T::Clock_T::now();
+		}
+	};
+	bool bTaken = false;
+	Provider.OnLook = [&]
+	{
+		if (written.has_value() && !bTaken
+			&& PlayedProvider_T::Clock_T::now() - *written >= std::chrono::milliseconds(300))
+		{
+			Provider.Play(VcsActivity_E::Rewriting, 2u, [&]
+			{
+				bTaken = true;
+				Take("BulkA", 2u, false);
+			});
+		}
+	};
+	const SVcsResult result = Run(op);
+	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
+	EXPECT_TRUE(bTaken) << "the operation ended before the command could show itself";
+	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+}
+
+// A retry that a person asked for and that does not get through for a reason of its own: that is what the row has to say, and
+// what the person had deleted meanwhile stays deleted.
+TEST_F(OpWatchTest_T, ARetryThatFailsSaysWhyAndForgetsNothingThatWasLookedAt)
+{
+	Provider.OnFile = [&] (size_t File)
+	{
+		if (File == 4u)
+		{
+			Provider.Play(VcsActivity_E::Locked, 2u, [&] { Take("BulkA", 1u, false); });
+		}
+	};
+	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+	ASSERT_STREQ(Where().CStr(), "NNNNOOOO");
+	Provider.OnFile = nullptr;
+	Take("BulkA", 0u, false);
+	{
+		const HeldFile_T held(Tree->Abs(GetPath("Bulk", 6u)));
+		SAssetWriteReport retried;
+		EXPECT_FALSE(Tree->Writer->RollForward(retried));
+	}
+	EXPECT_STREQ(Where().CStr(), "-NNNOOOO");
+	const FString why = Tree->Writer->GetWhyItWaits();
+	EXPECT_TRUE(why.Contains("'/Project/Bulk/6.txt'")) << why.CStr();
+	EXPECT_TRUE(why.EndsWith(". 3 of 8 files are in BulkA, 1 is gone")) << why.CStr();
+	EXPECT_FALSE(why.Contains("Git changed files")) << why.CStr();
+	SOpJournalEntry left;
+	SAssetWriteReport ended;
+	FString error;
+	EXPECT_TRUE(Tree->Writer->Abandon(left, ended, &error)) << error.CStr();
+	EXPECT_STREQ(Where().CStr(), "-NNNOOOO");
+}
+
+// Then the person has to get at the last name of the file himself.
+TEST_F(OpWatchTest_T, AFileThatCannotBePutBackIsNamedWithTheReasonAndItsLastName)
+{
+	Tree->Writer->SetStopAfterStepForTest(4u);
+	const SAssetOp op = MakeMoves();
+	EXPECT_NE(Run(op).Error, EVcsError::None);
+	EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/BulkA")));
+	Tree->Write("/Project/BulkA", "тека стала файлом");
+	SOpJournalEntry left;
+	SAssetWriteReport ended;
+	FString error;
+	EXPECT_FALSE(Tree->Writer->Abandon(left, ended, &error));
+	EXPECT_TRUE(error.StartsWith(
+		"'/Project/BulkA/0.txt' is gone, and could not be put back: Cannot create '/Project/BulkA/0.txt': "))
+		<< error.CStr();
+	EXPECT_TRUE(error.EndsWith(FString::Format(
+		". Its content is in Local/Assets/Undo/{}/second-0", FString::FromPath(GetFolder(op).filename()))))
+		<< error.CStr();
+	EXPECT_TRUE(Tree->Writer->GetUnfinished().has_value());
+}
+
+// `git reset --hard` and `git clean -fd` after a crash between the two. An asset without its meta gets a new identity.
+TEST_F(OpWatchPairTest_T, AFileComesBackWithItsMetaThoughTheProcessEndedBetweenTheTwo)
+{
+	for (const bool bRetry : { true, false })
+	{
+		for (const bool bKeptOnly : { false, true })
+		{
+			SCOPED_TRACE(FString::Format("retry {}, kept only {}", bRetry, bKeptOnly).CStr());
+			SetPairBack();
+			const SAssetOp op = MakePairMove();
+			FString why;
+			ASSERT_TRUE(!bKeptOnly || KeepForUndo(op, Tree->Mounts, GetFolder(op), why)) << why.CStr();
+			EndBefore(op, 1u);
+			ASSERT_TRUE(Tree->Exists(kNewFile) && Tree->Exists(kMeta));
+			if (bKeptOnly)   // what the undo keeps is all that is left of the meta
+			{
+				platform::RemoveFile(GetFolder(op) / "second-1");
+			}
+			platform::RemoveFile(Tree->Abs(kNewFile));
+			platform::RemoveFile(Tree->Abs(kMeta));
+
+			SAssetWriteReport ended;
+			Finish(bRetry, ended);
+			EXPECT_EQ(Tree->Read(kNewFile), kPicture);
+			EXPECT_EQ(Tree->Read(kNewMeta), bRetry ? kNewText : kOldText);
+			EXPECT_FALSE(Tree->Exists(kFile));
+			EXPECT_FALSE(Tree->Exists(kMeta));
+			EXPECT_TRUE(ended.Gone.empty());
+			EXPECT_EQ(ended.PutBack.size(), bRetry ? 0u : 2u);
+		}
+	}
+}
+
+TEST_F(OpWatchPairTest_T, AMetaWhoseFileIsNowhereStaysAway)
+{
+	for (const bool bRetry : { true, false })
+	{
+		SCOPED_TRACE(bRetry);
+		SetPairBack();
+		const SAssetOp op = MakePairMove();
+		FString why;
+		ASSERT_TRUE(KeepForUndo(op, Tree->Mounts, GetFolder(op), why)) << why.CStr();
+		EndBefore(op, 1u);
+		platform::RemoveFile(GetFolder(op) / "second-0");
+		platform::RemoveFile(GetFolder(op) / "second-1");
+		platform::RemoveFile(Tree->Abs(kNewFile));
+		platform::RemoveFile(Tree->Abs(kMeta));
+		SAssetWriteReport ended;
+		Finish(bRetry, ended);
+		EXPECT_FALSE(Tree->Exists(kNewFile));
+		EXPECT_FALSE(Tree->Exists(kMeta));
+		EXPECT_FALSE(Tree->Exists(kNewMeta));
+	}
+}
+
+// Git had committed the one and not the other: a reset puts the file back at its old place, and a clean takes the meta.
+TEST_F(OpWatchPairTest_T, AMetaComesBackToWhereItsFileIs)
+{
+	for (const bool bRetry : { true, false })
+	{
+		SCOPED_TRACE(bRetry);
+		SetPairBack();
+		EndBefore(MakePairMove(), 2u);
+		ASSERT_TRUE(Tree->Exists(kNewFile) && Tree->Exists(kNewMeta));
+		platform::RemoveFile(Tree->Abs(kNewFile));
+		platform::RemoveFile(Tree->Abs(kNewMeta));
+		Tree->Write(kFile, kPicture);
+		SAssetWriteReport ended;
+		Finish(bRetry, ended);
+		EXPECT_EQ(Tree->Read(bRetry ? kNewFile : kFile), kPicture);
+		EXPECT_EQ(Tree->Read(bRetry ? kNewMeta : kMeta), bRetry ? kNewText : kOldText);
+		EXPECT_FALSE(Tree->Exists(bRetry ? kFile : kNewFile));
+		EXPECT_FALSE(Tree->Exists(bRetry ? kMeta : kNewMeta));
+	}
+}
+
+// `git reset --hard` and `git clean -fd` when all was done: both files are at their old place again, as they were. What was
+// written over the moved meta has no file to go with.
+TEST_F(OpWatchPairTest_T, WhatWasWrittenOverAMovedMetaDoesNotComeBackWithoutItsFile)
+{
+	for (const bool bMetaToo : { true, false })
+	{
+		SCOPED_TRACE(bMetaToo ? "both are committed" : "the file alone is");
+		SetPairBack();
+		EndBefore(MakePairMove(), 3u);
+		ASSERT_EQ(Tree->Read(kNewMeta), kNewText);
+		EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/BulkA")));
+		Tree->Write(kFile, kPicture);
+		if (bMetaToo)
+		{
+			Tree->Write(kMeta, kOldText);
+		}
+		SAssetWriteReport ended;
+		Finish(false, ended);
+		EXPECT_EQ(Tree->Read(kFile), kPicture);
+		EXPECT_EQ(Tree->Read(kMeta), kOldText);
+		EXPECT_FALSE(Tree->Exists(kNewMeta));
+		EXPECT_FALSE(platform::Stat(Tree->Abs("/Project/BulkA")).has_value());
+		EXPECT_EQ(ended.PutBack, bMetaToo ? std::vector<FString>() : std::vector<FString> { FString(kMeta) });
+		EXPECT_TRUE(ended.Gone.empty());
+	}
+}
+
+// A stash that holds them under their new names gives them back there, so a retry may not go on with the committed ones.
+TEST_F(OpWatchPairTest_T, ARetryWaitsForTheStashThoughTheCommittedFilesAreBack)
+{
+	SetPairBack();
+	EndBefore(MakePairMove(), 3u);
+	for (const FStringView path : { FStringView(kNewFile), FStringView(kNewMeta) })
+	{
+		Provider.PutAway.insert(FString::FromPath(Tree->Abs(path)));
+		platform::RemoveFile(Tree->Abs(path));
+	}
+	Tree->Write(kFile, kPicture);
+	Tree->Write(kMeta, kOldText);
+	SAssetWriteReport retried;
+	FString error;
+	EXPECT_FALSE(Tree->Writer->RollForward(retried, &error));
+	EXPECT_TRUE(error.Contains("Git's stash")) << error.CStr();
+	SAssetWriteReport ended;
+	Finish(false, ended);
+	EXPECT_FALSE(Tree->Exists(kNewMeta)) << "the stash could not bring it back";
+	EXPECT_EQ(ended.PutAway, std::vector<FString> { FString(kNewMeta) });
+}
+
+// Import settings that nobody had committed: what the operation wrote has them, and the meta at the old place has not.
+TEST_F(OpWatchPairTest_T, WhatWasWrittenOverAChangedMetaComesBack)
+{
+	SetPairBack();
+	EndBefore(MakePairMove(), 3u);
+	EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/BulkA")));
+	Tree->Write(kFile, kPicture);
+	Tree->Write(kMeta, "guid: 1, before");
+	SAssetWriteReport ended;
+	Finish(false, ended);
+	EXPECT_EQ(Tree->Read(kMeta), "guid: 1, before");
+	EXPECT_EQ(Tree->Read(kNewMeta), kNewText);
+}
+
+// The file was changed and its meta is new to the VCS, which has the older file at the old place now: the two stay together.
+TEST_F(OpWatchPairTest_T, AChangedFileComesBackWithItsMeta)
+{
+	for (const bool bRetry : { true, false })
+	{
+		for (const uint32 step : { 1u, 2u, 3u })
+		{
+			SCOPED_TRACE(FString::Format("retry {}, step {}", bRetry, step).CStr());
+			SetPairBack();
+			EndBefore(MakePairMove(), step);
+			EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/BulkA")));
+			platform::RemoveFile(Tree->Abs(kMeta));
+			Tree->Write(kFile, "старша");
+			SAssetWriteReport ended;
+			Finish(bRetry, ended);
+			EXPECT_EQ(Tree->Read(kFile), "старша");
+			EXPECT_EQ(Tree->Read(kNewFile), kPicture);
+			EXPECT_EQ(Tree->Read(kNewMeta), bRetry || step == 3u ? kNewText : kOldText);
+			EXPECT_FALSE(Tree->Exists(kMeta));
+		}
+	}
+}
+
+// The same beside a running editor: the command comes when the file has moved and its meta has not.
+TEST_F(OpWatchPairTest_T, AMetaThatACommandTakesFromBesideItsFileComesBackToo)
+{
+	for (const bool bRetry : { true, false })
+	{
+		SCOPED_TRACE(bRetry);
+		SetPairBack();
+		bool bTaken = false;
+		Provider.OnFile = [&] (size_t File)
+		{
+			if (File == 1u && !bTaken)
+			{
+				Provider.Play(VcsActivity_E::Rewriting, 2u, [&]
+				{
+					bTaken = true;
+					platform::RemoveFile(Tree->Abs(kNewFile));
+					platform::RemoveFile(Tree->Abs(kMeta));
+				});
+			}
+		};
+		EXPECT_NE(Run(MakePairMove()).Error, EVcsError::None);
+		Provider.OnFile = nullptr;
+		ASSERT_TRUE(bTaken);
+		EXPECT_EQ(Tree->Read(kNewFile), kPicture);
+		EXPECT_EQ(Tree->Read(kMeta), kOldText) << "it had not moved yet";
+		EXPECT_EQ(
+			Report.WhyUnfinished,
+			"Git changed files while they were being moved. 1 of 2 files is moved, 2 that Git had removed were put back");
+		EXPECT_TRUE(Report.Gone.empty());
+		SAssetWriteReport ended;
+		Finish(bRetry, ended);
+		EXPECT_EQ(Tree->Read(kNewFile), kPicture);
+		EXPECT_EQ(Tree->Read(bRetry ? kNewMeta : kMeta), bRetry ? kNewText : kOldText);
+	}
+}
+
+// Many a program saves into a new file that takes the old one's name.
+TEST_F(OpWatchPairTest_T, AMetaThatIsSavedBetweenTheTwoMovesComesBackAsItWasSaved)
+{
+	SetPairBack();
+	bool bSaved = false;
+	Provider.OnFile = [&] (size_t File)
+	{
+		if (File == 1u && !bSaved)
+		{
+			bSaved = true;
+			platform::RemoveFile(Tree->Abs(kMeta));
+			Tree->Write(kMeta, "guid: 1, tags");
+		}
+	};
+	const SAssetOp op = MakeOp({
+		PathStep(EAssetOpStep::Move, kFile, kNewFile), PathStep(EAssetOpStep::Move, kMeta, kNewMeta),
+		WriteStep("/Project/n.txt", "n")
+	});
+	EndBefore(op, 2u);
+	Provider.OnFile = nullptr;
+	ASSERT_TRUE(bSaved);
+	ASSERT_TRUE(Tree->Exists(kNewMeta));
+	platform::RemoveFile(Tree->Abs(kNewFile));
+	platform::RemoveFile(Tree->Abs(kNewMeta));
+	SAssetWriteReport ended;
+	Finish(true, ended);
+	EXPECT_EQ(Tree->Read(kNewFile), kPicture);
+	EXPECT_EQ(Tree->Read(kNewMeta), "guid: 1, tags");
 }

@@ -1,5 +1,6 @@
 #include "Assets/Meta/OpSummary.h"
 
+#include <algorithm>
 #include <optional>
 #include <utility>
 
@@ -142,9 +143,49 @@ constexpr FStringLiteral kWaysOn =
 	return Files == 1u ? FString("1 file") : FString::Format("{} files", Files);
 }
 
+// Of an operation that only makes files, which a person counts without their metas: "Import 200 files into Bulk". Empty for
+// any other.
+[[nodiscard]] FString DescribeMaking (const SAssetOp& Op)
+{
+	const FStringView verb = Op.Verb == "import" ? "Import"
+		: Op.Verb == "duplicate" ? "Duplicate"
+		: Op.Verb == "create" ? "Create"
+		: "";
+	size_t count = 0u;
+	FString folder;
+	FStringView one;
+	for (const SAssetOpStep& step : Op.Steps)
+	{
+		const FString& target = step.Kind == EAssetOpStep::CopyFile ? step.ToPath : step.Path;
+		if ((step.Kind == EAssetOpStep::CopyFile || step.Kind == EAssetOpStep::WriteFile)
+			&& !GetMetaSource(target).has_value())
+		{
+			++count;
+			folder = GetCommonFolder(folder, target);
+			one = target;
+		}
+	}
+	if (verb.IsEmpty() || count == 0u)
+	{
+		return {};
+	}
+	const FString text =
+		FString::Format("{} {}", verb, count == 1u ? unicode::ToDisplayText(GetMountPathLeaf(one)) : CountFiles(count));
+	return Op.Verb == "import"
+		? FString::Format("{} into {}", text, unicode::ToDisplayText(GetMountPathLeaf(folder)))
+		: text;
+}
+
 [[nodiscard]] FString DescribeOpAtStart (const SAssetOp& Op)
 {
 	return FString::Format("T{}", DescribeOp(Op).View().RightChop(1u));
+}
+
+[[nodiscard]] FString DescribeLockFile (const FString& File)
+{
+	return File.IsEmpty()
+		? FString()
+		: FString::Format(". If no git is running, delete '{}'", unicode::ToDisplayText(File));
 }
 
 // Whether a file of Step is one of those that OpSummary_D::Files counts.
@@ -183,7 +224,12 @@ FString DescribeOpAsCommand (const SAssetOp& Op)
 	const FString files = CountFiles(summary.Files);
 	if (summary.Kind == OpSummaryKind_E::Other)
 	{
-		return FString::Format("{} ({})", unicode::ToDisplayText(Op.Verb), files);
+		// "replace-references"
+		const FString verb = unicode::ToDisplayText(Op.Verb).Replace("-", " ");
+		const FString making = DescribeMaking(Op);
+		return !making.IsEmpty()
+			? making
+			: FString::Format("{}{} ({})", FString(verb.View().Left(1u)).ToUpper(), verb.View().RightChop(1u), files);
 	}
 	const FString thing = summary.Things == 1u
 		? unicode::ToDisplayText(GetMountPathLeaf(summary.From))
@@ -201,7 +247,7 @@ FString DescribeOpAsCommand (const SAssetOp& Op)
 
 FString DescribeWaitingOp (const SAssetOp& Op, FStringView Why)
 {
-	return FString::Format("{} is not finished: {}. {}", DescribeOpAtStart(Op), Why, kWaysOn);
+	return FString::Format("{} is not finished: {}. {}{}", DescribeOpAtStart(Op), Why, GetStashAdvice(Why), kWaysOn);
 }
 
 FString DescribeWaitingOpInPanel (const SAssetOp& Op, FStringView Why)
@@ -210,15 +256,18 @@ FString DescribeWaitingOpInPanel (const SAssetOp& Op, FStringView Why)
 	const FStringView what = kind == OpSummaryKind_E::Move ? "a move"
 		: kind == OpSummaryKind_E::Delete ? "a deletion"
 		: "an operation";
+	// The two with "that it had" are CAssetWriter::DescribeUndone's.
 	const FString row = Why.Contains(kChangedFiles)
 			? FString::Format("{} changed files of {}", Why.SplitFirst(kChangedFiles).Left, what)
 		: Why.Contains(kStillChanging)
 			? FString::Format("{} got in the way of {}", Why.SplitFirst(kStillChanging).Left, what)
-		: FString::Format("Files of {} are {}", what, Why.Contains(" are gone") ? "gone" : "back");
+		: Why.StartsWith("files that it had ") ? FString::Format("Files of {} are gone", what)
+		: Why.StartsWith("the files that it had ") ? FString::Format("Files of {} are back", what)
+		: FString::Format("A{} could not go on", what.RightChop(1u));
 	return FString::Format(
-		"{}. {} is not finished: {}. \"Retry\" goes on with what is there now, \"Abandon\" ends it where it stands and puts back "
+		"{}. {} is not finished: {}. {}\"Retry\" goes on with what is there now, \"Abandon\" ends it where it stands and puts back "
 		"files that got lost on the way",
-		row, DescribeOpAtStart(Op), Why);
+		row, DescribeOpAtStart(Op), Why, GetStashAdvice(Why));
 }
 
 FString DescribeStoppedOp (const SAssetOp& Op, const VcsStop_D& Stop)
@@ -233,10 +282,13 @@ FString DescribeStoppedOp (const SAssetOp& Op, const VcsStop_D& Stop)
 		: summary.Kind == OpSummaryKind_E::Delete ? "deleted"
 		: "written";
 	const auto are = [] (size_t Count, FStringView One, FStringView Several) { return Count == 1u ? One : Several; };
-	FString text = Stop.bChanged ? FString::Format("{}{}{}", Stop.Vcs, kChangedFiles, verb) : Stop.Vcs + kStillChanging;
+	FString text = !Stop.Reason.IsEmpty() ? Stop.Reason
+		: Stop.bChanged ? FString::Format("{}{}{}", Stop.Vcs, kChangedFiles, verb)
+		: Stop.Vcs + kStillChanging;
+	const FString lock = DescribeLockFile(Stop.LockFile);
 	if (done + Stop.PutBack + Stop.PutAway + Stop.Gone == 0u)
 	{
-		return text;   // nothing has happened to a file
+		return text + lock;   // nothing has happened to a file
 	}
 	text.AppendFormat(
 		". {} of {} {} {}", done, CountFiles(summary.Files), are(done, "is", "are"),
@@ -255,6 +307,69 @@ FString DescribeStoppedOp (const SAssetOp& Op, const VcsStop_D& Stop)
 	if (Stop.Gone != 0u)
 	{
 		text.AppendFormat(", {} {} gone", Stop.Gone, are(Stop.Gone, "is", "are"));
+	}
+	return text + lock;
+}
+
+FString DescribeStillChanging (FStringView Vcs, const FString& LockFile)
+{
+	return FString::Format("{}{}{}", Vcs, kStillChanging, DescribeLockFile(LockFile));
+}
+
+FString DescribeStashedOp (const SAssetOp& Op, FStringView Vcs, const std::vector<size_t>& Steps)
+{
+	const OpSummary_D summary = Summarize(Op);
+	const auto counted = static_cast<size_t>(std::ranges::count_if(
+		Steps, [&Op, &summary] (size_t Step) { return IsCounted(summary.Kind, Op.Steps[Step].Kind); }));
+	// Of a move only what it has written may be there: files that its number does not count.
+	const FString files =
+		counted != 0u ? FString::Format("{} of {}", counted, CountFiles(summary.Files)) : CountFiles(Steps.size());
+	const bool bOne = (counted != 0u ? counted : Steps.size()) == 1u;
+	return FString::Format(
+		"{} {} in {}'s stash: take {} out first (git stash pop), then retry", files, bOne ? "is" : "are", Vcs,
+		bOne ? "it" : "them");
+}
+
+FStringView GetStashAdvice (FStringView Why)
+{
+	return Why.Contains("'s stash") && !Why.Contains("git stash pop")
+		? FStringView("Take the files out of the stash first (git stash pop). ")
+		: FStringView();
+}
+
+FString DescribeLeftFiles (size_t Files)
+{
+	return Files == 1u ? FString("1 file was left as it is") : FString::Format("{} files were left as they are", Files);
+}
+
+FString DescribeRest (const AssetOpRest_D& Rest)
+{
+	const struct
+	{
+		size_t Files;
+		FStringView One;
+		FStringView Several;
+	} parts[] = {
+		{ Rest.Missing, "is missing", "are missing" },
+		{ Rest.InStash, "is in the stash", "are in the stash" },
+		{
+			Rest.AtBoth, "is both at its old place and at its new one",
+			"are both at their old place and at their new one"
+		},
+		{ Rest.NotMoved, "was not moved", "were not moved" },
+		{ Rest.NotDeleted, "was not deleted", "were not deleted" },
+		{ Rest.NotWritten, "was not written", "were not written" },
+	};
+	FString text;
+	for (const auto& part : parts)
+	{
+		if (part.Files != 0u)
+		{
+			text.AppendFormat(
+				"{}{} {}", text.IsEmpty() ? "" : ", ",
+				text.IsEmpty() ? CountFiles(part.Files) : FString::Format("{}", part.Files),
+				part.Files == 1u ? part.One : part.Several);
+		}
 	}
 	return text;
 }
@@ -277,7 +392,7 @@ std::vector<SDiagnostic> ListStoppedOp (const SAssetWriteReport& Report)
 		problem.Message = std::move(Message);
 	};
 	add(ESeverity::Error, Report.WhyUnfinished);
-	add(ESeverity::Info, FString(kWaysOn));
+	add(ESeverity::Info, FString::Format("{}{}", GetStashAdvice(Report.WhyUnfinished), kWaysOn));
 	const std::pair<const std::vector<FString>&, FStringView> lists[] = {
 		{ Report.PutBack, "it had been removed, and was put back" },
 		{ Report.PutAway, "it is in the stash" },

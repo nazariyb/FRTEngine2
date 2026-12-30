@@ -508,6 +508,7 @@ TEST_F(VcsProviderTest, ALockHeldTooLongWarnsOnceAndIsNeverDeleted)
 	EXPECT_TRUE(Git.IsBusy());
 	EXPECT_EQ(CountWarnings(capture), 0u);
 
+	EXPECT_EQ(Git.FindLockFile(), FString::FromPath(lock));
 	Git.SetStaleLockWarningMsForTest(0u);
 	EXPECT_TRUE(Git.IsBusy());
 	EXPECT_TRUE(Git.IsRewritingTree());
@@ -635,6 +636,16 @@ TEST_F(VcsProviderTest, WhatAStashHasIsFoundByItsBytes)
 	std::vector<bool> held;
 	EXPECT_EQ(Git.FindPutAway(files, before, held).Error, EVcsError::None);
 	EXPECT_EQ(held, std::vector<bool>({ true, false, false, true, false, true, false, true, false, false }));
+
+	// Whoever asks may stop asking at any moment, and then knows of none.
+	for (const uint32 most : { 0u, 1u, 5u })
+	{
+		SCOPED_TRACE(most);
+		uint32 asked = 0u;
+		const SVcsResult stopped = Git.FindPutAway(files, before, held, [&asked, most] { return asked++ >= most; });
+		EXPECT_NE(stopped.Error, EVcsError::None);
+		EXPECT_EQ(held, std::vector<bool>(files.size(), false));
+	}
 	std::filesystem::remove(gMount / ".gitattributes");
 	EXPECT_EQ(RunGit({ "stash", "drop", "-q" }).ExitCode, 0);
 }

@@ -677,6 +677,14 @@ int32 RunStatus (CCommandletContext& Context)
 			static_cast<uint8>(assets::EProblemSource::Lifecycle))];
 		++counts.Errors;
 	}
+	// So is an operation that waits for a person, which validate lists as an error.
+	const FString waiting = DescribeWaitingOperation(Context);
+	if (!waiting.IsEmpty())
+	{
+		++byCode[SProblemKey(
+			FString("-"), static_cast<uint8>(ESeverity::Error), static_cast<uint8>(assets::EProblemSource::Lifecycle))];
+		++counts.Errors;
+	}
 	Context.Print(byCode.empty() ? FString("Problems: none") : FString("Problems by code, severity and source:"));
 	for (const auto& [key, count] : byCode)
 	{
@@ -693,6 +701,12 @@ int32 RunStatus (CCommandletContext& Context)
 	if (Context.MigrationGap.has_value())
 	{
 		Context.Print(FString::Format("  MIG001: {}", Context.MigrationGap->Message));
+	}
+	if (!waiting.IsEmpty())
+	{
+		Context.Print(FString::Format("  {}", waiting));
+		Context.PrintJson(
+			CJsonObject().AddString("kind", "operation").AddString("outcome", "waits").AddString("message", waiting));
 	}
 
 	// Unclaimed files (no importer claimed them, and no record names them as a companion), by folder and extension.

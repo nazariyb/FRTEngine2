@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -160,17 +161,29 @@ public:
 
 	// For an operation that goes on while somebody runs a command of the VCS. Stats, as IsRewritingTree.
 	[[nodiscard]] virtual VcsLook_D Look () const { return {}; }
+
+	// Before the first Look of an operation on Files: from then on it sees the commands in every repository that has one of
+	// them. On a worker: it may ask the VCS.
+	virtual void PrepareLook (std::span<const FString> Files) { (void)Files; }
+
+	// The file that a command of the VCS keeps while it is at work and that stands in the way of others, where one is there now:
+	// a command that crashed has left it, and only a person can tell. Empty: none.
+	[[nodiscard]] virtual FString FindLockFile () const { return {}; }
+
 	// How long a command of the VCS is waited for before that is given up.
 	[[nodiscard]] virtual uint32 GetPatienceMs () const { return 30000u; }
 
 	// Which of Files the VCS has put away since then and can bring back (Git: into a stash). One that has a LastName counts
-	// only when the VCS has the very bytes that are there. On a worker: it asks the VCS.
+	// only when the VCS has the very bytes that are there. On a worker: it asks the VCS. Once ShouldStop says so, which is
+	// asked on this thread, it comes back at once with an error, and Out has none of them.
 	virtual SVcsResult FindPutAway (
 		std::span<const VcsMissing_D> Files,
 		std::chrono::system_clock::time_point Since,
-		std::vector<bool>& Out)
+		std::vector<bool>& Out,
+		const std::function<bool()>& ShouldStop = {})
 	{
 		(void)Since;
+		(void)ShouldStop;
 		Out.assign(Files.size(), false);
 		return {};
 	}

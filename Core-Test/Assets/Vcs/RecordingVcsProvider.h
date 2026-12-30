@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -167,6 +168,8 @@ public:
 		return {};
 	}
 
+	virtual uint32 GetPatienceMs () const override { return PatienceMs; }
+
 	virtual assets::VcsLook_D Look () const override
 	{
 		std::function<void()> during;
@@ -180,6 +183,21 @@ public:
 		}
 		const std::lock_guard lock(Mutex);
 		return Looks;
+	}
+
+	virtual assets::SVcsResult FindPutAway (
+		std::span<const assets::VcsMissing_D> Files,
+		std::chrono::system_clock::time_point,
+		std::vector<bool>& Out,
+		const std::function<bool()>&) override
+	{
+		const std::lock_guard lock(Mutex);
+		Out.clear();
+		for (const assets::VcsMissing_D& file : Files)
+		{
+			Out.push_back(PutAway.contains(file.File));
+		}
+		return {};
 	}
 
 	virtual assets::SVcsResult Delete (std::span<const FString> Files) override
@@ -323,11 +341,22 @@ public:
 		BetweenMoves = std::move(Between);
 	}
 
+	// How long an operation waits for a command that does not end. Before the provider is used.
+	void SetPatienceMs (uint32 Ms) { PatienceMs = Ms; }
+
 	// What Look says from now on.
 	void SetLook (assets::VcsLook_D Look)
 	{
 		const std::lock_guard lock(Mutex);
 		Looks = Look;
+	}
+
+	// The files that its stash holds from now on.
+	void SetPutAway (std::span<const FString> Files)
+	{
+		const std::lock_guard lock(Mutex);
+		PutAway.clear();
+		PutAway.insert(Files.begin(), Files.end());
 	}
 
 	// Runs once, inside the next Delete, before it does or refuses anything, outside the provider's lock.
@@ -395,6 +424,7 @@ private:
 	std::vector<SCall> Calls;
 	TStringMap<assets::SVcsResult> Refusals;
 	FStringSet Committed;
+	FStringSet PutAway;
 	TStringMap<assets::SVcsStatus> Statuses;
 	std::vector<FString> Staged;
 	std::function<void()> DuringNextCheckOut;
@@ -402,6 +432,7 @@ private:
 	std::function<void(size_t)> BetweenMoves;
 	std::function<void()> DuringLook;
 	assets::VcsLook_D Looks;
+	uint32 PatienceMs = 30000u;
 	std::function<void()> DuringNextDelete;
 	std::filesystem::path TrashFolder;
 	uint32 TrashedCount = 0u;
