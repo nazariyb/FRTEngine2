@@ -1533,6 +1533,32 @@ bool ResolveAsset (
 	OutRecord = targets.front();
 	return true;
 }
+
+void PrintNote (const CCommandletContext& Context, FStringView Text)
+{
+	Context.Print(FString::Format("  {}", Text));
+	Context.PrintJson(CJsonObject().AddString("kind", "note").AddString("text", Text));
+}
+
+// That a document which may refer to Record cannot be read: what is listed may not be all.
+void PrintUnreadDocuments (
+	const CCommandletContext& Context,
+	const assets::CRegistryView& View,
+	assets::SRecordId Record)
+{
+	assets::SAssetData asset;
+	if (!View.GetRecord(View.GetOwner(Record), asset))
+	{
+		return;
+	}
+	const FString targets[] = { FString(asset.MountPath) };
+	const FString unread =
+		assets::DescribeUnreadDocuments(View, targets, [&asset] (FStringView Path) { return Path == asset.MountPath; });
+	if (!unread.IsEmpty())
+	{
+		PrintNote(Context, unread);
+	}
+}
 }
 
 
@@ -1566,6 +1592,14 @@ int32 RunRefs (CCommandletContext& Context)
 		[&] (const assets::SDependencyView& Edge) { edges.push_back(MakeEdgeLine(view, Edge)); });
 	Context.Print(FString::Format("{} references:", ToDisplayText(PathOf(view, record))));
 	PrintEdges(Context, edges, true);
+	assets::SAssetData owner;
+	if (view.GetRecord(view.GetOwner(record), owner)
+		&& assets::FormatColumnValues(view, owner.Record, "$ImportStatus")
+			== enum_::ToString(assets::EImportStatus::AnalyzeFailed))
+	{
+		const FString leaf = ToDisplayText(assets::GetMountPathLeaf(owner.MountPath));
+		PrintNote(Context, FString::Format("{} cannot be read, so what it uses is not known", leaf));
+	}
 	return ExitSuccess;
 }
 
@@ -1608,6 +1642,7 @@ int32 RunReferencers (CCommandletContext& Context)
 			Context.PrintJson(CJsonObject().AddString("path", path).AddString("type", type));
 		}
 		Context.Print(FString::Format("{} record(s)", records.size()));
+		PrintUnreadDocuments(Context, view, record);
 		return ExitSuccess;
 	}
 	std::vector<SEdgeLine> edges;
@@ -1616,6 +1651,7 @@ int32 RunReferencers (CCommandletContext& Context)
 		[&] (const assets::SDependencyView& Edge) { edges.push_back(MakeEdgeLine(view, Edge)); });
 	Context.Print(FString::Format("{} is referenced by:", ToDisplayText(PathOf(view, record))));
 	PrintEdges(Context, edges, false);
+	PrintUnreadDocuments(Context, view, record);
 	return ExitSuccess;
 }
 

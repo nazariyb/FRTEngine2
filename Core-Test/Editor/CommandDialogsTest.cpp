@@ -199,6 +199,17 @@ TEST(CommandDialogsTest, ADeletionSaysWhoUsesItAndOffersAReplacement)
 		}));
 	EXPECT_FALSE(dialog.Pick);
 
+	// A document that cannot be read may use them, and the dialog says no more than it knows.
+	const FString unread = "1 document cannot be read, so what it uses is not known: Chimney.frt";
+	plan.Notes = { unread };
+	dialog = world.Show(command, plan);
+	EXPECT_EQ(dialog.Text, "Nothing that can be read uses them.");
+	EXPECT_EQ(std::ranges::count(dialog.Notes, unread), 1) << "with the note that names it";
+	AssetCommandPlan_D onePlan;
+	onePlan.Notes = { "2 documents cannot be read, so what they use is not known: A.frt, B.frt" };
+	EXPECT_EQ(world.Show(world.Make(Delete, { kTree }), onePlan).Text, "Nothing that can be read uses it.");
+	plan.Notes.clear();
+
 	plan.Uses = {
 		world.MakeUse("/Project/M_Floor.frt", "BaseColor"),
 		world.MakeUse("/Project/Models/Crate.gltf#material:Дерево/Темне", "Normal"),

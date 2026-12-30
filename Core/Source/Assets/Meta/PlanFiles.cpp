@@ -33,6 +33,7 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/OpJournal.h"
 #include "Assets/Meta/ReferenceRewriter.h"
+#include "Assets/Meta/Validation.h"
 #include "Assets/Pipeline/Gather.h"
 #include "Assets/Pipeline/GltfParse.h"
 #include "Assets/Pipeline/ImporterTable.h"
@@ -2564,6 +2565,13 @@ private:
 		for (FString& sentence : DescribeLedgerLeads(Out.Uses))
 		{
 			Note(std::move(sentence));
+		}
+		const std::vector<FString> targets(Gone.begin(), Gone.end());
+		FString unread = DescribeUnreadDocuments(
+			*Context.View, targets, [this] (FStringView Path) { return Gone.contains(FString(Path)); });
+		if (!unread.IsEmpty())
+		{
+			Note(std::move(unread));
 		}
 	}
 

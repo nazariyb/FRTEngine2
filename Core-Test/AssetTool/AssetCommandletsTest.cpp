@@ -452,6 +452,38 @@ TEST_F(AssetCommandletsTest_T, ValidateNamesTheFileThatAModelNeedsAndThatIsGone)
 	EXPECT_TRUE(Run({ "status" }).Output.Contains("REF001"));
 }
 
+// Nobody can say what a document in the middle of a merge uses: the verbs that say who uses an asset, and the one that deletes
+// it, name such a document. (Fails when they list what they know and nothing else.)
+TEST_F(AssetCommandletsTest_T, WhoAsksWhatUsesAnAssetHearsWhatCannotBeRead)
+{
+	constexpr FStringLiteral kNote = "1 document cannot be read, so what it uses is not known: Комин.frt";
+	const std::vector<FString> commands[] = {
+		{ "referencers", "/Project/Дані/Пісок.bin" }, { "referencers", "/Project/Дані/Пісок.bin", "--transitive" },
+		{ "delete", "/Project/Дані/Пісок.bin", "--dry-run" }
+	};
+	for (const std::vector<FString>& command : commands)
+	{
+		SCOPED_TRACE(command.front().CStr());
+		const test::SProcessResult asked = Run(command);
+		EXPECT_EQ(asked.ExitCode, 0) << asked.Output.CStr() << asked.Errors.CStr();
+		EXPECT_FALSE(asked.Output.Contains("cannot be read")) << asked.Output.CStr();
+	}
+	Tree->WriteProjectContent(
+		"Комин.frt",
+		"$type: frt.Material\n$version: 4\n<<<<<<< HEAD\nroughness: 0.25\n=======\nroughness: 0.5\n>>>>>>> гілка\n");
+	Tree->WriteProjectContent("Комин.frt.meta", "FormatVersion: 1\nGuid: 7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061\n");
+	for (const std::vector<FString>& command : commands)
+	{
+		SCOPED_TRACE(command.front().CStr());
+		const test::SProcessResult asked = Run(command);
+		EXPECT_EQ(asked.ExitCode, 0) << asked.Output.CStr() << asked.Errors.CStr();
+		EXPECT_TRUE(asked.Output.Contains(kNote)) << asked.Output.CStr();
+	}
+	const test::SProcessResult own = Run({ "refs", "/Project/Комин.frt" });
+	EXPECT_EQ(own.ExitCode, 0) << own.Output.CStr() << own.Errors.CStr();
+	EXPECT_TRUE(own.Output.Contains("Комин.frt cannot be read, so what it uses is not known")) << own.Output.CStr();
+}
+
 // What the source code names in FRT_ASSET is found; a path that it has as mere text is not, which whoever moves or deletes a
 // file has to know. A project without code hears nothing of it. (Fails when only the editor's dialogs say it.)
 TEST_F(AssetCommandletsTest_T, WhereThereIsCodeTheVerbsSayThatPathsInPlainTextAreNotFound)

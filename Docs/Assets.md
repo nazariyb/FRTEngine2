@@ -3492,6 +3492,10 @@ More on some of them:
   then. "Replace with" does nothing at all while one of its assets is in that state. "Delete..." takes such a file too. A
   document or a rule file in that state is reported with the line, "has merge conflicts (line 12)", and not with what its
   parser makes of it.
+- **What cannot be read** may use anything: a document in the middle of a merge or with a mistake in it. "Delete...",
+  "Replace with" and "Replace references..." name such documents beside the users that are known ("1 document cannot be read,
+  so what it uses is not known: Chimney.frt"), and "Delete..." says no more than "Nothing that can be read uses it" then. So
+  do the verbs, `refs` and `referencers`.
 - **"Replace its contents"** on an import leaves the asset that is here who it is, and what comes with the file refers to
   that one.
 - **Rebuild** builds an asset once more from the inputs of now, a model's import first, and compares every value with the

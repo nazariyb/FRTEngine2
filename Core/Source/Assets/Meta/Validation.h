@@ -12,6 +12,7 @@
 #include "Assets/Registry/RegistryTypes.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Functional/FunctionRef.h"
 
 
 /**
@@ -197,6 +198,20 @@ FRT_CORE_API void FindMissingCompanions (
 // The mount path of the file that Problem, one of FindMissingCompanions, says is not there; empty: Problem is another. Views
 // Problem's message.
 [[nodiscard]] FRT_CORE_API FStringView GetMissingCompanion (const SDiagnostic& Problem);
+
+
+/**
+ * What nobody can say about who uses the files at Targets: "1 document cannot be read, so what it uses is not known:
+ * Chimney.frt" (of many the first three by name). Empty: every document that could refer to one of them has been read. An
+ * empty target may lie anywhere. IsLeftOut: the path of a document that does not matter, one that goes too.
+ */
+[[nodiscard]] FRT_CORE_API FString DescribeUnreadDocuments (
+	const CRegistryView& View,
+	std::span<const FString> Targets,
+	TFunctionRef<bool(FStringView Path)> IsLeftOut);
+
+// Whether Sentence is one of DescribeUnreadDocuments.
+[[nodiscard]] FRT_CORE_API bool IsAboutUnreadDocuments (FStringView Sentence);
 
 
 struct SValidationCounts

@@ -103,6 +103,11 @@ constexpr FStringLiteral ModelMaterialsStep = "model-materials";
 constexpr FStringLiteral kNeeds = "it needs ";
 constexpr FStringLiteral kWhichIsGone = ", which is not there";
 
+// What a sentence of DescribeUnreadDocuments has behind its number.
+constexpr FStringLiteral kUnreadDocument = " document cannot be read, so what ";
+constexpr FStringLiteral kUnreadDocuments = " documents cannot be read, so what ";
+constexpr size_t kMaxUnreadNamed = 3u;   // before "and 5 more"
+
 // A meta's source, any other path itself: a meta and its asset are one subject for the paths a run is limited to.
 [[nodiscard]] FStringView GetAssetOf (FStringView Path) noexcept
 {
@@ -1456,6 +1461,67 @@ FStringView GetMissingCompanion (const SDiagnostic& Problem)
 	return Problem.Code == kRef001 && message.StartsWith(kNeeds) && message.EndsWith(kWhichIsGone)
 		? message.RightChop(FStringView(kNeeds).Len()).LeftChop(FStringView(kWhichIsGone).Len())
 		: FStringView();
+}
+
+FString DescribeUnreadDocuments (
+	const CRegistryView& View,
+	std::span<const FString> Targets,
+	TFunctionRef<bool(FStringView Path)> IsLeftOut)
+{
+	// What the project's files use the engine's do not know.
+	const bool bEngineToo = std::ranges::any_of(
+		Targets, [] (const FString& Target) { return Target.IsEmpty() || Target.StartsWith("/Engine/"); });
+	constexpr FStringLiteral kUsers[] = {
+		"Document", "DataTable.Csv", "Material.Legacy", "Input.Legacy", "Model.Gltf"
+	};
+	const SRegistryTables& tables = GetTables(View);
+	std::vector<FString> paths;
+	View.ForEachRecord([&] (SRecordId Record)
+	{
+		const uint32 file = tables.Assets.File[Record.Value];
+		const bool bBrokenMeta = tables.Files.MetaState[file] == EMetaState::Broken;
+		const bool bBrokenFile = tables.Assets.ImportStatus[Record.Value] == EImportStatus::AnalyzeFailed;
+		if (!bBrokenMeta && !bBrokenFile)
+		{
+			return;
+		}
+		const FStringView path = tables.Paths.Get(tables.Files.Path[file]);
+		if ((!bEngineToo && path.StartsWith("/Engine/")) || IsLeftOut(path))
+		{
+			return;
+		}
+		const FStringView importer = View.GetImporterName(Record);
+		if (bBrokenFile && std::ranges::any_of(kUsers, [importer] (FStringLiteral User) { return importer == User; }))
+		{
+			paths.emplace_back(path);
+		}
+		else if (bBrokenMeta && importer.StartsWith("Model."))
+		{
+			paths.push_back(GetMetaPath(path));   // it says which materials the model takes
+		}
+	});
+	if (paths.empty())
+	{
+		return {};
+	}
+	std::ranges::sort(paths, LessPortableThenBytes);
+	FString names;
+	for (size_t i = 0u; i < std::min(paths.size(), kMaxUnreadNamed); ++i)
+	{
+		names.Append(i == 0u ? "" : ", ").Append(ToDisplayText(GetMountPathLeaf(paths[i])));
+	}
+	if (paths.size() > kMaxUnreadNamed)
+	{
+		names.AppendFormat(" and {} more", paths.size() - kMaxUnreadNamed);
+	}
+	return paths.size() == 1u
+		? FString::Format("1{}it uses is not known: {}", kUnreadDocument, names)
+		: FString::Format("{}{}they use is not known: {}", paths.size(), kUnreadDocuments, names);
+}
+
+bool IsAboutUnreadDocuments (FStringView Sentence)
+{
+	return Sentence.Contains(kUnreadDocument) || Sentence.Contains(kUnreadDocuments);
 }
 
 SValidationCounts CountValidation (std::span<const SDiagnostic> Problems) noexcept

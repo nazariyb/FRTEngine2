@@ -33,6 +33,7 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/DocumentWriters.h"
 #include "Assets/Meta/IdLedger.h"
+#include "Assets/Meta/Validation.h"
 #include "Containers/String.h"
 #include "Platform/FileMove.h"
 #include "Platform/Platform.h"
@@ -137,6 +138,11 @@ FString MakeConflictedMeta (uint8 Number)
 		"FormatVersion: 1\nGuid: {}\nLabels:\n<<<<<<< HEAD\n  - Наша\n=======\n  - Їхня\n>>>>>>> гілка\n",
 		MakeId(Number).ToString());
 }
+
+
+// A document as a merge leaves it whose two sides changed one field.
+constexpr FStringLiteral kConflicted =
+	"$type: FilesTest.Weapon\n<<<<<<< HEAD\nIcon: /Project/Дерево.png\n=======\nIcon: null\n>>>>>>> гілка\n";
 
 
 // The planner of Command's kind, for a test that has to stand between it and the operation.
@@ -1005,6 +1011,54 @@ TEST(PlanFilesTest, WhatHasAConflictInItsMetaStaysAndTheOthersGo)
 		world.Plan(MakeCommand(AssetCommandKind_E::Import, { OfPath(picture, "/Project/Клен.png") }));
 	ASSERT_EQ(import.Refusals.size(), 1u);
 	EXPECT_EQ(import.Refusals[0].Message, "Клен.png.meta has merge conflicts: resolve them first");
+}
+
+// "Nothing uses it" would be untrue of an asset that a document names which nothing can read.
+TEST(PlanFilesTest, ADeletionSaysWhichDocumentsCannotBeRead)
+{
+	FileWorld_T world("Нечитане");
+	world.WriteProject();
+	world.Open();
+	const auto getUnread = [&world] (SAssetCommand Command)
+	{
+		std::vector<FString> notes;
+		for (const FString& note : world.Plan(Command).Notes)
+		{
+			if (IsAboutUnreadDocuments(note))
+			{
+				notes.push_back(note);
+			}
+		}
+		return notes;
+	};
+	const SAssetCommand picture = MakeCommand(AssetCommandKind_E::Delete, { OfAsset(1u) });
+	EXPECT_EQ(getUnread(picture), std::vector<FString> {});
+
+	world.Tree.Write("/Project/Зброя/Лук.frt", kConflicted);
+	ASSERT_TRUE(world.Registry->ScanPathsSynchronous(std::vector<FString> { "/Project/Зброя/Лук.frt" }, 60.0));
+	world.Settle();
+	EXPECT_EQ(
+		getUnread(picture),
+		std::vector<FString> { "1 document cannot be read, so what it uses is not known: Лук.frt" });
+	EXPECT_EQ(getUnread(MakeCommand(AssetCommandKind_E::Delete, { OfAsset(4u) })), std::vector<FString> {})
+		<< "who goes too misses nothing";
+
+	std::vector<FString> added;
+	for (uint32 i = 1u; i <= 7u; ++i)
+	{
+		added.push_back(FString::Format("/Project/Нечитані/{}.frt", i));
+		world.Tree.Write(added.back(), i == 7u ? "$type: [ 1\n" : kConflicted.View());
+	}
+	ASSERT_TRUE(world.Registry->ScanPathsSynchronous(added, 60.0));
+	world.Settle();
+	EXPECT_EQ(
+		getUnread(picture),
+		std::vector<FString> {
+			"8 documents cannot be read, so what they use is not known: Лук.frt, 1.frt, 2.frt and 5 more"
+		});
+	EXPECT_EQ(
+		getUnread(MakeCommand(AssetCommandKind_E::Delete, { OfAsset(1u), OfPath("/Project/Нечитані") })),
+		std::vector<FString> { "1 document cannot be read, so what it uses is not known: Лук.frt" });
 }
 
 // Another asset that had the name too: the plan says what NAME003 will.
