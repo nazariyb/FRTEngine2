@@ -24,6 +24,8 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <optional>
 #include <random>
 #include <set>
 #include <system_error>
@@ -360,6 +362,87 @@ TEST_F(VcsProviderTest, BusyWhileAnyOfTheFilesExistsInTheGitDir)
 	}
 }
 
+// A frame peeks: a thread of the provider's own looks, and until it has an answer, or a fresh one, nothing is known. Every other
+// call has the truth at once. The look is held here as a drive that does not answer would hold it. (Fails with a peek that looks
+// where it is asked, with one whose answer never grows old, and with one that never waits for a frame that comes late.)
+TEST_F(VcsProviderTest, APeekWaitsForNoDriveAndKnowsOnlyWhatALookSawJustNow)
+{
+	const std::filesystem::path lock = Git.GetGitDir() / "index.lock";
+	const std::filesystem::path merge = Git.GetGitDir() / "MERGE_HEAD";
+	std::mutex mutex;
+	std::set<std::thread::id> threads;
+	std::atomic<bool> bHeld = true;
+	std::atomic<uint32> looks = 0u;
+	Git.SetBeforePeekForTest([&]
+	{
+		{
+			const std::scoped_lock guard(mutex);
+			threads.insert(std::this_thread::get_id());
+		}
+		++looks;
+		(void)test::WaitUntil([&] { return !bHeld.load(); });
+	});
+	const auto isKnown = [&] (bool bBusy, bool bRewriting)
+	{
+		return test::WaitUntil([&] { return Git.PeekBusy() == bBusy && Git.PeekRewritingTree() == bRewriting; });
+	};
+
+	EXPECT_FALSE(Git.IsBusy());
+	EXPECT_FALSE(Git.IsRewritingTree());
+	EXPECT_EQ(Git.Look().Activity, VcsActivity_E::Quiet);
+	EXPECT_EQ(looks, 0u) << "no thread for a run that never peeks";
+
+	const auto began = std::chrono::steady_clock::now();
+	std::chrono::steady_clock::duration longest {};
+	while (std::chrono::steady_clock::now() - began < std::chrono::milliseconds(600))
+	{
+		const auto asked = std::chrono::steady_clock::now();
+		EXPECT_EQ(Git.PeekBusy(), std::nullopt);
+		EXPECT_EQ(Git.PeekRewritingTree(), std::nullopt);
+		longest = std::max(longest, std::chrono::steady_clock::now() - asked);
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	EXPECT_LT(longest, std::chrono::milliseconds(500)) << "the look itself is held for all of the 600";
+	EXPECT_FALSE(Git.IsBusy()) << "whoever waits for the truth gets it";
+	bHeld = false;
+	EXPECT_TRUE(isKnown(false, false));
+
+	ASSERT_TRUE(platform::WriteFileText(lock, ""));
+	EXPECT_TRUE(isKnown(true, true));
+	std::filesystem::remove(lock);
+	ASSERT_TRUE(platform::WriteFileText(merge, ""));
+	EXPECT_TRUE(isKnown(true, false));
+	std::filesystem::remove(merge);
+	EXPECT_TRUE(isKnown(false, false));
+
+	// What was seen is no answer for long: a rebase may have begun since.
+	bHeld = true;
+	ASSERT_TRUE(platform::WriteFileText(lock, ""));
+	EXPECT_TRUE(test::WaitUntil([&] { return !Git.PeekRewritingTree().has_value(); }));
+	bHeld = false;
+	EXPECT_TRUE(isKnown(true, true));
+	std::filesystem::remove(lock);
+
+	// Each answer is too old by the time that a very slow frame comes back for it.
+	std::optional<bool> late;
+	for (uint32 frame = 0u; frame < 10u && !late.has_value(); ++frame)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(CGitVcsProvider::kPeekGoodMs + 50u));
+		late = Git.PeekRewritingTree();
+	}
+	EXPECT_EQ(late, false);
+
+	{
+		const std::scoped_lock guard(mutex);
+		EXPECT_EQ(threads.size(), 1u);
+		EXPECT_FALSE(threads.contains(std::this_thread::get_id()));
+	}
+	Git.SetBeforePeekForTest({});
+
+	const CGitVcsProvider nowhere;
+	EXPECT_EQ(nowhere.PeekBusy(), false) << "it has no repository to ask";
+}
+
 TEST_F(VcsProviderTest, ALockHeldTooLongWarnsOnceAndIsNeverDeleted)
 {
 	const test::CLogCapture capture;
@@ -640,8 +723,10 @@ TEST_F(VcsProviderTest, ASubmoduleInsideAMountAnswersForItsOwnFiles)
 	ASSERT_TRUE(platform::WriteFileText(inPack.GetGitDir() / "index.lock", ""));
 	EXPECT_TRUE(Git.IsBusy());
 	EXPECT_TRUE(Git.IsRewritingTree());
+	EXPECT_TRUE(test::WaitUntil([&] { return Git.PeekRewritingTree() == true; })) << "a peek knows of the pack too";
 	std::filesystem::remove(inPack.GetGitDir() / "index.lock");
 	EXPECT_FALSE(Git.IsBusy());
+	EXPECT_TRUE(test::WaitUntil([&] { return Git.PeekBusy() == false; }));
 
 	// Gone again, so that no other test sees it.
 	std::error_code ec;

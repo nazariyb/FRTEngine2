@@ -363,18 +363,20 @@ struct VcsStatusTable_T::Impl_T
 	}
 
 	// A checkout or a step of a rebase is under way. Not IsBusy: an open merge is that for hours, and writes nothing.
-	[[nodiscard]] static bool IsRewritingTree (MountState_T& State, uint64 NowMs)
+	// nullopt: it is not known yet, and asked again with the next pump.
+	[[nodiscard]] static std::optional<bool> IsRewritingTree (MountState_T& State, uint64 NowMs)
 	{
 		if (!HasPassed(State.RewritingAtMs, NowMs, kRewritingPollMs))
 		{
 			return true;
 		}
 		State.RewritingAtMs.reset();
-		if (State.Provider->IsRewritingTree())
+		const std::optional<bool> rewriting = State.Provider->PeekRewritingTree();
+		if (rewriting.value_or(false))
 		{
 			State.RewritingAtMs = NowMs;
 		}
-		return State.RewritingAtMs.has_value();
+		return rewriting;
 	}
 
 	// Another provider knows nothing yet: what the one before said goes, and so does the answer it still owes (Take).
@@ -435,16 +437,23 @@ struct VcsStatusTable_T::Impl_T
 		{
 			return;
 		}
-		const std::shared_ptr<VcsQuestion_T> question = std::move(State.Question);
-		State.Question.reset();
+		const std::shared_ptr<VcsQuestion_T> question = State.Question;
 		if (!question->bRan.load(std::memory_order_acquire) || question->Provider != State.Provider)
 		{
+			State.Question.reset();
 			State.bWanted = State.Provider != nullptr;   // dropped by a drain, or another provider's
 			return;
 		}
+		// It may be of a tree half written, and nobody says so when no file here changed. None is asked until that is over,
+		// and none is taken until it is known.
+		const std::optional<bool> rewriting = IsRewritingTree(State, NowMs);
+		if (!rewriting.has_value())
+		{
+			return;
+		}
+		const bool bRewriting = *rewriting;
+		State.Question.reset();
 		State.Milliseconds = question->Milliseconds;
-		// It may be of a tree half written, and nobody says so when no file here changed. None is asked until that is over.
-		const bool bRewriting = IsRewritingTree(State, NowMs);
 		State.bWanted = State.bWanted || bRewriting;
 		if (bRewriting || (question->bOvertaken && !State.bDropped))
 		{
@@ -578,7 +587,7 @@ void VcsStatusTable_T::Pump (uint64 NowMs)
 		if (s.HasPassed(state.AskedAtMs, NowMs, s.SettleMs)
 			&& s.HasPassed(state.RefusedAtMs, NowMs, s.GetRetryMs(state))
 			&& (bIdle || (state.bWanted && s.HasPassed(state.WantedSinceMs, NowMs, s.SettleMs)))
-			&& !s.IsRewritingTree(state, NowMs))
+			&& !s.IsRewritingTree(state, NowMs).value_or(true))
 		{
 			s.Ask(mount, state, NowMs, bIdle);
 		}

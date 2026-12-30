@@ -4415,6 +4415,7 @@ lock (`SAssetOwnershipRequest::DetectProviders`): a refused second writer or a g
 | `Detect` | always | `git rev-parse` from the mount root, so worktrees, submodules and `.git` files resolve to their own git dir; a `.git` without `git` on `PATH`, or one git refuses (dubious ownership), gives `None` and one warning quoting git (or saying it timed out); the look for a `.git` behind that warning stops at `GIT_CEILING_DIRECTORIES` as git's own discovery does (Core-Test sets it to the temporary folder, so no repository above that is found from a scratch folder). A mount root that does not exist (a project without `Content/`) is in the repository of the nearest folder above it, and git runs from there until the root appears |
 | `IsBusy` | never | stats only, what `git status` calls an operation in progress: `index.lock`, `HEAD.lock`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `rebase-merge/`, `rebase-apply/`, `sequencer/todo` in that git dir. Not `REBASE_HEAD` alone, which git can leave behind after a rebase ended |
 | `IsRewritingTree` | never | `index.lock`, `HEAD.lock` or a stash that goes on only, so an open merge holds repairs but never hot reload. A stash is seen by `index.stash.<process>`, its own index, and after that by its process, until it has ended. Not an `index.lock` with a `COMMIT_EDITMSG` no older than it: `git commit -a` or `git commit <paths>` waiting for its message, which writes no working file (`IsBusy` still counts it, so repairs wait for the commit). A lock held 30 s without a break logs one warning naming the file (and saying when it is a commit waiting for its message); it is never deleted |
+| `PeekBusy`, `PeekRewritingTree` | never | the same two for the frame, which waits for no drive: `nullopt` while it is not known. A thread of the provider's own, started by the first peek, looks for it and for the nested repositories; an answer is good for 250 ms from when it came. Whoever holds something back takes "not known" for busy (the watcher, the repairs, the letters of the browser), and a command or an operation waits for the answer; who asks once and goes on (`Settle`, a verb, a hook) asks the two above |
 | `Look` | tells nothing | for a running operation: quiet, locked or a stash, how long ago anything was written, and a stamp that changes with it, from the write time of the git dir. Stats, and a listing of the git dir when that time has changed |
 | `FindPutAway` | none | which files a stash made since a given time holds: `git log -g refs/stash`, then `git ls-tree` of the stash and of its untracked files |
 | `CheckOut` | a read-only file fails with `ReadOnly`, naming every read-only file of the call; the attribute is never cleared | the same |
@@ -4539,11 +4540,11 @@ it, means none at all. With one:
   `SAssetRegistryCounters::RepairsApplied` and `RepairsRefused` count them.
 - **Holding for the VCS** (`[AssetsEditor] WaitForVcs`, default on): no automatic repair while the provider of a mount
   the process repairs `IsBusy`, and for `VcsSettleMs` after (another mount's VCS, a read-only `/Engine`'s checkout, holds
-  nothing); `IsBusy` is polled every 100 ms only while something waits on that hold. Whatever the switch,
+  nothing); `PeekBusy` is asked every 100 ms only while something waits on that hold. Whatever the switch,
   nothing automatic is written while the watcher holds events back (a burst, an overflow's rescan): the registry looks
   quiet then, but its tree is not the final one. A person's fix is a command, held by neither. A live host that
   detects its providers on a worker sets `bProvidersPending` and holds everything until the last `SetProvider`. The
-  watcher's own hold (`SetVcsBusyQuery`) is the narrower `IsRewritingTree` of every mount, so an open merge holds repairs
+  watcher's own hold (`SetVcsBusyQuery`) is the narrower `PeekRewritingTree` of every mount, so an open merge holds repairs
   but never hot reload; with `WaitForVcs=0` it is left unset.
 - **What it remembers.** A repair the VCS refused stays a proposal with `VCS002` and is not tried again until an event
   on its path or an explicit fix, so a read-only file cannot spin. Every repair of a refused op shows its own `VCS002`
@@ -4841,7 +4842,7 @@ wrong answer.
 | Coalescing | `Removed` then `Added` is `Modified` (git's unlink and write, atomic saves), `Added` then `Removed` is nothing |
 | Moves | the two halves pair by identity within 150 ms into one `Moved`; a case-only rename is a `Moved` |
 | Directories | one moved or copied in is enumerated once it settles (every file `Added`); one renamed is one directory `Moved` from where it was when the window began; one removed is one directory `Removed` (then an `Added` if a file took its place); without entry types (FAT, ReFS, shares) the disk is asked, a directory's own `Modified` is dropped, and a removal is told as a directory `Removed` |
-| Bursts | more than 256 events without a pause hold everything until `[AssetsEditor] VcsSettleMs` (1500) of quiet, then one batch; `SetVcsBusyQuery` is the seam for M4's VCS provider |
+| Bursts | more than 256 events without a pause hold everything until `[AssetsEditor] VcsSettleMs` (1500) of quiet, then one batch. While git rewrites the tree (`SetVcsBusyQuery`) everything is held too, and nothing is told while that is not known yet. |
 | Overflow, lost root | one `Rescan` of the root: compare what you hold with the disk, reload only what differs |
 | Writers | a file a writer still holds waits (back-off up to 2 s, a warning after 10 s) |
 | Self-writes | `ExpectWrite(path, hash, size, deadline)`: an echo with exactly those bytes is not told |

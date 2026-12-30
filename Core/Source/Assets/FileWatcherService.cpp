@@ -495,8 +495,9 @@ struct CFileWatcherService::SState
 	std::vector<std::filesystem::path> EnabledOnlyUnder;
 	std::vector<std::filesystem::path> Mounts;   // AddMount's, normalized
 
-	TUniqueFunction<bool()> VcsBusy;
+	TUniqueFunction<std::optional<bool>()> VcsBusy;
 	bool bVcsBusy = false;
+	bool bVcsUnknown = false;   // the last answer was none
 	uint64 LastVcsPoll = 0u;
 
 	bool bHolding = false;        // a burst, an overflow or a busy VCS: everything waits for quiet
@@ -1572,10 +1573,16 @@ struct CFileWatcherService::SState
 	bool UpdateHold (uint64 Now, bool& OutReleaseAll)
 	{
 		OutReleaseAll = false;
-		if (VcsBusy && Elapsed(LastVcsPoll, Now) >= VcsPollTicks && HasPending())
+		if (VcsBusy && (bVcsUnknown || Elapsed(LastVcsPoll, Now) >= VcsPollTicks) && HasPending())
 		{
 			LastVcsPoll = Now;
-			bVcsBusy = VcsBusy();
+			const std::optional<bool> busy = VcsBusy();
+			bVcsUnknown = !busy.has_value();
+			if (bVcsUnknown)
+			{
+				return true;
+			}
+			bVcsBusy = *busy;
 			if (bVcsBusy)
 			{
 				StartHolding();
@@ -2796,11 +2803,12 @@ void CFileWatcherService::ExpectWrite (
 	ExpectWrite(Path, hash::HashContent(Bytes), Bytes.size(), platform::MakeDeadline(TimeoutSeconds));
 }
 
-void CFileWatcherService::SetVcsBusyQuery (TUniqueFunction<bool()> IsBusy)
+void CFileWatcherService::SetVcsBusyQuery (TUniqueFunction<std::optional<bool>()> IsBusy)
 {
 	State->CheckOwner();
 	State->VcsBusy = std::move(IsBusy);
 	State->bVcsBusy = false;
+	State->bVcsUnknown = false;
 }
 
 SFileWatcherStats CFileWatcherService::GetStats () const

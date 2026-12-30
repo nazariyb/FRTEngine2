@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -69,6 +70,7 @@ class CWorkerPool;
  *	  ([AssetsEditor] VcsSettleMs, 1500), then told at once, so no subscriber ever sees a half-updated
  *	  tree. A VCS provider's IsBusy (M4, §12.9) plugs in through SetVcsBusyQuery: polled every
  *	  VcsPollMs while anything is pending, and while it says busy everything is held the same way.
+ *	  While it does not know, nothing is told either, but no quiet is waited for once it does.
  *	- Overflow, or a root lost and back: events were missed, so the root is told as one Rescan once
  *	  the tree is quiet, standing for everything below it.
  *	- Writers. A file that still exists is probed with platform::ProbeFileWriters before it is told;
@@ -354,8 +356,9 @@ public:
 	// ---- the VCS seam (M4) ----
 
 	// IVcsProvider::IsBusy of the mounts' provider (§12.9): while it returns true, everything is held,
-	// and after it clears, until VcsSettleMs of quiet. Null removes it (settle windows alone).
-	void SetVcsBusyQuery (TUniqueFunction<bool()> IsBusy);
+	// and after it clears, until VcsSettleMs of quiet. nullopt: not known yet (IVcsProvider::PeekBusy), so nothing is
+	// told and the next Pump asks again. Null removes it (settle windows alone).
+	void SetVcsBusyQuery (TUniqueFunction<std::optional<bool>()> IsBusy);
 
 	// ---- state ----
 

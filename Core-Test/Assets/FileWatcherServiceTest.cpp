@@ -1481,6 +1481,42 @@ TEST_P(FileWatcherServiceTest, WhileTheVcsIsBusyNothingIsTold)
 	EXPECT_LT(std::chrono::steady_clock::now() - cleared, 2s);
 }
 
+// Nothing is told on a guess, and an answer that says no is no end of a rewrite: no quiet is waited for. (Fails where not known
+// counts for no, and where it counts for yes.)
+TEST_P(FileWatcherServiceTest, WhileItIsNotKnownWhetherTheVcsIsBusyNothingIsToldAndNoQuietIsWaitedForAfterIt)
+{
+	assets::SFileWatcherSettings settings;
+	settings.VcsSettleMs = 20000u;
+	Start(settings);
+	std::optional<bool> busy;
+	uint32 asked = 0u;
+	Service->SetVcsBusyQuery([&]
+	{
+		++asked;
+		return busy;
+	});
+
+	WriteText(File("a.txt"), "a");
+	PumpUntil([] { return false; }, 700ms);
+	EXPECT_TRUE(Recorder.Changes.empty()) << Recorder.Describe().CStr();
+	EXPECT_FALSE(Service->GetStats().bHolding);
+	EXPECT_EQ(Service->GetStats().Bursts, 0u);
+	EXPECT_GT(asked, 7u) << "asked again with every pump, not only every VcsPollMs";
+
+	busy = false;
+	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Changes.empty(); })) << Recorder.Describe().CStr();
+	EXPECT_TRUE(Recorder.HasOnly("a.txt", assets::EFileChange::Added)) << Recorder.Describe().CStr();
+	EXPECT_EQ(Service->GetStats().Bursts, 0u);
+
+	// A hold that is there goes on.
+	busy = true;
+	WriteText(File("b.txt"), "b");
+	ASSERT_TRUE(PumpUntil([this] { return Service->GetStats().bHolding; }));
+	busy.reset();
+	PumpUntil([] { return false; }, 300ms);
+	EXPECT_TRUE(Service->GetStats().bHolding);
+}
+
 TEST_P(FileWatcherServiceTest, ADisabledServiceWatchesNothingUntilItIsEnabled)
 {
 	assets::SFileWatcherSettings settings;

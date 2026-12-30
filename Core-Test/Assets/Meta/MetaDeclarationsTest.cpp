@@ -410,11 +410,15 @@ TEST(MetaDeclarationsTest, TheWatchersHoldFollowsBusyUnlessAProviderNarrowsIt)
 	EXPECT_FALSE(plain.IsRewritingTree());
 	plain.bBusy = true;
 	EXPECT_TRUE(plain.IsRewritingTree());
+	EXPECT_EQ(plain.PeekBusy(), true) << "one that answers at once has nothing else to say to a frame";
+	EXPECT_EQ(plain.PeekRewritingTree(), true);
 
 	COpenMergeProvider openMerge;
 	openMerge.bBusy = true;
 	EXPECT_TRUE(openMerge.IsBusy()) << "an open merge holds repairs";
 	EXPECT_FALSE(openMerge.IsRewritingTree()) << "and never hot reload";
+	EXPECT_EQ(openMerge.PeekBusy(), true);
+	EXPECT_EQ(openMerge.PeekRewritingTree(), false);
 }
 
 TEST(MetaDeclarationsTest, AProviderWithoutACommandOffersNone)

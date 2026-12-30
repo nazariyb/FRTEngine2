@@ -68,6 +68,12 @@ public:
 		return Inner.IsRewritingTree();
 	}
 
+	[[nodiscard]] virtual std::optional<bool> PeekRewritingTree () const override
+	{
+		++Looks;
+		return Inner.PeekRewritingTree();
+	}
+
 	virtual SVcsResult CheckOut (std::span<const FString> Files) override { return Inner.CheckOut(Files); }
 	virtual SVcsResult Add (std::span<const FString> Files) override { return Inner.Add(Files); }
 	virtual SVcsResult Move (std::span<const SVcsMove> Moves) override { return Inner.Move(Moves); }
@@ -839,6 +845,37 @@ TEST_F(VcsStatusTableTest_T, NoQuestionIsPutAndNoAnswerTakenWhileTheTreeIsBeingR
 	Project.Hold(false);
 	WaitForAnswers();
 	EXPECT_EQ(StateOf(kRock), "added");
+}
+
+// An answer that is there waits for the other one, whether git rewrites the tree, and is not asked for twice. (Fails where not
+// known counts for a rewrite, which drops the answer, and where it counts for none.)
+TEST_F(VcsStatusTableTest_T, AnAnswerIsKeptUntilItIsKnownThatNobodyRewritesTheTree)
+{
+	WriteAsset("Дані/Камінь.bin");
+	Start({ .Providers = { { ProjectMountId, &Project } } });
+	Set(kRock, EVcsState::Clean);
+	ASSERT_TRUE(Answered());
+	const uint32 waited = Project.Inner.CountWaitingAsks();
+
+	Project.Inner.SetUnknown(true);
+	Set(kRock, EVcsState::Modified);
+	NowMs += kSettleMs;
+	Table->Request();
+	Idle();
+	EXPECT_EQ(Project.GetBegun(), 1u) << "none is asked before it is known";
+	Project.Inner.SetUnknown(false);
+	Project.Hold(true);
+	ASSERT_TRUE(FramesUntil([this] { return Project.GetBegun() == 2u; }));
+	Project.Inner.SetUnknown(true);
+	Project.Hold(false);
+	NowMs += kSettleMs;
+	WaitForAnswers();
+	EXPECT_EQ(StateOf(kRock), "clean") << "nor is any taken";
+	Project.Inner.SetUnknown(false);
+	ASSERT_TRUE(Answered());
+	EXPECT_EQ(StateOf(kRock), "modified");
+	EXPECT_EQ(Project.GetBegun(), 2u);
+	EXPECT_EQ(Project.Inner.CountWaitingAsks(), waited) << "no frame waits for the drive";
 }
 
 TEST_F(VcsStatusTableTest_T, QuiesceWaitsForTheQuestionUnderWayAndEndsTheAsking)

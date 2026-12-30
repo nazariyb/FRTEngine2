@@ -14,11 +14,14 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "Assets/Meta/FileCommandsTestUtils.h"
@@ -593,6 +596,69 @@ TEST(PlanFilesTest, ACheckOutWaitsForItsProviderAndNothingRunsWhileThatRewritesT
 	}
 	EXPECT_TRUE(world.Tree.Vcs.GetWriteCalls().empty());
 	world.Tree.Vcs.SetBusy(false, false);
+}
+
+// A person's command waits for an answer that a slow drive holds back, and only a real rewrite refuses it. (Fails where not known
+// counts for a rewrite, where it counts for none, and with a WaitFor that gives up when no worker is busy.)
+TEST(PlanFilesTest, ACommandWaitsUntilItIsKnownWhatTheVcsDoesAndIsNotRefusedForIt)
+{
+	FileWorld_T world("Невідомо");
+	world.WriteProject();
+	world.Open();
+	test::CRecordingVcsProvider& vcs = world.Tree.Vcs;
+	const auto frames = [&world]
+	{
+		for (uint32 frame = 0u; frame < 50u; ++frame)
+		{
+			world.Pool.PumpCompletions();
+			world.Registry->Pump();
+			world.Registry->GetRepairs()->PumpOps();
+			world.Commands->Pump();
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+	};
+	const SAssetCommand commands[] = {
+		MakeCommand(AssetCommandKind_E::CheckOut, { OfAsset(1u) }),
+		MakeCommand(AssetCommandKind_E::Move, { OfAsset(1u, "/Project/Кора.png") }),
+		MakeCommand(AssetCommandKind_E::PinCodeUse, { OfAsset(1u) })
+	};
+	vcs.ClearCalls();
+	const uint32 waited = vcs.CountWaitingAsks();
+	for (const SAssetCommand& command : commands)
+	{
+		SCOPED_TRACE(static_cast<uint32>(command.Kind));
+		vcs.SetUnknown(true);
+		vcs.SetBusy(true, true);
+		const uint64 refused = world.Commands->Submit(command);
+		frames();
+		EXPECT_NE(world.Commands->GetOutcome(refused).State, AssetCommandState_E::Refused);
+		EXPECT_FALSE(world.Commands->GetStatus().bRefused) << world.Commands->GetStatus().Text.CStr();
+		vcs.SetUnknown(false);
+		const AssetCommandOutcome_D outcome = world.Commands->WaitFor(refused);
+		EXPECT_EQ(outcome.State, AssetCommandState_E::Refused) << world.Describe(outcome).CStr();
+		EXPECT_TRUE(outcome.Text.Contains("is changing the files right now")) << world.Describe(outcome).CStr();
+		vcs.SetBusy(false, false);
+	}
+	EXPECT_TRUE(vcs.GetWriteCalls().empty());
+
+	for (const SAssetCommand& command : std::span(commands).first(2u))
+	{
+		SCOPED_TRACE(static_cast<uint32>(command.Kind));
+		vcs.ClearCalls();
+		vcs.SetUnknown(true);
+		const uint64 ticket = world.Commands->Submit(command);
+		frames();
+		EXPECT_TRUE(vcs.GetWriteCalls().empty());
+		const std::jthread answers([&vcs]
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			vcs.SetUnknown(false);
+		});
+		const AssetCommandOutcome_D outcome = world.Commands->WaitFor(ticket);
+		EXPECT_EQ(outcome.State, AssetCommandState_E::Applied) << world.Describe(outcome).CStr();
+		EXPECT_FALSE(vcs.GetWriteCalls().empty());
+	}
+	EXPECT_EQ(vcs.CountWaitingAsks(), waited) << "no frame waits for the drive";
 }
 
 // A material of a model, or a row, is no file: nothing is done to all of the file in its name.

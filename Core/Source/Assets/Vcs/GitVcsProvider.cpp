@@ -13,6 +13,7 @@
 #include "Log/Log.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Module.h"
+#include "Platform/Thread.h"
 #include "Unicode/DisplayText.h"
 
 
@@ -425,6 +426,79 @@ bool CGitVcsProvider::IsBusy () const
 		}
 	}
 	return false;
+}
+
+std::optional<bool> CGitVcsProvider::PeekBusy () const
+{
+	const std::optional<Seen_D> seen = Peek();
+	return seen.has_value() ? std::optional(seen->bBusy) : std::nullopt;
+}
+
+std::optional<bool> CGitVcsProvider::PeekRewritingTree () const
+{
+	const std::optional<Seen_D> seen = Peek();
+	return seen.has_value() ? std::optional(seen->bRewriting) : std::nullopt;
+}
+
+void CGitVcsProvider::SetBeforePeekForTest (std::function<void()> Before)
+{
+	const std::scoped_lock lock(Peeks.Mutex);
+	Peeks.BeforeForTest = std::move(Before);
+}
+
+std::optional<CGitVcsProvider::Seen_D> CGitVcsProvider::Peek () const
+{
+	using Clock_T = std::chrono::steady_clock;
+	constexpr std::chrono::milliseconds kGood { kPeekGoodMs };
+	// Whoever asks every 100 ms always finds an answer: the one that was asked for the time before.
+	constexpr std::chrono::milliseconds kAskAgain { 50 };
+	constexpr std::chrono::milliseconds kSlowAskerWait { 50 };
+	if (Git.empty())
+	{
+		return Seen_D();
+	}
+	std::unique_lock lock(Peeks.Mutex);
+	if (!Peeks.Thread.joinable())
+	{
+		Peeks.Thread = std::jthread([this] (const std::stop_token& Stop) { RunPeeks(Stop); });
+	}
+	const Clock_T::time_point now = Clock_T::now();
+	bool bGood = Peeks.Last.has_value() && now - Peeks.CameAt < kGood;
+	if (!Peeks.bWanted && (!bGood || now - Peeks.CameAt >= kAskAgain))
+	{
+		Peeks.bWanted = true;
+		Peeks.Changed.notify_all();
+	}
+	// Who comes back later than an answer is good for would never get one. His frames are longer than this wait.
+	if (!bGood && Peeks.OwedSince.has_value() && now - *Peeks.OwedSince >= kGood)
+	{
+		bGood = Peeks.Changed.wait_for(lock, kSlowAskerWait, [this] { return !Peeks.bWanted; });
+	}
+	Peeks.OwedSince = bGood ? std::nullopt : std::optional(now);
+	return bGood ? Peeks.Last : std::nullopt;
+}
+
+void CGitVcsProvider::RunPeeks (const std::stop_token& Stop) const
+{
+	platform::ConfigureThread("FRT Git", platform::EThreadPriority::Normal);
+	std::unique_lock lock(Peeks.Mutex);
+	while (Peeks.Changed.wait(lock, Stop, [this] { return Peeks.bWanted; }))
+	{
+		const std::function<void()> before = Peeks.BeforeForTest;
+		lock.unlock();
+		if (before)
+		{
+			before();
+		}
+		Seen_D seen;
+		seen.bRewriting = IsRewritingTree();
+		seen.bBusy = seen.bRewriting || IsBusy();
+		lock.lock();
+		Peeks.Last = seen;
+		Peeks.CameAt = std::chrono::steady_clock::now();
+		Peeks.bWanted = false;
+		Peeks.Changed.notify_all();
+	}
 }
 
 VcsLook_D CGitVcsProvider::Look () const
