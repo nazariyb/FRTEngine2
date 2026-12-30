@@ -1342,6 +1342,11 @@ TEST(CommandDialogsTest, ACopyThatLeavesFilesBehindAsksAsAMoveDoes)
 	EXPECT_TRUE(MakeAnsweredCommand(copy, dialog, 0u)->Options.bMoveTogether);
 	EXPECT_EQ(MakeAnsweredCommand(copy, dialog, 1u), copy);
 
+	// One of several lies in that folder already and is copied beside itself: it has no place of its own to name.
+	SAssetCommand several = world.Make(Duplicate, { kBrick, "/Project/Models/Crate.gltf" });
+	several.Items[1].To = "/Project/Images/Crate.gltf";
+	EXPECT_EQ(world.Show(several, plan).Text, "Copy 2 assets to /Project/Images.");
+
 	// A folder keeps the field for its name.
 	SAssetCommand folder = world.Make(Duplicate);
 	folder.Items = { { {}, "/Project/Images", "/Project/Data/Images" } };

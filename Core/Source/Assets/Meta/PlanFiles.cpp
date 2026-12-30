@@ -3104,22 +3104,88 @@ private:
 
 	// ---- Copy together ----
 
+
+	// What comes along with the copies that go to another folder.
+	struct Along_D
+	{
+		FString Common;                                   // the lowest folder that all of it lies in, the originals too
+		FString Destination;                              // what the copies have in the place of that one
+		std::vector<std::pair<FString, FString>> Files;   // from and to, without what is there already
+	};
+
+
 	/**
 	 * What the copied files name by path, and what that names in turn, is copied with them to the one new folder, with its
-	 * places to them kept. What names them goes on naming the originals.
+	 * places to them kept. What names them goes on naming the originals. What is copied beside itself shares it with its
+	 * original, and stays where it was asked for.
 	 */
 	[[nodiscard]] bool TakeUsedAlong ()
 	{
-		const FString destination(GetMountPathParent(Roots.front().second.To));
+		Along_D along;
+		FString subject;
+		if (FString problem = FindAlong(along, subject); !problem.IsEmpty() || !Out.Refusals.empty())
+		{
+			if (!problem.IsEmpty())
+			{
+				Refuse(subject, std::move(problem));
+			}
+			return false;
+		}
+		for (auto& [item, asked] : Roots)
+		{
+			if (!StaysInFolder(item, asked))
+			{
+				asked.To = JoinChild(
+					Rebase(GetMountPathParent(item.Path), along.Common, along.Destination), GetMountPathLeaf(asked.To));
+			}
+		}
+		for (const auto& [from, to] : along.Files)
+		{
+			AssetCommandItem_D asked;
+			asked.To = to;
+			Roots.emplace_back(Item_D { from, FindRecord(from), false }, std::move(asked));
+		}
+		if (const size_t count = along.Files.size(); count != 0u)
+		{
+			Note(FString::Format(
+				"{} more {} copied from '{}' to '{}', '{}' the first", count, count == 1u ? "file is" : "files are",
+				unicode::ToDisplayText(along.Common), unicode::ToDisplayText(along.Destination),
+				unicode::ToDisplayText(GetMountPathLeaf(along.Files.front().first))));
+		}
+		return true;
+	}
+
+	[[nodiscard]] static bool StaysInFolder (const Item_D& Item, const AssetCommandItem_D& Asked)
+	{
+		return Asked.To.IsEmpty() || GetMountPathParent(Asked.To) == GetMountPathParent(Item.Path);
+	}
+
+	// Why it cannot come along, which is about OutSubject; empty: it can. A folder that cannot be listed is refused.
+	[[nodiscard]] FString FindAlong (Along_D& OutAlong, FString& OutSubject)
+	{
+		static constexpr FStringLiteral kOtherFolder =
+			"what it uses by its path can only be copied along to another folder";
+		OutSubject = Roots.front().first.Path;
 		std::vector<FString> waiting;
 		for (const auto& [item, asked] : Roots)
 		{
-			if (destination.IsEmpty() || GetMountPathParent(asked.To) != destination
-				|| GetMountPathParent(item.Path) == destination)
+			if (StaysInFolder(item, asked))
 			{
-				Refuse(item.Path, "what it uses by its path can only be copied along to another folder");
-				return false;
+				continue;
 			}
+			const FStringView folder = GetMountPathParent(asked.To);
+			if (OutAlong.Destination.IsEmpty())
+			{
+				OutSubject = item.Path;
+				OutAlong.Destination = FString(folder);
+				OutAlong.Common = FString(GetMountPathParent(item.Path));
+			}
+			if (folder.IsEmpty() || folder != OutAlong.Destination)
+			{
+				OutSubject = item.Path;
+				return kOtherFolder;
+			}
+			OutAlong.Common = FString(GetCommonFolder(OutAlong.Common, GetMountPathParent(item.Path)));
 			if (!item.bFolder)
 			{
 				waiting.push_back(item.Path);
@@ -3129,58 +3195,33 @@ private:
 			(void)ListTree(item.Path, tree);
 			waiting.insert(waiting.end(), tree.Files.begin(), tree.Files.end());
 		}
+		if (OutAlong.Destination.IsEmpty())
+		{
+			return kOtherFolder;
+		}
 		const std::vector<FString> used = FindUsed(std::move(waiting));
-		if (!Out.Refusals.empty())
+		for (const FString& path : used)
 		{
-			return false;
+			OutAlong.Common = FString(GetCommonFolder(OutAlong.Common, GetMountPathParent(path)));
 		}
-		FString common(GetMountPathParent(Roots.front().first.Path));
-		for (const auto& [item, asked] : Roots)
+		if (OutAlong.Common.IsEmpty())
 		{
-			common = FString(GetCommonFolder(common, GetMountPathParent(item.Path)));
+			return "what it uses by its path lies in another mount: it cannot be copied along";
+		}
+		if (OutAlong.Common == OutAlong.Destination)
+		{
+			return FString::Format(
+				"what it uses by its path lies in '{}' already: only another folder can take all of it",
+				unicode::ToDisplayText(OutAlong.Destination));
 		}
 		for (const FString& path : used)
 		{
-			common = FString(GetCommonFolder(common, GetMountPathParent(path)));
-		}
-		const FString& first = Roots.front().first.Path;
-		if (common.IsEmpty())
-		{
-			Refuse(first, "what it uses by its path lies in another mount: it cannot be copied along");
-			return false;
-		}
-		if (common == destination)
-		{
-			Refuse(
-				first,
-				FString::Format(
-					"what it uses by its path lies in '{}' already: only another folder can take all of it",
-					unicode::ToDisplayText(destination)));
-			return false;
-		}
-		for (auto& [item, asked] : Roots)
-		{
-			asked.To =
-				JoinChild(Rebase(GetMountPathParent(item.Path), common, destination), GetMountPathLeaf(asked.To));
-		}
-		const size_t named = Roots.size();
-		for (const FString& path : used)
-		{
-			AssetCommandItem_D along;
-			along.To = Rebase(path, common, destination);
-			if (!HasSameBytes(along.To, path))
+			if (FString to = Rebase(path, OutAlong.Common, OutAlong.Destination); !HasSameBytes(to, path))
 			{
-				Roots.emplace_back(Item_D { path, FindRecord(path), false }, std::move(along));
+				OutAlong.Files.emplace_back(path, std::move(to));
 			}
 		}
-		if (const size_t along = Roots.size() - named; along != 0u)
-		{
-			Note(FString::Format(
-				"{} more {} copied from '{}' to '{}', '{}' the first", along, along == 1u ? "file is" : "files are",
-				unicode::ToDisplayText(common), unicode::ToDisplayText(destination),
-				unicode::ToDisplayText(GetMountPathLeaf(Roots[named].first.Path))));
-		}
-		return true;
+		return {};
 	}
 
 	// What the files that wait name by path, and what that names in turn, without those files themselves.

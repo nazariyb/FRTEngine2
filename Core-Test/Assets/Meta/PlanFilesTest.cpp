@@ -569,6 +569,45 @@ TEST(PlanFilesTest, ACopyOfAModelElsewhereTakesWhatItNamesAsAMoveDoes)
 	EXPECT_FALSE(world.Plan(beside).Refusals.empty()) << "there is no other folder to take them to";
 }
 
+// Several are taken to a folder where one of them lies already. That one is copied beside itself, and the model's files come along
+// as they do for the model alone. (Fails when each item has to come from elsewhere.)
+TEST(PlanFilesTest, WhatLiesWhereTheOthersAreCopiedToStaysBesideItsOriginal)
+{
+	FileWorld_T world("Одне вже там");
+	world.WriteProject();
+	world.Open();
+	const Files_D before = world.Capture();
+	for (const FStringView place : { FStringView(), FStringView("/Project/Дерево_1.png") })
+	{
+		for (const bool bFirst : { true, false })
+		{
+			SCOPED_TRACE(bFirst);
+			SAssetCommand copy =
+				MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(1u, place), OfAsset(5u, "/Project/Ящик.gltf") });
+			if (!bFirst)
+			{
+				std::swap(copy.Items[0], copy.Items[1]);
+			}
+			const AssetCommandPlan_D asked = world.Plan(copy);
+			EXPECT_EQ(asked.LeftBehind, std::vector<FString> { "/Project/Модель/Текстури/Кора.png" });
+			EXPECT_EQ(asked.GoAlong.size(), 2u);
+			copy.Options.bMoveTogether = true;
+			const AssetCommandPlan_D together = world.Plan(copy);
+			ASSERT_TRUE(together.Refusals.empty()) << world.Describe(together).CStr();
+			const AssetCommandOutcome_D outcome = world.Do(copy);
+			EXPECT_TRUE(outcome.Text.Contains("2 more files are copied from '/Project/Модель' to '/Project'"))
+				<< outcome.Text.CStr();
+			EXPECT_EQ(
+				DescribeDifference(before, world.Capture()),
+				"new: /Project/Дерево_1.png\nnew: /Project/Дерево_1.png.meta\nnew: /Project/Текстури/\n"
+				"new: /Project/Текстури/Кора.png\nnew: /Project/Текстури/Кора.png.meta\nnew: /Project/Ящик.bin\n"
+				"new: /Project/Ящик.gltf\nnew: /Project/Ящик.gltf.meta\n");
+			world.Undo();
+			EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+		}
+	}
+}
+
 // What a model names beside its folder, as "../Спільне/Дуб.png", keeps its place to the copy, as it does in a move.
 TEST(PlanFilesTest, WhatIsCopiedTogetherKeepsItsPlacesToEachOther)
 {

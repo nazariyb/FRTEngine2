@@ -697,10 +697,13 @@ void MakeDuplicateDialog (
 	}
 	const bool bFolder = std::ranges::any_of(copied, [&View] (const auto& Item) { return IsFolder(View, Item); });
 	Dialog.Text = FString::Format("{}. References between them will point at the copies.", Count(files, "file"));
-	if (!bFolder && !Command.Items.empty() && !Plan.LeftBehind.empty())
+	// One that lies there already names no place: its copy stands beside it.
+	const auto placed =
+		std::ranges::find_if(copied, [] (const AssetCommandItem_D& Item) { return !Item.To.IsEmpty(); });
+	if (!bFolder && !Plan.LeftBehind.empty() && placed != copied.end())
 	{
-		Dialog.Text = FString::Format(
-			"Copy {} to {}.", CountItems(View, copied), assets::GetMountPathParent(Command.Items.front().To));
+		Dialog.Text =
+			FString::Format("Copy {} to {}.", CountItems(View, copied), assets::GetMountPathParent(placed->To));
 	}
 	else if (Command.Items.size() == 1u)
 	{
