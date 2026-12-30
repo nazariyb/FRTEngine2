@@ -98,7 +98,7 @@
  * the second name that it has in the op's undo folder (OpUndo.h). That is looked at when the op stops, and behind its last
  * step when the VCS has written anything since a second before the first one; later only for an op that stopped or ended
  * while the VCS was at work. What goes from an op that waits for a person, that person took away, and it stays away. A move
- * that fails because of such a command is tried again; one that fails for any other reason goes back, as ever.
+ * that fails beside such a command is tried again, twice at most; one that fails for any other reason goes back, as ever.
  *
  * Edit [31]'s TakeOwnership(Root) (the Owner.lock, then RollForward, shared by CEngine and AssetTool) is F4's, which wires
  * the hosts; since Run settles the journal itself, it is what lets a host finish an op at start-up rather than at its

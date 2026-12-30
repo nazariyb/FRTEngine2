@@ -107,6 +107,7 @@ private:
 		std::optional<platform::SFileStat> Target;   // of one that the step has made or moved
 		bool bDone = false;
 		bool bWrittenOver = false;   // the file that a Move brought is by now what a later step made of it
+		uint32 Retries = 0u;         // after a failure beside a command
 	};
 
 

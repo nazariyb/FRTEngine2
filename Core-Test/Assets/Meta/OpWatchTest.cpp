@@ -19,6 +19,7 @@
 
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/OpJournal.h"
 #include "Assets/Meta/OpUndo.h"
 #include "Assets/Vcs/NoneVcsProvider.h"
 #include "Containers/String.h"
@@ -34,6 +35,7 @@ using frt::test::meta::CWriterTree;
 using frt::test::meta::FileStep;
 using frt::test::meta::MakeOp;
 using frt::test::meta::PathStep;
+using frt::test::meta::RewriteStep;
 using frt::test::meta::WriteStep;
 
 
@@ -143,6 +145,14 @@ public:
 			look();
 			OnLook = OnLook ? std::move(OnLook) : std::move(look);   // it may have set another one
 		}
+		if (PollEveryMs != 0u && Activity != VcsActivity_E::Rewriting)
+		{
+			const bool bLocked = Activity == VcsActivity_E::Locked;
+			if (Clock_T::now() - WrittenAt >= std::chrono::milliseconds(bLocked ? 10u : PollEveryMs))
+			{
+				Write(bLocked ? VcsActivity_E::Quiet : VcsActivity_E::Locked);
+			}
+		}
 		const auto quiet = std::chrono::duration_cast<std::chrono::milliseconds>(Clock_T::now() - WrittenAt);
 		return { Activity, Stamp, static_cast<uint32>(quiet.count()) };
 	}
@@ -190,6 +200,8 @@ public:
 	std::function<void(size_t)> OnReady;   // the same, once the writer has looked and lets it go
 	std::set<FString> PutAway;             // absolute
 	uint32 PatienceMs = 20000u;
+	// Not 0: beside all that a program asks the system for its status again and again, so often after the last answer.
+	uint32 PollEveryMs = 0u;
 
 	mutable std::function<void()> OnLook;
 	mutable VcsActivity_E Activity = VcsActivity_E::Quiet;
@@ -300,6 +312,38 @@ protected:
 	}
 
 	SVcsResult Run (const SAssetOp& Op) { return Tree->Writer->Run(Op, Report); }
+
+	// All files at their old place, and a system that has written nothing for long.
+	void SetBack ()
+	{
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			Take("BulkA", file, false);
+			Tree->Write(GetPath("Bulk", file), GetText(file));
+		}
+		Provider.OnFile = nullptr;
+		Provider.OnReady = nullptr;
+		Provider.OnLook = nullptr;
+		Provider.PutAway.clear();
+		Provider.Write(VcsActivity_E::Quiet);
+		Provider.WrittenAt = PlayedProvider_T::Clock_T::now() - std::chrono::hours(1);
+	}
+
+	// Moves the files, whose seventh another program opens when its turn comes: what has moved goes back.
+	SVcsResult RunWithTheSeventhHeld ()
+	{
+		std::optional<HeldFile_T> held;
+		Provider.OnFile = [&] (size_t File)
+		{
+			if (File == 6u && !held.has_value())
+			{
+				held.emplace(Tree->Abs(GetPath("Bulk", 6u)));
+			}
+		};
+		const SVcsResult result = Run(MakeMoves());
+		Provider.OnFile = nullptr;
+		return result;
+	}
 
 	[[nodiscard]] std::filesystem::path GetFolder (const SAssetOp& Op) const
 	{
@@ -820,4 +864,31 @@ TEST_F(OpWatchTest_T, SecondNamesGoWithTheUndoOfTheOperation)
 	const SAssetOp plain = MakeMoves();
 	EXPECT_TRUE(RunAssetOp(*Tree->Writer, plain, true).IsOk());
 	EXPECT_FALSE(platform::Stat(GetFolder(plain)).has_value());
+}
+
+TEST_F(OpWatchTest_T, AFileThatStaysHeldEndsTheMoveWhateverIsWrittenMeanwhile)
+{
+	uint32 tries = 0u;
+	std::optional<HeldFile_T> held;
+	Provider.OnReady = [&] (size_t File)
+	{
+		if (File != 3u)
+		{
+			return;
+		}
+		if (++tries == 1u)
+		{
+			held.emplace(Tree->Abs(GetPath("Bulk", 3u)));
+		}
+		else if (tries == 8u)
+		{
+			held.reset();   // it would go on for ever
+		}
+		Provider.Write(VcsActivity_E::Quiet);
+	};
+	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+	held.reset();
+	EXPECT_EQ(tries, 3u);
+	EXPECT_STREQ(Where().CStr(), "OOOOOOOO");
+	EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
 }

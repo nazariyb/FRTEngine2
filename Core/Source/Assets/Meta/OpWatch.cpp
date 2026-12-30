@@ -17,6 +17,7 @@ namespace frt::assets
 {
 namespace
 {
+constexpr uint32 kMostRetries = 2u;
 constexpr uint32 kQuietMs = 1000u;   // of rest: git shows nothing for some 30 ms while it lists the files that it will take
 
 [[nodiscard]] uint64 GetClockMs ()
@@ -299,12 +300,14 @@ VcsFailure_E OpWatch_T::OnFailure (size_t Step)
 		return VcsFailure_E::GoBack;
 	}
 	const VcsLook_D look = seen->Provider->Look();
-	if (look.Activity == VcsActivity_E::Quiet && look.Stamp == seen->Stamp)
+	if ((look.Activity == VcsActivity_E::Quiet && look.Stamp == seen->Stamp) || States[Step].Retries == kMostRetries
+		|| jobs::CWorkerPool::IsCancelled())
 	{
 		return VcsFailure_E::GoBack;
 	}
-	// A command held the file or a lock, or has taken the file away. Each time that this comes here something else was written,
-	// so it does not go on for ever.
+	// A command held the file or a lock, or has taken the file away. Or it only came by, as a `git status` every second does,
+	// and another program holds the file for as long as it likes: so not without end.
+	++States[Step].Retries;
 	return Settle(*seen, false) ? VcsFailure_E::TryAgain : VcsFailure_E::Stop;
 }
 
