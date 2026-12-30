@@ -2469,7 +2469,7 @@ TEST_F(OpWatchTest_T, AStartAsksForTheStashOnlyOnce)
 	const auto began = PlayedProvider_T::Clock_T::now();
 	EXPECT_FALSE(Tree->Writer->FinishByItself(hurried, nullptr, 100u));
 	EXPECT_LT(PlayedProvider_T::Clock_T::now() - began, std::chrono::seconds(2));
-	EXPECT_GE(hurried.WaitedMs, 100u);
+	EXPECT_GE(hurried.WaitedMs, 99u);   // two clocks in whole milliseconds
 	Provider.OnAsk = [&questions] (const std::function<bool()>&) { ++questions; };
 	for (uint32 time = 0u; time < 3u; ++time)
 	{
