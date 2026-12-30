@@ -1155,6 +1155,16 @@ SVcsResult CAssetWriter::StopForTest (SAssetWriteReport& Report)
 	return Failure("stopped by a test");
 }
 
+
+namespace
+{
+[[nodiscard]] std::vector<FString> ListFiles (
+	const SAssetOp& Op,
+	const OpWatch_T& Watch,
+	const std::vector<size_t>& Steps);
+}
+
+
 /**
  * The steps, then Add, then End. Every step checks what is on disk first, so this is both the first run and the replay.
  */
@@ -1185,7 +1195,14 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 				ToDisplayText(FString::FromPath(Journal.GetPath())), Plan.Entry.Op.Verb, ToDisplayText(error));
 		}
 	};
-	if (FString why = bReplay && !Plan.bLooked ? watch.PutBackOfEarlierRun(Plan.Done) : FString(); !why.IsEmpty())
+	FString why = bReplay && !Plan.bLooked ? watch.PutBackOfEarlierRun(Plan.Done) : FString();
+	if (const std::vector<size_t>& stashed = watch.GetPutAway(); why.IsEmpty() && !stashed.empty())
+	{
+		// Put away since FinishLogged asked: the steps would go on without them.
+		Report.PutAway = ListFiles(Plan.Entry.Op, watch, stashed);
+		why = DescribeStashedOp(Plan.Entry.Op, watch.GetProvider(stashed.front())->GetName(), stashed);
+	}
+	if (!why.IsEmpty())
 	{
 		Report.bStoppedByVcs = watch.WasCutShort();
 		return Failure(std::move(why));
@@ -1376,8 +1393,13 @@ void CAssetWriter::HoldAgain (const SAssetOp& Op, const FString& Reason, bool bL
 	{
 		return;   // the journal keeps the reason that it has
 	}
+	if (Reason.IsEmpty() && watch.GetPutAway().empty())
+	{
+		return;   // taken out again meanwhile
+	}
 	VcsStop_D stop;
 	stop.Reason = Reason;
+	stop.bChanged = Reason.IsEmpty();
 	stop.Done = watch.FindDone();
 	stop.PutAway = watch.GetPutAway().size();
 	stop.Gone = watch.GetGone().size();
@@ -2625,13 +2647,19 @@ bool CAssetWriter::FinishLogged (
 	if (result.Error != EVcsError::None)
 	{
 		const bool bEndedByTest = OutReport.bLeftUnfinished;
+		const bool bStashed = !OutReport.bStoppedByVcs && !OutReport.PutAway.empty();
 		OutReport.bLeftUnfinished = true;
+		OutReport.bAsksPerson = OutReport.bAsksPerson || bStashed;
 		OutReport.WhyUnfinished = result.Message;
 		// The reason that a person had read is an old one now. An op that waited for nobody goes on with the next start.
 		if (bAsked && !bEndedByTest && !OutReport.bStoppedByVcs
-			&& (!contents.Held.IsEmpty() || !DescribeUndone(entry.Op, contents.Done).IsEmpty()))
+			&& (bStashed || !contents.Held.IsEmpty() || !DescribeUndone(entry.Op, contents.Done).IsEmpty()))
 		{
-			HoldAgain(entry.Op, result.Message, plan.bLooked, OutReport);
+			HoldAgain(entry.Op, bStashed ? FString() : result.Message, plan.bLooked, OutReport);
+		}
+		if (bStashed)
+		{
+			OutReport.WhyUnfinished = result.Message;   // which says what to do; the journal has the numbers
 		}
 		if (OutError != nullptr)
 		{

@@ -338,7 +338,8 @@ private:
 	[[nodiscard]] SVcsResult StopForVcs (SPlan& Plan, bool bReplay, bool bMayWait, SAssetWriteReport& Report);
 	// For a watch that looks for the files of a logged op.
 	[[nodiscard]] std::vector<WatchedStep_D> ListWatched (const SAssetOp& Op) const;
-	// After a run that a person had asked for: the op waits on, for Reason. bLooked: SOpJournalContents.
+	// After a run that a person had asked for: the op waits on, for Reason. Empty: the VCS has files of it put away. bLooked:
+	// SOpJournalContents.
 	void HoldAgain (const SAssetOp& Op, const FString& Reason, bool bLooked, SAssetWriteReport& OutReport);
 	// Fills OutReport.Rest, for an op that is over; OutReport.Results are its.
 	void CountRest (const SAssetOp& Op, SAssetWriteReport& OutReport) const;

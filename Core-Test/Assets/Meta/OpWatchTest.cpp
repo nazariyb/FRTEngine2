@@ -98,7 +98,16 @@ class PlayedProvider_T final : public IVcsProvider
 public:
 	virtual bool Detect (const FString&) override { return true; }
 	virtual bool IsBusy () const override { return false; }
-	virtual SVcsResult CheckOut (std::span<const FString>) override { return {}; }
+
+	virtual SVcsResult CheckOut (std::span<const FString>) override
+	{
+		if (OnCheckOut)
+		{
+			OnCheckOut();
+		}
+		return {};
+	}
+
 	virtual SVcsResult Add (std::span<const FString>) override { return {}; }
 	virtual SVcsResult GetCommittedFacts (std::span<const FString>, std::vector<bool>&) override { return {}; }
 
@@ -231,8 +240,9 @@ public:
 	std::function<void(size_t)> OnReady;                                  // the same, once the writer has looked and lets it go
 	std::function<void(const std::function<bool()>& ShouldStop)> OnAsk;   // when somebody asks what was put away
 	std::function<void(std::span<const VcsMissing_D>)> OnFiles;           // the same, with the files that he asks about
-	std::set<FString> PutAway;                                            // absolute
-	std::set<FString> Committed;                                          // the same, of files that are as the last commit has them
+	std::function<void()> OnCheckOut;
+	std::set<FString> PutAway;     // absolute
+	std::set<FString> Committed;   // the same, of files that are as the last commit has them
 	uint32 PatienceMs = 20000u;
 	// Not 0: beside all that a program asks the system for its status again and again, so often after the last answer.
 	uint32 PollEveryMs = 0u;
@@ -369,6 +379,7 @@ protected:
 		Provider.OnLook = nullptr;
 		Provider.OnAsk = nullptr;
 		Provider.OnFiles = nullptr;
+		Provider.OnCheckOut = nullptr;
 		Provider.PutAway.clear();
 		Provider.Committed.clear();
 		Provider.Write(VcsActivity_E::Quiet);
@@ -2464,6 +2475,67 @@ TEST_F(OpWatchTest_T, ARetryIsRefusedWhileTheStashHoldsFilesOfTheMove)
 	EXPECT_EQ(retried.Changed, (std::vector<FString> { "/Project/Bulk/5.txt", "/Project/Bulk/6.txt" }));
 	ASSERT_EQ(retried.Whys.size(), 2u);
 	EXPECT_EQ(retried.Whys[0], "'/Project/Bulk/5.txt' was left as it is: it is gone");
+}
+
+// A retry looks twice, and asks for the files that it writes in between.
+TEST_F(OpWatchTest_T, ARetryIsRefusedWhenAStashComesBetweenItsTwoLooks)
+{
+	for (const bool bCheckOut : { true, false })
+	{
+		SCOPED_TRACE(bCheckOut ? "while the files are checked out" : "right before the second look");
+		SetBack();
+		platform::RemoveFile(Tree->Abs("/Project/n.txt"));
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+		Tree->Writer->SetStopAfterStepForTest(4u);
+		SAssetOp op = MakeMoves();
+		op.Steps.push_back(WriteStep("/Project/n.txt", "n"));
+		EXPECT_NE(Run(op).Error, EVcsError::None);
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+		uint32 questions = 0u;
+		if (bCheckOut)
+		{
+			Provider.OnCheckOut = [&] { Stash(kFiles); };
+		}
+		else
+		{
+			Take("BulkA", 1u, false);
+			Provider.OnAsk = [&] (const std::function<bool()>&)
+			{
+				if (++questions == 2u)
+				{
+					Stash(kFiles);
+					Provider.PutAway.insert(FString::FromPath(Tree->Abs(GetPath("BulkA", 1u))));
+				}
+			};
+		}
+		SAssetWriteReport retried;
+		FString error;
+		EXPECT_FALSE(Tree->Writer->RollForward(retried, &error));
+		Provider.OnAsk = nullptr;
+		Provider.OnCheckOut = nullptr;
+		EXPECT_EQ(
+			error,
+			bCheckOut
+				? "8 of 8 files are in Git's stash: take them out first (git stash pop), then retry"
+				: "1 of 8 files is in Git's stash: take it out first (git stash pop), then retry");
+		EXPECT_TRUE(retried.bLeftUnfinished);
+		EXPECT_TRUE(retried.bAsksPerson);
+		EXPECT_FALSE(retried.PutAway.empty());
+		EXPECT_STREQ(Where().CStr(), "--------");
+		EXPECT_FALSE(Tree->Exists("/Project/n.txt"));
+		EXPECT_EQ(
+			Tree->Writer->GetWhyItWaits(),
+			"Git changed files while they were being moved. 0 of 8 files are in BulkA, 8 are in Git's stash");
+
+		Provider.PutAway.clear();   // popped
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			Tree->Write(GetPath(file < 4u ? "BulkA" : "Bulk", file), GetText(file));
+		}
+		EXPECT_TRUE(Tree->Writer->RollForward(retried, &error)) << error.CStr();
+		EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+		EXPECT_TRUE(Tree->Exists("/Project/n.txt"));
+	}
 }
 
 // Git renames a file that it knows in the case only by a command of its own. What another one wrote meanwhile looks the same.
