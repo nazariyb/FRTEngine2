@@ -362,7 +362,7 @@ public:
 	// The registry's initial scan is complete: the first run covers every row not Paired (a warm start too).
 	void OnInitialScanComplete ();
 	// Leaves the watcher's busy query unset, drops what is queued and forgets what is kept for undos, once the job in flight
-	// has ended. Before the registry's own shut-down waits. No OnDone is called any more.
+	// has ended, which waits for no command of a VCS any more. Before the registry's own shut-down waits. No OnDone is called any more.
 	void ShutDown ();
 
 	// A live host's detection finishing (SLifecycleDesc::bProvidersPending); Provider is null for None. Or another one than the
@@ -419,6 +419,9 @@ public:
 	[[nodiscard]] RunningOp_D GetRunningOp () const noexcept;
 	// Drops the ops that have not begun to write, without a word to their OnDone.
 	void DropOps ();
+	// DropOps, and waits for the op that runs, which waits for no command of its VCS any more: it stays in the journal then,
+	// and the next start goes on with it. Before the host goes.
+	void EndOps ();
 	// Starts what can start. Tick does it in a live host; one that does not tick calls it, or waits.
 	void PumpOps ();
 	// Pumps the registry until no op is left. False on the timeout (negative: none), or when nothing here can start them: the

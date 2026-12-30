@@ -4698,3 +4698,28 @@ TEST(AssetRepairs, GitThatIsAtWorkStopsTheRestOfTheRepairsAndNotEachOfThem)
 		EXPECT_EQ(count(), 5u) << "without anybody's word: " << rig.DescribeProblems().CStr();
 	}
 }
+
+// The closing beside a repair that waits for git.
+TEST(AssetRepairs, ARepairThatWaitsForGitEndsWithTheRegistry)
+{
+	CRepairTree tree("Кінець ремонту");
+	CRig rig(tree, [] (SLifecycleDesc& Lifecycle, SAssetRegistryDesc&) { Lifecycle.bLive = true; });
+	rig.Open();
+	rig.Settle();
+	tree.WritePng("a.png", 5u);
+	std::atomic<bool> bWaits = false;
+	rig.Vcs.SetLook({ VcsActivity_E::Locked, 2u, 0u });
+	rig.Vcs.SetDuringLook([&] { bWaits = true; });
+	rig.Scan();
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		rig.Pool.PumpCompletions();
+		rig.Registry->Pump();
+		return bWaits.load();
+	}, std::chrono::seconds(30)));
+	const auto began = std::chrono::steady_clock::now();
+	rig.Registry->ShutDown();
+	EXPECT_LT(std::chrono::steady_clock::now() - began, std::chrono::seconds(FRT_BUILD_DEBUG ? 4 : 1));
+	rig.Registry.reset();
+	EXPECT_FALSE(tree.Exists("a.png.meta"));
+}

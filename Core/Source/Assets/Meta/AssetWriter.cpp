@@ -1138,7 +1138,8 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 	{
 		watched.push_back({ &steps[step], Plan.Steps[step].From, Plan.Steps[step].To, Plan.Steps[step].Provider });
 	}
-	OpWatch_T watch(std::move(watched), GetUndoFolder(Desc.OwnerRoot, Plan.Entry.Op.Id), LongestWaitMs);
+	OpWatch_T watch(
+		std::move(watched), GetUndoFolder(Desc.OwnerRoot, Plan.Entry.Op.Id), Desc.bEndsWaits, LongestWaitMs);
 	Plan.Watch = &watch;
 	bool bNoteFailed = false;
 	watch.OnStep = [this, &Plan, &bNoteFailed] (size_t Step, bool bDone)
@@ -1278,11 +1279,11 @@ SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayW
 	const FStringView name = provider != nullptr ? provider->GetName() : FStringView("The version control system");
 	Report.WaitedMs = watch.GetWaitedMs();
 	Report.bChangedDisk = Report.bChangedDisk || watch.MayMissFiles();   // so that the undo folder stays
+	Report.bStoppedByVcs = true;
 	if (watch.GetStop() == WatchStop_E::Cancelled)
 	{
 		return Failure("this process ends");   // nobody has said that files are missing: the next one goes on
 	}
-	Report.bStoppedByVcs = true;
 	VcsStop_D stop;
 	stop.Vcs = FString(name);
 	stop.bChanged = watch.GetStop() == WatchStop_E::Changed;
@@ -1331,7 +1332,7 @@ FString CAssetWriter::PutBackAtEnd (const SOpJournalContents& Contents, SAssetWr
 		one.Provider = bResolved ? one.Provider : nullptr;
 		watched.push_back(std::move(one));
 	}
-	OpWatch_T watch(std::move(watched), GetUndoFolder(Desc.OwnerRoot, op.Id));
+	OpWatch_T watch(std::move(watched), GetUndoFolder(Desc.OwnerRoot, op.Id), Desc.bEndsWaits);
 	// What was looked for was all there or with the VCS, and what is missing since somebody has taken away.
 	FString why = watch.PutBackAtEnd(Contents.Done, Contents.bLooked);
 	OutReport.WaitedMs = watch.GetWaitedMs();

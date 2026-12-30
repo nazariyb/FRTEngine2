@@ -3586,8 +3586,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		CheckOwnerThread();
 		if (Desc.Repairs != nullptr)
 		{
-			Desc.Repairs->DropOps();
-			(void)Desc.Repairs->WaitForOps();   // the one that runs is told of, and its documents follow
+			Desc.Repairs->EndOps();   // the one that runs is told of, and its documents follow
 		}
 		bQuiesced = true;
 		Alive.reset();

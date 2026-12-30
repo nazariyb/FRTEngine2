@@ -519,4 +519,43 @@ TEST(OpMessagesTest, ARetryThatIsStoppedAgainSaysTheSame)
 		"put back. \"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" ends it where it "
 		"stands and puts back files that got lost on the way");
 }
+
+// Whoever closes the editor has waited for git before it, or does not want to.
+TEST(OpMessagesTest, ClosingTheEditorDoesNotWaitForGit)
+{
+	FileWorld_T world("Зачиняють");
+	world.WriteProject();
+	world.Open();
+	std::atomic<bool> bWaits = false;
+	world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 1u, 60000u });
+	world.Tree.Vcs.SetBetweenMoves([&] (size_t File)
+	{
+		if (File == 3u)
+		{
+			world.Tree.Vcs.SetLook({ VcsActivity_E::Rewriting, 2u, 0u });
+			bWaits = true;
+		}
+	});
+	const uint64 ticket = world.Commands->Submit(MakeCommand(AssetCommandKind_E::Move, { OfPath(kFrom, kTo) }));
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		world.Pool.PumpCompletions();
+		world.Registry->Pump();
+		world.Commands->Pump();
+		return bWaits.load();
+	}, std::chrono::seconds(30)));
+	const auto began = std::chrono::steady_clock::now();
+	world.Commands->Quiesce();
+	EXPECT_LT(std::chrono::steady_clock::now() - began, std::chrono::seconds(FRT_BUILD_DEBUG ? 4 : 1));
+	EXPECT_EQ(world.Commands->GetOutcome(ticket).State, AssetCommandState_E::NotApplied);
+	world.Close();
+	EXPECT_EQ(CountFilesIn(world, kTo), 3u);
+
+	// It was interrupted, no more: nobody has to decide anything.
+	world.Tree.Vcs.SetBetweenMoves(nullptr);
+	world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 3u, 60000u });
+	world.Open();
+	EXPECT_EQ(CountFilesIn(world, kTo), 6u);
+	EXPECT_EQ(world.Commands->GetStatus().Text, "Finished what was interrupted: Rename Зброя to Каміння (6 files).");
+}
 #endif

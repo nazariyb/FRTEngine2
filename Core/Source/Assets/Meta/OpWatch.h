@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -95,7 +96,12 @@ public:
 	std::function<void(size_t Step, bool bDone)> OnStep;
 
 	// LongestWaitMs: where nobody may wait for as long as a provider would (IVcsProvider::GetPatienceMs), for all waits together.
-	OpWatch_T (std::vector<WatchedStep_D> InSteps, std::filesystem::path InUndoFolder, uint32 InLongestWaitMs = ~0u);
+	// bEndsWaits, set: from any thread, no wait goes on once it is true.
+	OpWatch_T (
+		std::vector<WatchedStep_D> InSteps,
+		std::filesystem::path InUndoFolder,
+		const std::atomic<bool>* bInEndsWaits = nullptr,
+		uint32 InLongestWaitMs = ~0u);
 
 	OpWatch_T (const OpWatch_T&) = delete;
 	OpWatch_T& operator= (const OpWatch_T&) = delete;
@@ -178,6 +184,7 @@ private:
 	};
 
 
+	[[nodiscard]] bool IsEnding () const;
 	[[nodiscard]] Seen_D* FindSeen (size_t Step);
 	[[nodiscard]] bool Settle (Seen_D& Seen, bool bAtEnd);
 	// A moment, unless this process ends or it has been too long since BeganMs.
@@ -212,6 +219,7 @@ private:
 	std::filesystem::path UndoFolder;
 	std::chrono::system_clock::time_point Since;   // the operation's beginning: an older stash has nothing of it
 	bool bMetasOnly = false;                       // nothing is lost with what it writes
+	const std::atomic<bool>* bEndsWaits = nullptr;
 	uint32 LongestWaitMs = ~0u;
 	uint64 WaitedMs = 0u;
 	std::optional<bool> bCanLink;           // not asked yet: none

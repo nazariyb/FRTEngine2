@@ -2087,6 +2087,7 @@ struct CAssetRepairs::SImpl
 			desc.Mounts = Desc.Mounts;
 			desc.OwnerRoot = entry.Path;
 			desc.bHoldsLock = Desc.bWriter;
+			desc.bEndsWaits = &bEndsWaits;
 			for (const MountId mount : entry.Mounts)
 			{
 				if (mount < Providers.size() && Providers[mount] != nullptr)
@@ -3471,6 +3472,7 @@ struct CAssetRepairs::SImpl
 
 	bool bInitialComplete = false;
 	bool bStopping = false;
+	std::atomic<bool> bEndsWaits = false;   // the writers read it (SAssetWriterDesc)
 	bool bWorking = false;
 	bool bInCommand = false;   // RunNow: the registry's pump inside it must not start a live run
 
@@ -3594,6 +3596,7 @@ void CAssetRepairs::ShutDown ()
 {
 	Impl->DropOps();
 	Impl->bStopping = true;
+	Impl->bEndsWaits = true;
 	Impl->ClearBusyQuery();
 	Impl->ForgetKeptAtExit();
 }
@@ -3983,6 +3986,14 @@ RunningOp_D CAssetRepairs::GetRunningOp () const noexcept
 void CAssetRepairs::DropOps ()
 {
 	Impl->DropOps();
+}
+
+void CAssetRepairs::EndOps ()
+{
+	Impl->DropOps();
+	const bool bEnded = Impl->bEndsWaits.exchange(true);
+	(void)WaitForOps();
+	Impl->bEndsWaits = bEnded;
 }
 
 void CAssetRepairs::PumpOps ()

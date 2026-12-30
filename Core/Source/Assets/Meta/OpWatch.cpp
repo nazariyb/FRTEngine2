@@ -120,11 +120,16 @@ std::filesystem::path GetSecondNamePath (const std::filesystem::path& UndoFolder
 }
 
 
-OpWatch_T::OpWatch_T (std::vector<WatchedStep_D> InSteps, std::filesystem::path InUndoFolder, uint32 InLongestWaitMs)
+OpWatch_T::OpWatch_T (
+	std::vector<WatchedStep_D> InSteps,
+	std::filesystem::path InUndoFolder,
+	const std::atomic<bool>* bInEndsWaits,
+	uint32 InLongestWaitMs)
 	: Steps(std::move(InSteps))
 	, States(Steps.size())
 	, UndoFolder(std::move(InUndoFolder))
 	, Since(std::chrono::system_clock::now())
+	, bEndsWaits(bInEndsWaits)
 	, LongestWaitMs(InLongestWaitMs)
 {
 	// An earlier run of the operation made the folder at its beginning.
@@ -157,6 +162,11 @@ OpWatch_T::OpWatch_T (std::vector<WatchedStep_D> InSteps, std::filesystem::path 
 			seen.bAtRest = seen.Rest.IsEnough();
 		}
 	}
+}
+
+bool OpWatch_T::IsEnding () const
+{
+	return jobs::CWorkerPool::IsCancelled() || (bEndsWaits != nullptr && bEndsWaits->load(std::memory_order_relaxed));
 }
 
 OpWatch_T::Seen_D* OpWatch_T::FindSeen (size_t Step)
@@ -460,7 +470,7 @@ VcsFailure_E OpWatch_T::OnFailure (size_t Step)
 	}
 	const VcsLook_D look = seen->Provider->Look();
 	if ((look.Activity == VcsActivity_E::Quiet && look.Stamp == seen->Stamp) || States[Step].Retries == kMostRetries
-		|| jobs::CWorkerPool::IsCancelled())
+		|| IsEnding())
 	{
 		return VcsFailure_E::GoBack;
 	}
@@ -507,7 +517,7 @@ bool OpWatch_T::Finish ()
 
 WatchStop_E OpWatch_T::WaitABit (const Seen_D& Seen, uint64 BeganMs)
 {
-	if (jobs::CWorkerPool::IsCancelled())
+	if (IsEnding())
 	{
 		return WatchStop_E::Cancelled;
 	}
