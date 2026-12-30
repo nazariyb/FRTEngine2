@@ -3543,9 +3543,9 @@ a crash the next start finishes the operation; each step can run twice without h
   is in the journal. No start and no later operation puts such a file back, since you may have deleted it yourself; "Retry"
   and "Abandon" both do, with the folder that it was in, unless git has it in a stash. A file that somebody else has put in
   its place stays.
-  A start may have to compare files by their contents to find that out. It does so once: the reason stays in the journal, and
-  the operation waits for "Retry" or "Abandon" also when somebody has put the files back since. One whose files are only
-  gone, and in no stash, is finished by the first start that finds them all again.
+  Whether a file is back at its old place may be seen only by its contents, and files are large. So a start compares them
+  once: the reason stays in the journal, and the operation waits for "Retry" or "Abandon" also when somebody has put the
+  files right since. One whose files are only gone, and in no stash, is finished by the first start that finds them all again.
   An operation that only writes the metas of new files asks nobody: what is gone of it is made again where its file is still
   there.
   A file that was only saved since is no such sign. The notes are not flushed, so a power cut may lose the last ones: then
