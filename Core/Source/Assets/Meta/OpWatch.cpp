@@ -1085,13 +1085,15 @@ SVcsResult OpWatch_T::AskPutAway (
 }
 
 // What the WriteFile Step has written, in a file for the VCS to compare. Never into one that is there: it may be another name of
-// somebody's file. Empty: it could not be written.
+// somebody's file. Nobody reads it after a crash, so nobody waits for the disk. Empty: it could not be written.
 std::filesystem::path OpWatch_T::WriteForQuestion (size_t Step) const
 {
 	std::filesystem::path name = GetSecondName(Step);
 	platform::MakeFolder(UndoFolder);
 	platform::RemoveFile(name);
-	return platform::WriteFileNew(name, Steps[Step].Step->Bytes) ? name : std::filesystem::path();
+	const bool bWritten =
+		!platform::Stat(name).has_value() && platform::WriteFileBytes(name, Steps[Step].Step->Bytes, false);
+	return bWritten ? name : std::filesystem::path();
 }
 
 /**
@@ -1126,6 +1128,12 @@ std::vector<size_t> OpWatch_T::FindPutAway (const std::vector<size_t>& Lost)
 			const WatchedStep_D& step = Steps[Lost[end]];
 			const bool bMove = step.Step->Kind == EAssetOpStep::Move;
 			const bool bWritten = step.Step->Kind == EAssetOpStep::WriteFile;
+			if (bWritten && (IsEnding() || GetClockMs() >= AnswerUntilMs))
+			{
+				bCutShort = true;
+				forget();
+				return {};
+			}
 			const std::filesystem::path name = bWritten ? WriteForQuestion(Lost[end]) : FindLastName(Lost[end]);
 			if (bWritten && !name.empty())
 			{

@@ -2575,6 +2575,29 @@ TEST_F(OpWatchTest_T, AStartWhoseTimeIsUpKeepsItsReasonWithoutNumbers)
 	}
 }
 
+// To ask for a file that the operation had written, its bytes are written for git to read, which takes a while for thousands.
+TEST_F(OpWatchTest_T, AStartWhoseTimeIsUpWritesNothingForItsQuestion)
+{
+	PrepareImport();
+	Tree->Writer->SetStopAfterStepForTest(kImported);
+	EXPECT_NE(Run(MakeImport()).Error, EVcsError::None);
+	EXPECT_TRUE(platform::RemoveFile(Tree->Abs(GetPath("Склад", 0u) + ".meta")));
+	Tree->Writer = Tree->MakeWriter(true, &Provider);
+	uint32 questions = 0u;
+	Provider.OnAsk = [&questions] (const std::function<bool()>&) { ++questions; };
+	for (const uint32 longest : { 0u, ~0u })
+	{
+		SCOPED_TRACE(longest);
+		SAssetWriteReport started;
+		FString error;
+		EXPECT_FALSE(Tree->Writer->FinishByItself(started, &error, longest));
+		EXPECT_EQ(
+			error,
+			"files that it had written are gone, and \"Retry\" and \"Abandon\" both bring back those that are nowhere else");
+		EXPECT_EQ(questions, longest == 0u ? 0u : 1u);
+	}
+}
+
 // What the stash holds would be left out of a move that goes on, and come back at its old place afterwards.
 TEST_F(OpWatchTest_T, ARetryIsRefusedWhileTheStashHoldsFilesOfTheMove)
 {
