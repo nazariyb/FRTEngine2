@@ -3565,14 +3565,14 @@ void CAssetRepairs::Start ()
 		SAssetWriteReport report;
 		const bool bFinished = error.IsEmpty() && writer->FinishByItself(report, &error, GetStartWaitMs());
 		gStartWaitedMs += report.WaitedMs;
-		if (bFinished)
+		if (bFinished && !report.bStoppedByVcs)
 		{
 			impl.FinishedAtStart.push_back(DescribeOpAsCommand(unfinished->Op));
 			log::Info(
 				log::Assets, "finished an operation a previous run left unfinished ({})",
 				FString::FromPath(writer->GetJournalPath()));
 		}
-		else
+		else if (!bFinished)
 		{
 			log::Warning(
 				log::Assets, "an unfinished operation in {} could not be finished: {}",
@@ -4296,7 +4296,7 @@ SOwnership TakeOwnership (
 	SAssetWriteReport report;
 	const bool bFinished = writer.FinishByItself(report, &rollError, GetStartWaitMs(), OnFinishing);
 	gStartWaitedMs += report.WaitedMs;
-	if (bFinished)
+	if (bFinished && !report.bStoppedByVcs)
 	{
 		out.bRolledForward = true;
 		AddFinishedByClaim(Root, DescribeOpAsCommand(unfinished->Op));
@@ -4304,7 +4304,7 @@ SOwnership TakeOwnership (
 			log::Assets, "finished an operation a previous run left unfinished: {} ({})", DescribeOp(unfinished->Op),
 			FString::FromPath(writer.GetJournalPath()));
 	}
-	else
+	else if (!bFinished)
 	{
 		out.bUnfinished = true;
 		if (report.bAsksPerson)

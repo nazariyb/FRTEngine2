@@ -450,6 +450,7 @@ struct CAssetWriter::SPlan
 	bool bLooked = false;                             // of a replay: what is missing of it now, somebody took away (SOpJournalContents)
 	std::vector<std::filesystem::path> MadeFolders;   // Execute: removed again when the op is given up
 	OpWatch_T* Watch = nullptr;                       // Execute's, while it runs
+	bool bEnded = false;                              // the op was stopped, and is out of the journal all the same
 
 	// Path as it is named before the op. One lookup: no file is moved twice, and none is written before it is moved.
 	[[nodiscard]] const FString& GetNameBefore (const FString& Path) const
@@ -1269,10 +1270,11 @@ namespace
 
 /**
  * What an op ends with that has to stop because of its version control system. One that changed nothing, but for a folder that
- * it made, is given up by its caller. bMayWait: it was waited for as long as anybody waits; a start that has less time leaves
+ * it made, is given up by its caller. One of new metas alone ends here, stale: the lifecycle plans them again from what is
+ * there, and nobody has to decide anything about them. bMayWait: it was waited for as long as anybody waits; a start that has less time leaves
  * the op for the next Run.
  */
-SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayWait, SAssetWriteReport& Report)
+SVcsResult CAssetWriter::StopForVcs (SPlan& Plan, bool bReplay, bool bMayWait, SAssetWriteReport& Report)
 {
 	const OpWatch_T& watch = *Plan.Watch;
 	const IVcsProvider* const provider = watch.GetStoppedBy();
@@ -1301,7 +1303,13 @@ SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayW
 		stop.Gone = Report.Gone.size();
 	}
 	const FString why = DescribeStoppedOp(Plan.Entry.Op, stop);
-	if ((bReplay || Report.bChangedDisk) && (bMayWait || stop.bChanged))
+	const bool bBegun = bReplay || Report.bChangedDisk;
+	Plan.bEnded = bBegun && watch.IsOfNewMetasOnly() && Journal.End(Plan.Entry.Op.Id);
+	if (Plan.bEnded)
+	{
+		Report.bStale = true;
+	}
+	else if (bBegun && (bMayWait || stop.bChanged))
 	{
 		Report.bAsksPerson = true;
 		FString error;
@@ -2036,6 +2044,10 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 			ToDisplayText(FString::FromPath(Journal.GetPath())), ToDisplayText(error)));
 	}
 	result = Execute(plan, false, OutReport);
+	if (plan.bEnded)
+	{
+		return result;
+	}
 	if (result.Error != EVcsError::None)
 	{
 		if (!OutReport.bLeftUnfinished && !OutReport.bChangedDisk)
@@ -2255,6 +2267,11 @@ bool CAssetWriter::FinishLogged (
 	if (result.Error == EVcsError::None)
 	{
 		result = Execute(plan, true, OutReport, LongestWaitMs);
+	}
+	if (plan.bEnded)
+	{
+		log::Info(log::Assets, "The operation '{}' is planned again: {}.", entry.Op.Verb, result.Message);
+		return true;
 	}
 	if (result.Error != EVcsError::None)
 	{

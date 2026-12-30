@@ -1608,3 +1608,57 @@ TEST_F(OpWatchTest_T, AFirstAnswerThatTookLongKeepsNobodyWaiting)
 	EXPECT_EQ(Run(MakeMoves()).Error, EVcsError::None);
 	EXPECT_LT(PlayedProvider_T::Clock_T::now() - began, std::chrono::milliseconds(900)) << "git was quiet for an hour";
 }
+
+// The lifecycle makes new metas again as soon as it can: that is nothing to ask a person about.
+TEST_F(OpWatchTest_T, NewMetasThatACommandTakesLeaveNothingToDecide)
+{
+	for (const bool bReplay : { false, true })
+	{
+		SCOPED_TRACE(bReplay);
+		std::vector<SAssetOpStep> steps;
+		for (uint32 file = 0u; file < 4u; ++file)
+		{
+			steps.push_back(WriteStep(GetPath("Bulk", bReplay ? file + 4u : file) + ".meta", "$version: 1\n"));
+		}
+		const FString first = steps.front().Path;
+		const FString second = steps[1u].Path;
+		const SAssetOp op = MakeOp(std::move(steps));
+		if (bReplay)
+		{
+			Tree->Writer->SetStopAfterStepForTest(1u);
+			EXPECT_NE(Run(op).Error, EVcsError::None);
+			Tree->Writer = Tree->MakeWriter(true, &Provider);
+		}
+		bool bTaken = false;
+		Provider.OnLook = [&]
+		{
+			if (!bTaken && Tree->Exists(bReplay ? second : first))
+			{
+				bTaken = true;
+				Provider.Play(
+					VcsActivity_E::Rewriting, 2u,
+					[&, first, second] { EXPECT_TRUE(platform::RemoveFile(Tree->Abs(bReplay ? second : first))); });
+			}
+		};
+		if (bReplay)
+		{
+			FString error;
+			EXPECT_TRUE(Tree->Writer->RollForward(Report, &error)) << error.CStr();
+		}
+		else
+		{
+			EXPECT_NE(Run(op).Error, EVcsError::None);
+		}
+		EXPECT_TRUE(bTaken);
+		EXPECT_TRUE(Report.bStale) << "it is planned again from what is there now";
+		EXPECT_FALSE(Report.bLeftUnfinished);
+		EXPECT_FALSE(Report.bAsksPerson);
+		EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
+		Provider.OnLook = nullptr;
+		Provider.Write(VcsActivity_E::Quiet);
+		Provider.WrittenAt = PlayedProvider_T::Clock_T::now() - std::chrono::hours(1);
+		EXPECT_EQ(
+			Run(MakeOp({ WriteStep(FString::Format("/Project/n{}.txt", bReplay ? 1 : 0), "n") })).Error,
+			EVcsError::None);
+	}
+}

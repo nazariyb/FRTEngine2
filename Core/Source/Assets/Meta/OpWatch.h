@@ -137,6 +137,8 @@ public:
 
 
 	[[nodiscard]] WatchStop_E GetStop () const noexcept { return Stopped; }
+	// The lifecycle makes what gets lost again.
+	[[nodiscard]] bool IsOfNewMetasOnly () const noexcept { return bMetasOnly; }
 	[[nodiscard]] uint32 GetWaitedMs () const noexcept { return static_cast<uint32>(WaitedMs); }
 	[[nodiscard]] bool IsDone (size_t Step) const { return States[Step].bDone; }
 	// The provider whose tree it is about, once stopped.
