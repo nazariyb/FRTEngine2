@@ -395,6 +395,27 @@ TEST_F(AssetCommandletsTest_T, WhatIsLeftOutIsNotReportedAsDone)
 	EXPECT_FALSE(whole.Output.Contains("leftOut")) << whole.Output.CStr();
 }
 
+// A model whose buffer is gone does not build: validate says so on the model, with the file's path, and status counts it.
+TEST_F(AssetCommandletsTest_T, ValidateNamesTheFileThatAModelNeedsAndThatIsGone)
+{
+	Tree->WriteProjectContent(
+		"Качка.gltf", R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":"Качка.bin"}]})");
+	Tree->WriteProjectContent("Качка.gltf.meta", "FormatVersion: 1\nGuid: 7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061\n");
+	Tree->WriteProjectContent("Качка.bin", "1234");
+	constexpr FStringLiteral kLine = "it needs /Project/Качка.bin, which is not there";
+	const test::SProcessResult whole = Run({ "validate", "--ci" });
+	EXPECT_EQ(whole.ExitCode, 0) << whole.Output.CStr() << whole.Errors.CStr();
+	EXPECT_FALSE(whole.Output.Contains(kLine)) << whole.Output.CStr();
+	EXPECT_FALSE(Run({ "status" }).Output.Contains("REF001"));
+
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(GetContent() / FStringView("Качка.bin").ToPath(), ec));
+	const test::SProcessResult gone = Run({ "validate", "--ci" });
+	EXPECT_EQ(gone.ExitCode, 1) << gone.Output.CStr() << gone.Errors.CStr();
+	EXPECT_TRUE(gone.Output.Contains("REF001") && gone.Output.Contains(kLine)) << gone.Output.CStr();
+	EXPECT_TRUE(Run({ "status" }).Output.Contains("REF001"));
+}
+
 // What the source code names in FRT_ASSET is found; a path that it has as mere text is not, which whoever moves or deletes a
 // file has to know. A project without code hears nothing of it. (Fails when only the editor's dialogs say it.)
 TEST_F(AssetCommandletsTest_T, WhereThereIsCodeTheVerbsSayThatPathsInPlainTextAreNotFound)

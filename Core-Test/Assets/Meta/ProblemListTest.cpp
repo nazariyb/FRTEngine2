@@ -1181,6 +1181,105 @@ TEST(ProblemList, ALeftoverModelMaterialDocumentBesideARemappedModelIsMig002Once
 	EXPECT_EQ(Find(migrated, Mig002, P("Models/Качка/Качка_mat7.frt")), nullptr);
 }
 
+// A model cannot be built without the files that it names beside itself, and its line says which one is gone, by its whole path,
+// before anything is built. The build's own line for the same file is not shown as well; what else the build says is. (Fails when
+// only the build knows of it.)
+TEST(ProblemList, AFileThatAModelNeedsAndThatIsGoneIsAProblemOfTheModel)
+{
+	CProblemTree tree("Без буфера");
+	WriteModelMaterialSource(tree, "Models/Качка/Качка.gltf");
+	tree.WriteMeta("Models/Качка/Качка.gltf", MetaText(GuidA));
+	tree.WriteProjectContent(
+		"Models/Дім.gltf",
+		R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":"%D0%94%D1%96%D0%BC%20%D0%B4%D1%80%D1%83%D0%B3%D0%B8%D0%B9.bin"}],)"
+		R"("images":[{"uri":"Дах.png"}],"textures":[{"source":0}],)"
+		R"("materials":[{"name":"Дах","pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}]})");
+	tree.WriteMeta("Models/Дім.gltf", MetaText(GuidB));
+	tree.WriteProjectContent("Models/Дім другий.bin", "1234");
+	tree.WritePng("Models/Дах.png");
+	tree.WriteMeta("Models/Дах.png", MetaText(GuidC));
+	CRecordingVcsProvider vcs;
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+	const std::vector<SProblemEntry> whole = rig.List();
+	EXPECT_EQ(Find(whole, kRef001, P("Models/Качка/Качка.gltf")), nullptr) << Describe(whole).CStr();
+	EXPECT_EQ(Find(whole, kRef001, P("Models/Дім.gltf")), nullptr) << Describe(whole).CStr();
+
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(tree.Abs("Models/Качка/Качка.bin"), ec));
+	ASSERT_TRUE(std::filesystem::remove(tree.Abs("Models/Дім другий.bin"), ec));
+	ASSERT_TRUE(std::filesystem::remove(tree.Abs("Models/Дах.png"), ec));
+	ASSERT_TRUE(std::filesystem::remove(tree.Abs("Models/Дах.png.meta"), ec));
+	rig.Scan();
+	const std::vector<SProblemEntry> entries = rig.List();
+	const SProblemEntry* const duck = Find(entries, kRef001, P("Models/Качка/Качка.gltf"));
+	ASSERT_NE(duck, nullptr) << Describe(entries).CStr();
+	EXPECT_EQ(duck->Problem.Severity, ESeverity::Warning) << "as a reference to nothing is";
+	EXPECT_EQ(duck->Problem.Message, "it needs /Project/Models/Качка/Качка.bin, which is not there");
+	EXPECT_EQ(duck->Problem.FieldPath, "");
+	EXPECT_EQ(duck->Reference.Text, "/Project/Models/Качка/Качка.bin");
+	EXPECT_TRUE(duck->Reference.Candidates.empty()) << "nothing else takes the place of a buffer";
+	EXPECT_TRUE(GetProblemFixIts(*duck, rig.Context()).empty());
+	std::vector<FString> house;
+	for (const SProblemEntry& entry : entries)
+	{
+		if (entry.Problem.Code == kRef001 && entry.Asset == P("Models/Дім.gltf"))
+		{
+			house.push_back(FString::Format("{}: {}", entry.Problem.FieldPath, entry.Problem.Message));
+		}
+	}
+	std::sort(house.begin(), house.end());
+	EXPECT_EQ(
+		house,
+		(std::vector<FString> {
+			": it needs /Project/Models/Дім другий.bin, which is not there",
+			"images.0.uri: it needs /Project/Models/Дах.png, which is not there"
+		}))
+		<< Describe(entries).CStr();
+
+	std::vector<SDiagnostic> failed(3u);
+	failed[0].Subject = P("Models/Качка/Качка.gltf#material:Тіло");
+	failed[0].Message = "GLTF: could not open referenced file \"Качка.bin\"";
+	failed[1].Subject = P("Models/Дім.gltf");
+	failed[1].Message =
+		"GLTF: could not open referenced file \"%D0%94%D1%96%D0%BC%20%D0%B4%D1%80%D1%83%D0%B3%D0%B8%D0%B9.bin\"";
+	failed[2].Subject = P("Models/Качка/Качка.gltf");
+	failed[2].Message = "не збирається";
+	for (SDiagnostic& problem : failed)
+	{
+		problem.Severity = ESeverity::Error;
+		problem.Code = Build001;
+	}
+	const std::vector<SProblemEntry> built = ListBuildProblems(rig.Registry->Live(), failed, entries);
+	ASSERT_EQ(built.size(), 1u) << Describe(built).CStr();
+	EXPECT_EQ(built[0].Problem.Message, "не збирається");
+	EXPECT_EQ(ListBuildProblems(rig.Registry->Live(), failed, whole).size(), 3u) << "nothing else says it there";
+
+	SValidateOptions options = MakeProblemListOptions(*rig.Registry, nullptr, nullptr);
+	EXPECT_TRUE(options.bScanComplete);
+	const auto countMissing = [&]
+	{
+		std::vector<SDiagnostic> problems;
+		RunValidation(*rig.Registry->Acquire(), options, problems);
+		return std::ranges::count_if(
+			problems, [] (const SDiagnostic& Problem) { return !GetMissingCompanion(Problem).IsEmpty(); });
+	};
+	EXPECT_EQ(countMissing(), 3);
+	options.Paths = { P("Models/Качка/Качка.bin") };
+	EXPECT_EQ(countMissing(), 1) << "whoever deletes the file names it, and not the model";
+	options.Paths = { P("Models/Дах.png") };
+	EXPECT_EQ(countMissing(), 1);
+	options.Paths.reset();
+	options.bScanComplete = false;
+	EXPECT_EQ(countMissing(), 0) << "what is not found yet may be there";
+
+	WriteModelMaterialSource(tree, "Models/Качка/Качка.gltf");
+	rig.Scan();
+	const std::vector<SProblemEntry> back = rig.List();
+	EXPECT_EQ(Find(back, kRef001, P("Models/Качка/Качка.gltf")), nullptr) << Describe(back).CStr();
+}
+
 // A `_mat<N>` document the Remap block does not name but whose own base: names a material of that model (a migrated
 // override that is not the model's Remap target, or one a person wrote) is no MIG002.
 TEST(ProblemList, AModelMaterialDocumentWhoseBaseNamesTheModelsMaterialIsNoMig002)

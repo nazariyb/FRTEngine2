@@ -316,7 +316,7 @@ fixed.
 | `RULE001` | a rule file error: unknown key, wrong type, bad glob, unknown importer, setting, preset or target, a mount-level section in a folder file | error | Rules |
 | `RULE002` | an unclaimed file not in `Scan.Quiet`, once per folder and extension; for `.csv` files the message has the rule that makes them tables ("A CSV file as a table") | warning | Unclaimed |
 | `RULE003` | a primary asset outside the `Directories` that `PrimaryAssetTypes` lists for its type; move the file, or add its folder (M10) | warning | `validate` |
-| `REF001` | a declared reference that resolves to nothing: the message says where the asset last was and names the first candidate; not for a build input or a companion, which their importers report, and not before the initial scan is complete | warning (a cook that meets one stops with `COOK001`) | Registry |
+| `REF001` | a declared reference that resolves to nothing: the message says where the asset last was and names the first candidate; and a file that a model needs beside its own (a glTF's `.bin` or image) and that is not there: "it needs /Project/Props/Duck.bin, which is not there". Not for a build input, which its importer reports, and not before the initial scan is complete | warning (a cook that meets one stops with `COOK001`) | Registry; the files that a model needs: `validate`, the editor |
 | `REF005` | a reference to a sub-asset whose label its asset no longer has, or to a model's `image:` entry whose image lives in a file of its own (refer to the file); silent while the labels are pending or the importer is unavailable or failed | error | Registry |
 | `REF006` | a reference that resolved through an alias (a meta's `Aliases`, a renamed sub-asset's new label), a former path (`FormerPaths`), a primary asset's former name (`FormerNames` or the id ledger, M10), a row's former key, or a path, or a sub-asset's label, spelled differently from the file's; and an `FRT_ASSET` with a former GUID or with a path beside its GUID that is not the asset's | info | Registry; for the source code its scanner: `validate`, the editor |
 | `REF007` | a legacy path reference in data: a `.frtmat.yml` material's texture path that `migrate material-refs` has not converted (a project behind; the engine and the templates have none since M7) | info | Analyze (`Material.Legacy`) |
@@ -3588,9 +3588,13 @@ a crash the next start finishes the operation; each step can run twice without h
   none otherwise. A start from a snapshot does the same, since no snapshot stores a registry problem. A row that its table
   lacks (`REF002`) does not wait: the table is there.
 - **What gets no `REF001`:** what an importer reads by path itself (`Build | Path`, a material's old texture path; the
-  importer reports it), a companion such as a glTF's buffer, and text in a file without a schema that only looks like a
-  reference. A reference by a primary name waits while records are there whose type is not known, because the game's module is
-  not loaded or does not build, and no type that is known gives names of its kind: it is judged when the types are back.
+  importer reports it), and text in a file without a schema that only looks like a reference. A reference by a primary name
+  waits while records are there whose type is not known, because the game's module is not loaded or does not build, and no
+  type that is known gives names of its kind: it is judged when the types are back.
+- **What a model needs beside its own file**, a glTF's buffers and images, is no reference that somebody can point somewhere
+  else, but the model cannot be built without it. `validate` and the Asset problems panel look for these files on the disk
+  (`FindMissingCompanions`, `Assets/Meta/Validation.h`) and give the model a `REF001` for each that is gone, before anything is
+  built. The failed build of the same model then has no row of its own for that file.
 - **Where it was.** For a reference by id the message names the place that the asset's tombstone keeps, and beside it the
   path that the reference holds when that is another one: a move rewrites no reference. With no tombstone the path in the
   reference is all there is, and the message says that it comes from there.

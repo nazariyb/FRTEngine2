@@ -53,6 +53,7 @@
 #include "Assets/Meta/Lifecycle.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/Validation.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/RecordBuildPlan.h"
@@ -647,7 +648,7 @@ int32 RunStatus (CCommandletContext& Context)
 	using SProblemKey = std::tuple<FString, uint8, uint8>;
 	std::map<SProblemKey, uint32> byCode;
 	SProblemCounts counts;
-	view.ForEachProblem([&] (FStringView, assets::EProblemSource Source, const SDiagnostic& Diagnostic)
+	const auto addProblem = [&] (FStringView, assets::EProblemSource Source, const SDiagnostic& Diagnostic)
 	{
 		++byCode[SProblemKey(
 			Diagnostic.Code != 0u ? FormatDiagnosticCode(Diagnostic.Code) : FString("-"),
@@ -658,7 +659,15 @@ int32 RunStatus (CCommandletContext& Context)
 			case ESeverity::Warning: ++counts.Warnings; break;
 			case ESeverity::Info: ++counts.Infos; break;
 		}
-	});
+	};
+	view.ForEachProblem(addProblem);
+	// A file that an asset needs and no reference names is asked about here: the registry's REF001 is of references alone.
+	std::vector<SDiagnostic> missing;
+	assets::FindMissingCompanions(view, *run.Mounts, missing);
+	for (const SDiagnostic& problem : missing)
+	{
+		addProblem(problem.Subject, assets::EProblemSource::Registry, problem);
+	}
 	// MIG001 (the gate on, the root behind) is the lifecycle's: one more problem by code, so it is counted, listed and
 	// sent as every other is.
 	if (Context.MigrationGap.has_value())

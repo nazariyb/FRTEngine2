@@ -44,6 +44,7 @@
 #include "Reflect/DataTreeYaml.h"
 #include "Reflect/ReflectedAccess.h"
 #include "Reflect/TypeRegistry.h"
+#include "Text/Uri.h"
 #include "Unicode/DisplayText.h"
 
 
@@ -387,8 +388,13 @@ public:
 		{
 			return;
 		}
-		Read(Entry);
 		BrokenReference_D& reference = Entry.Reference;
+		if (const FStringView file = GetMissingCompanion(Entry.Problem); !file.IsEmpty())
+		{
+			reference.Text = FString(file);   // it is brought back, not named anew: nothing else would do
+			return;
+		}
+		Read(Entry);
 		bool bSeveral = false;
 		const SDependencyView* const edge = FindEdge(code, Entry.Problem.FieldPath, bSeveral);
 		if (bSeveral)
@@ -1300,6 +1306,7 @@ SValidateOptions MakeProblemListOptions (
 	SValidateOptions options;
 	options.Mounts = &Registry.GetMounts();
 	options.Rules = &Registry.GetRules();
+	options.bScanComplete = Registry.IsInitialScanComplete();
 	if (const CAssetRepairs* repairs = Registry.GetRepairs(); repairs != nullptr)
 	{
 		for (const SMount& mount : options.Mounts->GetMounts())
@@ -1655,10 +1662,26 @@ std::vector<SProblemEntry> ListBuildProblems (
 		return entries;
 	}
 	std::multimap<FStringView, const SDiagnostic*> listed;   // by subject
+	std::multimap<FStringView, FStringView> missing;         // by asset: the names of the files that it needs and that are gone
 	for (const SProblemEntry& entry : Listed)
 	{
 		listed.emplace(entry.Problem.Subject, &entry.Problem);
+		if (const FStringView file = GetMissingCompanion(entry.Problem); !file.IsEmpty())
+		{
+			missing.emplace(entry.Asset, GetMountPathLeaf(file));
+		}
 	}
+	// A build that stopped at such a file says once more, and with less, what the line about the file says.
+	const auto isAboutMissing = [&] (const SDiagnostic& Problem)
+	{
+		const auto [begin, end] = missing.equal_range(FindAsset(View, Problem.Subject));
+		const std::optional<FString> plain = begin != end ? text::DecodeUriEscapes(Problem.Message) : std::nullopt;   // it has the name as the file writes it
+		return std::any_of(begin, end, [&] (const auto& File)
+		{
+			return Problem.Message.View().Contains(File.second)
+				|| (plain.has_value() && plain->View().Contains(File.second));
+		});
+	};
 	for (const SDiagnostic& problem : Problems)
 	{
 		const auto [begin, end] = listed.equal_range(problem.Subject);
@@ -1666,7 +1689,7 @@ std::vector<SProblemEntry> ListBuildProblems (
 		{
 			return Known.second->Code == problem.Code && Known.second->Message == problem.Message;
 		});
-		if (!bListed)
+		if (!bListed && !isAboutMissing(problem))
 		{
 			entries.push_back(MakeEntry(View, problem));
 			entries.back().Origin = ProblemOrigin_E::Build;

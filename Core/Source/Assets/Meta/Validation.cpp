@@ -37,6 +37,7 @@
 #include "Reflect/DataTree.h"
 #include "Reflect/DataTreeArchive.h"
 #include "Reflect/DataTreeYaml.h"
+#include "Text/Uri.h"
 
 
 namespace frt::assets
@@ -97,6 +98,10 @@ constexpr FStringLiteral ModelMaterialsStep = "model-materials";
 	ParseMeta(*bytes, parsed);
 	return parsed.State == EMetaParseState::Ok ? std::optional(std::move(parsed.Meta)) : std::nullopt;
 }
+
+// What the message of a missing companion says before the file's path and behind it.
+constexpr FStringLiteral kNeeds = "it needs ";
+constexpr FStringLiteral kWhichIsGone = ", which is not there";
 
 // A meta's source, any other path itself: a meta and its asset are one subject for the paths a run is limited to.
 [[nodiscard]] FStringView GetAssetOf (FStringView Path) noexcept
@@ -189,6 +194,7 @@ public:
 		CheckRuleFiles();
 		CheckTracking(pairs);
 		const std::vector<const SMount*> roots = GetRoots();
+		CheckCompanions();
 		CheckMigrations(roots);
 		CheckIdLedgers(roots);
 		CheckFormerNames();
@@ -206,8 +212,9 @@ public:
 		{
 			FString key = FString::Format("{:08x}\x1F{}\x1F{}", problem.Code, problem.Subject, problem.FieldPath);
 			// No code, or DATA010: what tells two problems apart is their message (two validators, or one reporting two things
-			// about one field, report on one subject).
-			if (problem.Code == 0u || problem.Code == Data010)
+			// about one field, report on one subject). So it is with the files that one asset misses, which no field names.
+			if (problem.Code == 0u || problem.Code == Data010
+				|| (problem.Code == kRef001 && problem.FieldPath.IsEmpty()))
 			{
 				key += '\x1F';
 				key += problem.Message;
@@ -543,6 +550,27 @@ private:
 					"a {} is expected in {} (PrimaryAssetTypes, {}): move the file there, or "
 					"add its folder to Directories",
 					GetTypeName(asset.Type), missed->Directories, missed->Source));
+		}
+	}
+
+	// ---- REF001: what an asset needs beside its own file ----
+
+	// In a run limited to paths also where the missing file is one of them: whoever deletes it names it, not the model.
+	void CheckCompanions ()
+	{
+		if (!Options.bScanComplete)
+		{
+			return;
+		}
+		std::vector<SDiagnostic> missing;
+		FindMissingCompanions(View, Mounts, missing);
+		for (SDiagnostic& problem : missing)
+		{
+			if (IsInMountScope(problem.Subject)
+				&& (IsInPaths(problem.Subject) || IsInPaths(GetMissingCompanion(problem))))
+			{
+				Add(problem.Severity, problem.Code, problem.Subject, std::move(problem.Message), problem.FieldPath);
+			}
 		}
 	}
 
@@ -1365,6 +1393,69 @@ std::optional<MovedOrphan_D> FindMovedOrphan (
 		out.bSameSettings = HasSameSettings(*orphan, *own);
 	}
 	return out;
+}
+
+void FindMissingCompanions (const CRegistryView& View, const CMountTable& Mounts, std::vector<SDiagnostic>& Out)
+{
+	const auto isThere = [&] (FStringView MountPath)
+	{
+		if (View.FindFile(MountPath).has_value())
+		{
+			return true;
+		}
+		const std::optional<std::filesystem::path> path = Mounts.FromMountPath(MountPath);
+		return !path.has_value() || platform::Stat(*path).has_value();
+	};
+	const auto add = [&] (SRecordId Record, FStringView MountPath, FStringView FieldPath)
+	{
+		SAssetData asset;
+		if (View.GetRecord(Record, asset))
+		{
+			SDiagnostic& problem = Out.emplace_back();
+			problem.Severity = ESeverity::Warning;
+			problem.Code = kRef001;
+			problem.Subject = asset.MountPath;
+			problem.FieldPath = FString(FieldPath);
+			problem.Message = FString::Format("{}{}{}", kNeeds, MountPath, kWhichIsGone);
+		}
+	};
+	std::map<FString, std::vector<FStringView>> spellings;   // by the name without its escapes
+	View.ForEachRecord([&] (SRecordId Record)
+	{
+		spellings.clear();
+		View.ForEachCompanion(Record, [&] (FStringView MountPath)
+		{
+			spellings[frt::text::DecodeUriEscapes(MountPath).value_or(FString(MountPath))].push_back(MountPath);
+		});
+		for (const auto& [name, files] : spellings)
+		{
+			if (std::ranges::none_of(files, isThere))
+			{
+				const auto plain = std::ranges::find(files, name.View());
+				add(Record, plain != files.end() ? *plain : files.front(), {});
+			}
+		}
+		if (!View.GetImporterName(Record).Equals<ESearchCase::IgnoreCaseAscii>("Model.Gltf"))
+		{
+			return;   // what others read by path they report themselves
+		}
+		constexpr EDepFlags kByPath = EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared;
+		View.ForEachDependency(Record, kByPath | EDepFlags::Unresolved, EDepFlags {}, [&] (const SDependencyView& Edge)
+		{
+			if (!Edge.bAmbiguous && !isThere(Edge.TargetPath))
+			{
+				add(Record, Edge.TargetPath, Edge.FieldPath);
+			}
+		});
+	});
+}
+
+FStringView GetMissingCompanion (const SDiagnostic& Problem)
+{
+	const FStringView message = Problem.Message;
+	return Problem.Code == kRef001 && message.StartsWith(kNeeds) && message.EndsWith(kWhichIsGone)
+		? message.RightChop(FStringView(kNeeds).Len()).LeftChop(FStringView(kWhichIsGone).Len())
+		: FStringView();
 }
 
 SValidationCounts CountValidation (std::span<const SDiagnostic> Problems) noexcept
