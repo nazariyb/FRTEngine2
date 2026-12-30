@@ -275,6 +275,12 @@ FString OpWatch_T::PutBackAtEnd (const std::vector<bool>& Done, bool bLookedThen
 	return BringBackAtRest(true);
 }
 
+std::vector<size_t> OpWatch_T::FindStashed (const std::vector<bool>& Done)
+{
+	TakeNotes(Done);
+	return FindPutAway(FindMissing());
+}
+
 // Of an earlier run, whose journal says which steps were done; it may have lost that, and then every Move may be done.
 void OpWatch_T::TakeNotes (const std::vector<bool>& Done)
 {
@@ -766,11 +772,9 @@ void OpWatch_T::PutBackLost (Seen_D& Seen, uint64 BeganMs, bool bAtRest)
 	}
 }
 
-size_t OpWatch_T::BringBack (const std::vector<size_t>& Lost)
+std::vector<size_t> OpWatch_T::FindPutAway (const std::vector<size_t>& Lost) const
 {
-	size_t count = 0u;
-	PutAway.clear();
-	Gone.clear();
+	std::vector<size_t> putAway;
 	for (size_t begin = 0u; begin < Lost.size();)
 	{
 		IVcsProvider* const provider = Steps[Lost[begin]].Provider;
@@ -801,26 +805,38 @@ size_t OpWatch_T::BringBack (const std::vector<size_t>& Lost)
 		held.resize(files.size(), false);
 		for (size_t at = begin; at < end; ++at)
 		{
-			const size_t step = Lost[at];
 			const size_t file = 2u * (at - begin);
 			if (held[file] || held[file + 1u])
 			{
-				PutAway.push_back(step);
-			}
-			else if (States[step].bStays || !GiveBack(step))
-			{
-				Gone.push_back(step);
-			}
-			else
-			{
-				++count;
-				if (std::ranges::find(PutBack, step) == PutBack.end())
-				{
-					PutBack.push_back(step);
-				}
+				putAway.push_back(Lost[at]);
 			}
 		}
 		begin = end;
+	}
+	return putAway;
+}
+
+size_t OpWatch_T::BringBack (const std::vector<size_t>& Lost)
+{
+	size_t count = 0u;
+	PutAway = FindPutAway(Lost);
+	Gone.clear();
+	for (const size_t step : Lost)
+	{
+		if (std::ranges::binary_search(PutAway, step))
+		{
+			continue;
+		}
+		if (States[step].bStays || !GiveBack(step))
+		{
+			Gone.push_back(step);
+			continue;
+		}
+		++count;
+		if (std::ranges::find(PutBack, step) == PutBack.end())
+		{
+			PutBack.push_back(step);
+		}
 	}
 	return count;
 }

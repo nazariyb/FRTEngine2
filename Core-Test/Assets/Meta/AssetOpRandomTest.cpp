@@ -384,7 +384,18 @@ private:
 			Done(Out, step, false);
 			return;
 		}
-		Leave(Out, step, target);
+		if (bReplay && held == nullptr && std::ranges::any_of(Steps, [&] (const SAssetOpStep& Other)
+			{
+				return Other.Kind == EAssetOpStep::Move && Other.ToPath == target
+					&& Out.Results[GetKey(Other)] == AssetStepResult_E::Skipped;
+			}))
+		{
+			Out.Results[GetKey(step)] = AssetStepResult_E::Skipped;   // the Move has named it
+		}
+		else
+		{
+			Leave(Out, step, target);
+		}
 		if (!bReplay && !Out.bChanged)
 		{
 			Out.bAborted = true;
@@ -440,7 +451,7 @@ private:
 			}
 			else if (from == nullptr && bReplay)
 			{
-				Out.Results[GetKey(step)] = AssetStepResult_E::Skipped;   // somebody deleted it: nothing to tell of
+				Leave(Out, step, step.Path);   // somebody deleted it
 			}
 			else if (from == nullptr)
 			{
@@ -1287,7 +1298,18 @@ private:
 			? named.empty() || !std::ranges::includes(Outcome.Named, named, SStringLess())
 			: named != Outcome.Named)
 		{
-			Fail("the report does not name the files that the rules left alone");
+			const auto list = [] (const FNames& Names)
+			{
+				FString text;
+				for (const FString& name : Names)
+				{
+					text.AppendFormat("{}{}", text.IsEmpty() ? "" : ", ", name);
+				}
+				return text;
+			};
+			Fail(FString::Format(
+				"the report names other files ({}) than those that the rules left alone ({})", list(named),
+				list(Outcome.Named)));
 		}
 		Reported.insert(named.begin(), named.end());
 	}

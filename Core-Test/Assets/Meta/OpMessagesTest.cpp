@@ -494,6 +494,74 @@ TEST(OpMessagesTest, AnEndedOperationSaysWhatBecameOfItsFiles)
 	}
 }
 
+// What a stash holds would be left out by a retry, and come back beside the moved files with the next pop.
+TEST(OpMessagesTest, WhoRetriesIsSentToTheStashFirstAndToldWhatWasLeft)
+{
+	FileWorld_T world("Схованка");
+	world.WriteProject();
+	world.Open();
+	TakeTheFirstAway(world);
+	FString taken;
+	FString bytes;
+	world.Tree.Vcs.SetBetweenMoves([&] (size_t File)
+	{
+		if (File == 3u)
+		{
+			taken = GetMoves(world).front().Files[1];
+			bytes = platform::ReadFileText(taken.ToPath()).value_or(FString());
+			platform::RemoveFile(taken.ToPath());
+			world.Tree.Vcs.SetPutAway({ &taken, 1u });
+			world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 2u, 60000u });
+		}
+	});
+	const AssetCommandOutcome_D moved = world.Run(MakeCommand(AssetCommandKind_E::Move, { OfPath(kFrom, kTo) }));
+	world.Tree.Vcs.SetBetweenMoves(nullptr);
+	EXPECT_EQ(
+		moved.Text,
+		"Recording changed files while they were being moved. 2 of 6 files are in Каміння, 1 is in Recording's stash. Take "
+		"the files out of the stash first (git stash pop). \"Retry\" in the Asset problems panel goes on with what is there "
+		"now, \"Abandon\" ends it where it stands and puts back files that got lost on the way");
+	const std::vector<SProblemEntry> lines = ListUnfinishedOperations(*world.Registry->GetRepairs());
+	ASSERT_EQ(lines.size(), 1u);
+	EXPECT_TRUE(lines[0].Problem.Message.Contains(
+		"1 is in Recording's stash. Take the files out of the stash first (git stash pop). \"Retry\" goes on"))
+		<< lines[0].Problem.Message.CStr();
+
+	const AssetCommandOutcome_D refused =
+		world.Run(MakeCommand(AssetCommandKind_E::RetryOperation, { OfPath("/Project") }));
+	EXPECT_EQ(refused.State, AssetCommandState_E::NotApplied);
+	EXPECT_EQ(
+		refused.Text,
+		"1 of 6 files is in Recording's stash: take it out first (git stash pop), then retry. \"Retry\" in the Asset "
+		"problems panel goes on with what is there now, \"Abandon\" ends it where it stands and puts back files that got "
+		"lost on the way");
+	EXPECT_EQ(CountFilesIn(world, kTo), 2u);
+	EXPECT_EQ(CountFilesIn(world, kFrom), 3u);
+
+	// It is out again, and meanwhile somebody has deleted a file that had not moved yet.
+	ASSERT_TRUE(platform::WriteFileAtomic(taken.ToPath(), bytes));
+	world.Tree.Vcs.SetPutAway({});
+	FString deleted;
+	for (const auto& [path, content] : world.Capture())
+	{
+		if (path.View().StartsWith(kFrom) && !path.View().EndsWith('/'))
+		{
+			deleted = path;
+		}
+	}
+	ASSERT_TRUE(platform::RemoveFile(world.Tree.Abs(deleted)));
+	const AssetCommandOutcome_D retried =
+		world.Run(MakeCommand(AssetCommandKind_E::RetryOperation, { OfPath("/Project") }));
+	EXPECT_EQ(retried.State, AssetCommandState_E::Applied) << FileWorld_T::Describe(retried).CStr();
+	EXPECT_EQ(retried.Text, "Finished the operation in /Project: 1 file was left as it is.");
+	EXPECT_EQ(
+		std::ranges::count(
+			retried.Problems, FString::Format("'{}' was left as it is: it is gone", deleted), &SDiagnostic::Message),
+		1)
+		<< FileWorld_T::Describe(retried).CStr();
+	EXPECT_EQ(CountFilesIn(world, kTo), 5u);
+}
+
 TEST(OpMessagesTest, ARetryThatIsStoppedAgainSaysTheSame)
 {
 	FileWorld_T world("Знову");

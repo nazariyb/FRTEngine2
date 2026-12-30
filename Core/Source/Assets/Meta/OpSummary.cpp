@@ -1,5 +1,6 @@
 #include "Assets/Meta/OpSummary.h"
 
+#include <algorithm>
 #include <optional>
 #include <utility>
 
@@ -201,7 +202,7 @@ FString DescribeOpAsCommand (const SAssetOp& Op)
 
 FString DescribeWaitingOp (const SAssetOp& Op, FStringView Why)
 {
-	return FString::Format("{} is not finished: {}. {}", DescribeOpAtStart(Op), Why, kWaysOn);
+	return FString::Format("{} is not finished: {}. {}{}", DescribeOpAtStart(Op), Why, GetStashAdvice(Why), kWaysOn);
 }
 
 FString DescribeWaitingOpInPanel (const SAssetOp& Op, FStringView Why)
@@ -216,9 +217,9 @@ FString DescribeWaitingOpInPanel (const SAssetOp& Op, FStringView Why)
 			? FString::Format("{} got in the way of {}", Why.SplitFirst(kStillChanging).Left, what)
 		: FString::Format("Files of {} are {}", what, Why.Contains(" are gone") ? "gone" : "back");
 	return FString::Format(
-		"{}. {} is not finished: {}. \"Retry\" goes on with what is there now, \"Abandon\" ends it where it stands and puts back "
+		"{}. {} is not finished: {}. {}\"Retry\" goes on with what is there now, \"Abandon\" ends it where it stands and puts back "
 		"files that got lost on the way",
-		row, DescribeOpAtStart(Op), Why);
+		row, DescribeOpAtStart(Op), Why, GetStashAdvice(Why));
 }
 
 FString DescribeStoppedOp (const SAssetOp& Op, const VcsStop_D& Stop)
@@ -259,6 +260,32 @@ FString DescribeStoppedOp (const SAssetOp& Op, const VcsStop_D& Stop)
 	return text;
 }
 
+FString DescribeStashedOp (const SAssetOp& Op, FStringView Vcs, const std::vector<size_t>& Steps)
+{
+	const OpSummary_D summary = Summarize(Op);
+	const auto counted = static_cast<size_t>(std::ranges::count_if(
+		Steps, [&Op, &summary] (size_t Step) { return IsCounted(summary.Kind, Op.Steps[Step].Kind); }));
+	// Of a move only what it has written may be there: files that its number does not count.
+	const FString files =
+		counted != 0u ? FString::Format("{} of {}", counted, CountFiles(summary.Files)) : CountFiles(Steps.size());
+	const bool bOne = (counted != 0u ? counted : Steps.size()) == 1u;
+	return FString::Format(
+		"{} {} in {}'s stash: take {} out first (git stash pop), then retry", files, bOne ? "is" : "are", Vcs,
+		bOne ? "it" : "them");
+}
+
+FStringView GetStashAdvice (FStringView Why)
+{
+	return Why.Contains("'s stash") && !Why.Contains("git stash pop")
+		? FStringView("Take the files out of the stash first (git stash pop). ")
+		: FStringView();
+}
+
+FString DescribeLeftFiles (size_t Files)
+{
+	return Files == 1u ? FString("1 file was left as it is") : FString::Format("{} files were left as they are", Files);
+}
+
 FString DescribePutBack (size_t Files)
 {
 	return Files == 1u
@@ -277,7 +304,7 @@ std::vector<SDiagnostic> ListStoppedOp (const SAssetWriteReport& Report)
 		problem.Message = std::move(Message);
 	};
 	add(ESeverity::Error, Report.WhyUnfinished);
-	add(ESeverity::Info, FString(kWaysOn));
+	add(ESeverity::Info, FString::Format("{}{}", GetStashAdvice(Report.WhyUnfinished), kWaysOn));
 	const std::pair<const std::vector<FString>&, FStringView> lists[] = {
 		{ Report.PutBack, "it had been removed, and was put back" },
 		{ Report.PutAway, "it is in the stash" },

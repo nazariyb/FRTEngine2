@@ -1943,6 +1943,13 @@ uint32 GetStartWaitMs () noexcept
 	return CAssetWriter::kStartWaitMs - std::min(CAssetWriter::kStartWaitMs, gStartWaitedMs.load());
 }
 
+// An interrupted op that a start has finished.
+[[nodiscard]] FString DescribeFinishedOp (const SAssetOp& Op, const SAssetWriteReport& Report)
+{
+	const FString op = DescribeOpAsCommand(Op);
+	return Report.Whys.empty() ? op : FString::Format("{}: {}", op, DescribeLeftFiles(Report.Whys.size()));
+}
+
 void AddFinishedByClaim (const std::filesystem::path& Root, FString What)
 {
 	const std::lock_guard lock(gFinishedByClaimMutex);
@@ -3567,7 +3574,7 @@ void CAssetRepairs::Start ()
 		gStartWaitedMs += report.WaitedMs;
 		if (bFinished && !report.bStoppedByVcs)
 		{
-			impl.FinishedAtStart.push_back(DescribeOpAsCommand(unfinished->Op));
+			impl.FinishedAtStart.push_back(DescribeFinishedOp(unfinished->Op, report));
 			log::Info(
 				log::Assets, "finished an operation a previous run left unfinished ({})",
 				FString::FromPath(writer->GetJournalPath()));
@@ -4299,7 +4306,7 @@ SOwnership TakeOwnership (
 	if (bFinished && !report.bStoppedByVcs)
 	{
 		out.bRolledForward = true;
-		AddFinishedByClaim(Root, DescribeOpAsCommand(unfinished->Op));
+		AddFinishedByClaim(Root, DescribeFinishedOp(unfinished->Op, report));
 		log::Info(
 			log::Assets, "finished an operation a previous run left unfinished: {} ({})", DescribeOp(unfinished->Op),
 			FString::FromPath(writer.GetJournalPath()));

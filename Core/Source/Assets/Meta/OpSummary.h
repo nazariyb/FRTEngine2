@@ -45,6 +45,16 @@ struct VcsStop_D
 // Why Op waits then: "Git changed files while they were being moved. 149 of 400 files are in RockX, 5 that Git had removed were
 // put back".
 [[nodiscard]] FRT_CORE_API FString DescribeStoppedOp (const SAssetOp& Op, const VcsStop_D& Stop);
+// Why nobody goes on with Op while its VCS has the files of Steps put away: "150 of 400 files are in Git's stash: take them out
+// first (git stash pop), then retry".
+[[nodiscard]] FRT_CORE_API FString DescribeStashedOp (
+	const SAssetOp& Op,
+	FStringView Vcs,
+	const std::vector<size_t>& Steps);
+// What to do before all else about an op that waits for Why, with a space behind it. Empty: nothing.
+[[nodiscard]] FRT_CORE_API FStringView GetStashAdvice (FStringView Why);
+// "3 files were left as they are".
+[[nodiscard]] FRT_CORE_API FString DescribeLeftFiles (size_t Files);
 // "12 files that were gone were put back".
 [[nodiscard]] FRT_CORE_API FString DescribePutBack (size_t Files);
 // What to tell whoever gave the command of an op that waits for a person (bAsksPerson): why, what the two ways on are, and

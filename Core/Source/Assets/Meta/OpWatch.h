@@ -115,6 +115,9 @@ public:
 	// The lists of steps name what came back and what stays missing.
 	// Not empty as well when such a command does not come to an end. A lock that stays is none: a git that crashed leaves one.
 	[[nodiscard]] FString PutBackAtEnd (const std::vector<bool>& Done, bool bLooked);
+	// Of an operation that somebody wants to go on with, by what the journal has of it (Done): the steps whose file is at none of
+	// its places, and is put away by the VCS.
+	[[nodiscard]] std::vector<size_t> FindStashed (const std::vector<bool>& Done);
 	// Looks at the files as they are, and gives a second name to those that an earlier run has moved. Before the first step.
 	void Begin (bool bReplay);
 	// Whether the operation may go on with Step, a Move with its second name. Waits while the VCS is at work; false once the
@@ -203,6 +206,8 @@ private:
 	// The steps whose file is not where the operation, or an earlier run of it, may have left it.
 	[[nodiscard]] std::vector<size_t> FindMissing () const;
 	[[nodiscard]] bool HasLastBytes (size_t Step) const;
+	// Those of Lost, which are in order, whose file the VCS has put away.
+	[[nodiscard]] std::vector<size_t> FindPutAway (const std::vector<size_t>& Lost) const;
 	// How many of them have their place again.
 	[[nodiscard]] size_t BringBack (const std::vector<size_t>& Lost);
 	[[nodiscard]] bool GiveBack (size_t Step);

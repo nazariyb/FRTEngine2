@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -184,6 +185,20 @@ public:
 		return Looks;
 	}
 
+	virtual assets::SVcsResult FindPutAway (
+		std::span<const assets::VcsMissing_D> Files,
+		std::chrono::system_clock::time_point,
+		std::vector<bool>& Out) override
+	{
+		const std::lock_guard lock(Mutex);
+		Out.clear();
+		for (const assets::VcsMissing_D& file : Files)
+		{
+			Out.push_back(PutAway.contains(file.File));
+		}
+		return {};
+	}
+
 	virtual assets::SVcsResult Delete (std::span<const FString> Files) override
 	{
 		std::function<void()> during;
@@ -335,6 +350,14 @@ public:
 		Looks = Look;
 	}
 
+	// The files that its stash holds from now on.
+	void SetPutAway (std::span<const FString> Files)
+	{
+		const std::lock_guard lock(Mutex);
+		PutAway.clear();
+		PutAway.insert(Files.begin(), Files.end());
+	}
+
 	// Runs once, inside the next Delete, before it does or refuses anything, outside the provider's lock.
 	void SetDuringNextDelete (std::function<void()> During)
 	{
@@ -400,6 +423,7 @@ private:
 	std::vector<SCall> Calls;
 	TStringMap<assets::SVcsResult> Refusals;
 	FStringSet Committed;
+	FStringSet PutAway;
 	TStringMap<assets::SVcsStatus> Statuses;
 	std::vector<FString> Staged;
 	std::function<void()> DuringNextCheckOut;

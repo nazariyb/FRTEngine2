@@ -2353,6 +2353,11 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 				else
 				{
 					AddWarnings(*ticket, Outcome);
+					if (const size_t left = Outcome.Report.Whys.size();
+						left != 0u && Outcome.State == AssetOpState_E::Applied)
+					{
+						ticket->Remark += FString::Format(": {}", DescribeLeftFiles(left));
+					}
 					if (Outcome.State == AssetOpState_E::Abandoned && !Outcome.Report.PutBack.empty())
 					{
 						ticket->Remark += FString::Format(" {}.", DescribePutBack(Outcome.Report.PutBack.size()));
@@ -2434,7 +2439,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		if (Outcome.State == AssetOpState_E::Unfinished)
 		{
 			Ticket.Remark = Ticket.bAsksPerson
-				? FString::Format(". {}", kWaysOn)
+				? FString::Format(". {}{}", GetStashAdvice(Outcome.Report.WhyUnfinished), kWaysOn)
 				: FString::Format(". It stopped halfway: choose {}", kWayOut);
 		}
 	}

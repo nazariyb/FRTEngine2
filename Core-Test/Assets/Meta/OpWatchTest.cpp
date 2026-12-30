@@ -611,11 +611,11 @@ TEST_F(OpWatchTest_T, WhatSomebodyTakesAwayFromAnOperationThatWaitsStaysAway)
 		EXPECT_STREQ(Where().CStr(), "--------");
 		SOpJournalEntry left;
 		FString error;
+		Provider.PutAway.clear();   // the stash is dropped
 		EXPECT_TRUE(bRetry ? restarted.RollForward(later, &error) : restarted.Abandon(left, later, &error))
 			<< error.CStr();
 		EXPECT_STREQ(Where().CStr(), "--------");
 
-		Provider.PutAway.clear();
 		for (uint32 file = 0u; file < kFiles; ++file)
 		{
 			Tree->Write(GetPath("Bulk", file), GetText(file));
@@ -634,26 +634,29 @@ TEST_F(OpWatchTest_T, WhatARetryHasMovedIsLookedForAgainWhenItsProcessEnds)
 	};
 	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
 	Provider.OnFile = nullptr;
-	for (uint32 file = 4u; file < kFiles; ++file)
+	for (uint32 file = 0u; file < kFiles; ++file)
 	{
-		Tree->Write(GetPath("Bulk", file), GetText(file));
-		Provider.PutAway.erase(FString::FromPath(Tree->Abs(GetPath("Bulk", file))));
+		if (file != 3u)
+		{
+			Tree->Write(GetPath(file < 3u ? "BulkA" : "Bulk", file), GetText(file));
+		}
 	}
+	Provider.PutAway.clear();
 
 	// A command took the sixth away, and the process that had moved it ended before it could look.
 	Tree->Writer->SetStopAfterStepForTest(6u, [&] { Take("BulkA", 5u, false); });
 	SAssetWriteReport retried;
 	FString error;
 	EXPECT_FALSE(Tree->Writer->RollForward(retried, &error));
-	ASSERT_STREQ(Where().CStr(), "---NN-OO");
+	ASSERT_STREQ(Where().CStr(), "NNNNN-OO");
 	std::unique_ptr<CAssetWriter> restarted = Tree->MakeWriter(true, &Provider);
 	SAssetWriteReport started;
 	EXPECT_FALSE(restarted->FinishByItself(started, &error));
 	EXPECT_TRUE(started.bAsksPerson);
-	EXPECT_STREQ(Where().CStr(), "---NN-OO") << "a start changes nothing";
+	EXPECT_STREQ(Where().CStr(), "NNNNN-OO") << "a start changes nothing";
 	SOpJournalEntry left;
 	EXPECT_TRUE(restarted->Abandon(left, started, &error)) << error.CStr();
-	EXPECT_STREQ(Where().CStr(), "---NNNOO");
+	EXPECT_STREQ(Where().CStr(), "NNNNNNOO");
 }
 
 TEST_F(OpWatchTest_T, AnOperationThatNobodyGoesOnWithKeepsTheLastNameOfAFile)
@@ -1661,4 +1664,43 @@ TEST_F(OpWatchTest_T, NewMetasThatACommandTakesLeaveNothingToDecide)
 			Run(MakeOp({ WriteStep(FString::Format("/Project/n{}.txt", bReplay ? 1 : 0), "n") })).Error,
 			EVcsError::None);
 	}
+}
+
+// What the stash holds would be left out of a move that goes on, and come back at its old place afterwards.
+TEST_F(OpWatchTest_T, ARetryIsRefusedWhileTheStashHoldsFilesOfTheMove)
+{
+	Provider.OnFile = [&] (size_t File)
+	{
+		if (File == 4u)
+		{
+			Provider.Play(VcsActivity_E::Rewriting, 5u, [&] { Stash(3u); });
+		}
+	};
+	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+	ASSERT_STREQ(Where().CStr(), "---N----");
+	Provider.OnFile = nullptr;
+	Tree->Writer = Tree->MakeWriter(true, &Provider);
+	SAssetWriteReport retried;
+	FString error;
+	EXPECT_FALSE(Tree->Writer->RollForward(retried, &error));
+	EXPECT_EQ(error, "7 of 8 files are in Git's stash: take them out first (git stash pop), then retry");
+	EXPECT_TRUE(retried.bLeftUnfinished);
+	EXPECT_TRUE(retried.bAsksPerson);
+	EXPECT_STREQ(Where().CStr(), "---N----");
+
+	// The person has taken out what he wanted, and dropped the stash with the rest.
+	Provider.PutAway.clear();
+	for (const uint32 file : { 0u, 1u, 2u })
+	{
+		Tree->Write(GetPath("BulkA", file), GetText(file));
+	}
+	for (const uint32 file : { 4u, 7u })
+	{
+		Tree->Write(GetPath("Bulk", file), GetText(file));
+	}
+	EXPECT_TRUE(Tree->Writer->RollForward(retried, &error)) << error.CStr();
+	EXPECT_STREQ(Where().CStr(), "NNNNN--N");
+	EXPECT_EQ(retried.Changed, (std::vector<FString> { "/Project/Bulk/5.txt", "/Project/Bulk/6.txt" }));
+	ASSERT_EQ(retried.Whys.size(), 2u);
+	EXPECT_EQ(retried.Whys[0], "'/Project/Bulk/5.txt' was left as it is: it is gone");
 }

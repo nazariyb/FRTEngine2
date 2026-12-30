@@ -114,6 +114,9 @@ class CNoneVcsProvider;
 class OwnPaths_T;
 
 
+struct WatchedStep_D;
+
+
 struct SAssetWriterDesc
 {
 	const CMountTable* Mounts = nullptr;
@@ -132,8 +135,7 @@ enum class AssetStepResult_E : uint8
 	NotRun,   // the op ended before it
 	Ran,
 	AlreadySo,   // nothing to do: its bytes were there, the file was moved, copied or gone already
-	// Left as it was, with a warning (SAssetWriteReport::Changed). Not in Changed: a folder that still holds something, and a
-	// file that a replay was to move and somebody has deleted since.
+	// Left as it was, with a warning (SAssetWriteReport::Changed). Not in Changed: a folder that still holds something.
 	Skipped
 };
 
@@ -202,7 +204,8 @@ public:
 	// False when one could not be finished (it stays in the log, and OutError says why, as WhyUnfinished does), or without the
 	// writer lock: a read-only process or a guest reports an unfinished journal and never rolls it forward. A step whose file
 	// is gone by now (deleted meanwhile) is skipped with a warning: no replay can bring it back, and the lifecycle reconciles
-	// what is on disk. So is a WriteFile whose target no longer holds its Prior, or a created meta's whose source is gone
+	// what is on disk. False as well, with nothing changed, while the VCS has files of the op put away (OutReport.PutAway): what
+	// a stash holds would be left out, and come back at its old place afterwards. Skipped is also a WriteFile whose target no longer holds its Prior, or a created meta's whose source is gone
 	// (bStale): a meta a pull or a teammate put there after the crash is theirs. The op is finished all the same.
 	bool RollForward (FString* OutError = nullptr);
 	bool RollForward (SAssetWriteReport& OutReport, FString* OutError = nullptr);
@@ -307,6 +310,7 @@ private:
 	[[nodiscard]] SVcsResult StopForVcs (SPlan& Plan, bool bReplay, bool bMayWait, SAssetWriteReport& Report);
 	// Of an unfinished op that is not gone on with: puts back what it had moved and the VCS took away without having it. Done:
 	// as the log has it, by step. Not empty: why a file of it is still gone.
+	[[nodiscard]] std::vector<WatchedStep_D> ListWatched (const SAssetOp& Op) const;
 	[[nodiscard]] FString PutBackAtEnd (const SOpJournalContents& Contents, SAssetWriteReport& OutReport) const;
 	[[nodiscard]] SVcsResult ExecuteMovesOrTrashes (
 		SPlan& Plan,
@@ -315,6 +319,7 @@ private:
 		bool bReplay,
 		SAssetWriteReport& Report);
 	[[nodiscard]] static bool IsMoveDone (SPlan& Plan, size_t Index);
+	[[nodiscard]] static bool IsLeftByItsMove (const SPlan& Plan, const FString& Path, const SAssetWriteReport& Report);
 	[[nodiscard]] static FString GetUntakenReason (const SPlan& Plan, size_t Index, const SAssetWriteReport& Report);
 	static void SetRanIfThere (
 		SPlan& Plan,
