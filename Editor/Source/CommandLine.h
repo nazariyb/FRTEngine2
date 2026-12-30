@@ -46,6 +46,8 @@ public:
 	// Empty: there is nothing to say, and Draw draws nothing.
 	[[nodiscard]] const FString& GetText () const noexcept { return Text; }
 	[[nodiscard]] bool IsRefused () const noexcept { return !Text.IsEmpty() && Status.bRefused && !bPreparing; }
+	// What it tells of is done, and has left files that are not as they should be. It stays and has "Details", as a refusal.
+	[[nodiscard]] bool IsWarning () const noexcept { return !Text.IsEmpty() && Status.bWarns && !bPreparing; }
 	// On the line where the cursor is, Width pixels at most: the text, cut where it does not fit, and what can be done about
 	// it. Commands: Update's.
 	void Draw (assets::AssetCommands_T* Commands, float Width);

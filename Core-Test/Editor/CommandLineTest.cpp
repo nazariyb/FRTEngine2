@@ -271,6 +271,65 @@ TEST(CommandLineTest, WhatTheStartFinishedStaysUntilItIsDismissed)
 	EXPECT_TRUE(at(1000.0).IsEmpty());
 }
 
+TEST(CommandLineTest, AnOperationThatWasEndedHalfwayStaysAsAWarningWithItsDetails)
+{
+	test::files::FileWorld_T world("Рядок застерігає");
+	world.WriteProject();
+	{
+		std::vector<SAssetOpStep> steps;
+		for (const FStringView end : { ".png", ".png.meta" })
+		{
+			const FString from = FString::Format("/Project/Дерево{}", end);
+			steps.push_back(test::meta::FileStep(
+				EAssetOpStep::Move, from, world.Tree.Read(from), FString::Format("/Project/Дуб{}", end)));
+		}
+		const std::unique_ptr<CAssetWriter> writer = world.Tree.MakeWriter(true, &world.Tree.Vcs);
+		writer->SetStopAfterStepForTest(1u);
+		SAssetWriteReport report;
+		(void)writer->Run(test::meta::MakeOp(std::move(steps)), report);
+		ASSERT_TRUE(report.bLeftUnfinished);
+	}
+	// Somebody puts the file back: nobody but a person goes on then.
+	world.Tree.Write("/Project/Дерево.png", world.Tree.Read("/Project/Дуб.png"));
+	world.Open();
+	(void)world.Run(
+		test::files::MakeCommand(AssetCommandKind_E::AbandonOperation, { test::files::OfPath("/Project") }));
+
+	std::vector<editor::EditorDialog_D> asked;
+	editor::CommandLine_T line([&asked] (editor::EditorDialog_D Dialog, editor::DialogQueue_T::Answer_T)
+	{
+		asked.push_back(std::move(Dialog));
+	}, [] {});
+	const auto at = [&] (double Now)
+	{
+		line.Update(world.Commands.get(), false, Now);
+		return line.GetText();
+	};
+	constexpr FStringView kSaid =
+		"Ended: Rename Дерево.png to Дуб.png (2 files). 1 file is both at its old place and at its new one, 1 was not moved.";
+	EXPECT_EQ(at(0.0), kSaid);
+	EXPECT_TRUE(line.IsWarning());
+	EXPECT_FALSE(line.IsRefused());
+	EXPECT_EQ(at(10.0 * editor::CommandLine_T::kSeconds), kSaid);
+
+	test::ImGuiFrames_T frames;
+	ImGuiID details = 0u;
+	const auto draw = [&]
+	{
+		ImGui::Begin("Панель");
+		ImGui::PushID("##CommandLine");
+		details = ImGui::GetID("Details");
+		ImGui::PopID();
+		line.Draw(world.Commands.get(), 800.0f);
+		ImGui::End();
+	};
+	frames.Run(draw, 2u);
+	frames.Activate(details, draw);
+	ASSERT_EQ(asked.size(), 1u);
+	EXPECT_EQ(asked[0].Title, "What is left");
+	EXPECT_FALSE(asked[0].Lines.empty());
+}
+
 TEST(CommandLineTest, WhileTheEditorWaitsItCanBeToldToCloseNow)
 {
 	LineWorld_T world("Закрити зараз");

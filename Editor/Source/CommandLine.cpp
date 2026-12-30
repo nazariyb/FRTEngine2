@@ -93,7 +93,7 @@ void CommandLine_T::Update (const assets::AssetCommands_T* Commands, bool bInFin
 	bFinishing = bInFinishing;
 	bPreparing = !bRunning && (!Preparing.IsEmpty() || !Cancelled.IsEmpty());
 	Text = !bPreparing ? FString() : !Preparing.IsEmpty() ? Preparing : Cancelled;
-	const bool bSaid = Status.Ticket != 0u && (bRunning || Status.bRefused || Now - Since < kSeconds);
+	const bool bSaid = Status.Ticket != 0u && (bRunning || Status.bRefused || Status.bWarns || Now - Since < kSeconds);
 	if (!bPreparing && (Status.bOfStart || bSaid))
 	{
 		Text = bFinishing && bRunning ? FString::Format("Finishing: {}", Status.Text) : Status.Text;
@@ -110,8 +110,8 @@ void CommandLine_T::Draw (assets::AssetCommands_T* Commands, float Width)
 	}
 	const std::pair<const char*, bool> actions[] = {
 		{ "Undo", Status.bCanUndo && !bRunning && !bPreparing },
-		{ "Details", IsRefused() },
-		{ ui::kClearText, IsRefused() || (Status.bOfStart && !bPreparing) },
+		{ "Details", IsRefused() || IsWarning() },
+		{ ui::kClearText, IsRefused() || IsWarning() || (Status.bOfStart && !bPreparing) },
 		{ "Close now", bFinishing && bRunning },
 	};
 	static_assert(std::size(actions) == static_cast<size_t>(LineAction_E::Count));
@@ -126,7 +126,11 @@ void CommandLine_T::Draw (assets::AssetCommands_T* Commands, float Width)
 	ImGui::PushItemFlag(ImGuiItemFlags_NoFocus, true);
 	ImGui::AlignTextToFramePadding();
 	DrawCutText(
-		Text, IsRefused() ? ui::kErrorColor : bRunning || bPreparing ? ui::kPendingColor : kDoneColor,
+		Text,
+		IsRefused() ? ui::kErrorColor
+			: IsWarning() ? ui::kWarningColor
+			: bRunning || bPreparing ? ui::kPendingColor
+			: kDoneColor,
 		std::max(room, ImGui::GetFontSize()));
 	LineAction_E pressed = LineAction_E::Count;
 	for (uint32 i = 0u; i < std::size(actions); ++i)
@@ -152,7 +156,7 @@ void CommandLine_T::Draw (assets::AssetCommands_T* Commands, float Width)
 void CommandLine_T::ShowDetails (const assets::AssetCommands_T& Commands) const
 {
 	EditorDialog_D dialog;
-	dialog.Title = "What was refused";
+	dialog.Title = Status.bWarns ? "What is left" : "What was refused";
 	dialog.Text = Status.Text;
 	const std::vector<SDiagnostic> problems = Commands.GetOutcome(Status.Ticket).Problems;
 	for (const SDiagnostic& problem : problems)
