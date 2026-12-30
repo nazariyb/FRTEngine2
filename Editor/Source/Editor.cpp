@@ -18,6 +18,7 @@
 #include "Window.h"
 #include "WorldScene.h"
 #include "Assets/Meta/AssetCommandRunner.h"
+#include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Vcs/VcsStatusTable.h"
 #include "Engine/AssetStage.h"
@@ -772,7 +773,11 @@ void CEditor::PollGameModule ()
 		NextGamePoll = now + GamePollSeconds;
 		Module.LookForNewerBuild(std::exchange(bPollGameNow, false));
 	}
-	if (Module.TakeNewerBuild())
+	// A reload waits for what the asset repairs have in flight, a person's move too, and that may wait for git. So it comes in
+	// a later frame, rather than with a frame that stands still.
+	assets::CAssetRegistry* const registry = Engine.GetAssetRegistry();
+	const assets::CAssetRepairs* const repairs = registry != nullptr ? registry->GetRepairs() : nullptr;
+	if ((repairs == nullptr || !repairs->IsWorking()) && Module.TakeNewerBuild())
 	{
 		ReloadGame();
 	}
