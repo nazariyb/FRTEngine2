@@ -1258,12 +1258,12 @@ SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayW
 	const IVcsProvider* const provider = watch.GetStoppedBy();
 	const FStringView name = provider != nullptr ? provider->GetName() : FStringView("The version control system");
 	Report.WaitedMs = watch.GetWaitedMs();
+	Report.bChangedDisk = Report.bChangedDisk || watch.MayMissFiles();   // so that the undo folder stays
 	if (watch.GetStop() == WatchStop_E::Cancelled)
 	{
-		return Failure("this process ends");   // nobody has touched its files: the next one goes on
+		return Failure("this process ends");   // nobody has said that files are missing: the next one goes on
 	}
 	Report.bStoppedByVcs = true;
-	Report.bChangedDisk = Report.bChangedDisk || watch.MayMissFiles();   // so that the undo folder stays
 	VcsStop_D stop;
 	stop.Vcs = FString(name);
 	stop.bChanged = watch.GetStop() == WatchStop_E::Changed;

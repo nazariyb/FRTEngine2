@@ -16,6 +16,7 @@
 
 #include "AssetWriterTestUtils.h"
 #include "TestCommon.h"
+#include "TestProcess.h"
 
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetWriter.h"
@@ -23,6 +24,7 @@
 #include "Assets/Meta/OpUndo.h"
 #include "Assets/Vcs/NoneVcsProvider.h"
 #include "Containers/String.h"
+#include "Jobs/WorkerPool.h"
 #include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
 
@@ -1374,4 +1376,52 @@ TEST_F(OpWatchTest_T, AFolderThatWasMadeForNothingLeavesNothingToDecide)
 	EXPECT_FALSE(Report.bAsksPerson);
 	EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
 	EXPECT_FALSE(platform::Stat(Tree->Abs("/Project/BulkA")).has_value());
+}
+
+// The editor closes while a move that failed goes back, beside a command that has just taken one of its files.
+TEST_F(OpWatchTest_T, AProcessThatEndsKeepsTheLastNameOfAFileOnItsWayBack)
+{
+	const SAssetOp op = MakeMoves();
+	std::optional<HeldFile_T> held;
+	SAssetCommandResult left;
+	bool bMoved = false;
+	bool bTaken = false;
+	Provider.OnFile = [&] (size_t File)
+	{
+		if (File == 6u && !held.has_value())
+		{
+			held.emplace(Tree->Abs(GetPath("Bulk", 6u)));
+		}
+	};
+	{
+		jobs::CWorkerPool pool;
+		const uint64 group = pool.CreateCancelGroup();
+		Provider.OnLook = [&]
+		{
+			bMoved = bMoved || Where() == "NNNNNNOO";
+			if (bMoved && !bTaken && Where() == "OOOOOOOO")
+			{
+				bTaken = true;
+				Take("Bulk", 3u, false);
+				Provider.Write(VcsActivity_E::Rewriting);
+				pool.Cancel(group);
+			}
+		};
+		(void)pool.Submit(jobs::EWorkPriority::Normal, group, [&] { left = RunAssetOp(*Tree->Writer, op); });
+		EXPECT_TRUE(test::WaitUntil([&]
+		{
+			pool.PumpCompletions();
+			return pool.IsIdle();
+		}));
+	}
+	EXPECT_TRUE(bTaken);
+	EXPECT_STREQ(Where().CStr(), "OOO-OOOO");
+	EXPECT_TRUE(left.Report.bLeftUnfinished) << "given up, it would take its undo folder with it, and the file";
+	held.reset();
+	Provider.OnFile = nullptr;
+	Provider.OnLook = nullptr;
+	Provider.Write(VcsActivity_E::Quiet);
+	FString error;
+	EXPECT_TRUE(Tree->Writer->RollForward(&error)) << error.CStr();
+	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
 }
