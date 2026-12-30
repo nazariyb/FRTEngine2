@@ -185,7 +185,9 @@ void PushId (FStringView Text)
 	}
 	if (IsOfTextFile(Entry))
 	{
-		return FString::Format("{}:{} {}", unicode::ToDisplayText(GetLeaf(problem.File)), problem.Line, text);
+		return FString::Format(
+			"{}{} {}", unicode::ToDisplayText(GetLeaf(problem.File)),
+			problem.Line > 0u ? FString::Format(":{}", problem.Line) : FString(), text);
 	}
 	const FString field = unicode::ToDisplayText(problem.FieldPath);
 	return field.IsEmpty() || text.StartsWith(field) ? text : FString::Format("{}: {}", field, text);
@@ -506,7 +508,7 @@ void CAssetProblemsPanel::UpdateLines (const EditorContext_H& Context)
 	std::vector<assets::SProblemEntry> operations;
 	if (const assets::CAssetRepairs* const repairs = registry->GetRepairs())
 	{
-		operations = assets::ListUnfinishedOperations(*repairs);
+		operations = assets::ListUnfinishedOperations(*repairs, Context.View.get());
 	}
 	const bool bSameOperations = std::equal(
 		operations.begin(), operations.end(), Operations.begin(), Operations.end(),
