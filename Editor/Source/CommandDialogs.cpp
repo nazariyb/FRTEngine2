@@ -48,6 +48,7 @@ constexpr FStringLiteral kDelete = "Delete";
 constexpr FStringLiteral kReplaceAndDelete = "Replace and delete";
 constexpr FStringLiteral kMove = "Move";
 constexpr FStringLiteral kMoveTogether = "Move together";
+constexpr FStringLiteral kCopyTogether = "Copy together";
 constexpr FStringLiteral kSaveAndContinue = "Save and continue";
 constexpr FStringLiteral kReplace = "Replace";
 constexpr FStringLiteral kReplaceTheRest = "Replace the rest";
@@ -586,6 +587,17 @@ void MakeImportDialog (const SAssetCommand& Command, const AssetCommandPlan_D& P
 	Dialog.Buttons = { { "Import" }, { kCancel } };
 }
 
+// The buttons where files would break: Together says how many more it takes along.
+void AddTogether (const AssetCommandPlan_D& Plan, FStringView Together, FStringView Anyway, EditorDialog_D& Dialog)
+{
+	if (const size_t along = Plan.GoAlong.size(); along != 0u)
+	{
+		Dialog.Notes.push_back(
+			FString::Format("\"{}\" takes {} more file{} along.", Together, along, along == 1u ? "" : "s"));
+	}
+	Dialog.Buttons = { { FString(Together) }, { FString(Anyway) }, { kCancel } };
+}
+
 void MakeMoveDialog (
 	const SAssetCommand& Command,
 	const AssetCommandPlan_D& Plan,
@@ -630,12 +642,7 @@ void MakeMoveDialog (
 	}
 	else
 	{
-		if (const size_t along = Plan.GoAlong.size(); along != 0u)
-		{
-			Dialog.Notes.push_back(
-				FString::Format("\"{}\" takes {} more file{} along.", kMoveTogether, along, along == 1u ? "" : "s"));
-		}
-		Dialog.Buttons = { { kMoveTogether }, { "Move anyway" }, { kCancel } };
+		AddTogether(Plan, kMoveTogether, "Move anyway", Dialog);
 	}
 }
 
@@ -688,8 +695,14 @@ void MakeDuplicateDialog (
 	{
 		files += IsFolder(View, item) ? CountFilesUnder(View, item.From) : 1u;
 	}
+	const bool bFolder = std::ranges::any_of(copied, [&View] (const auto& Item) { return IsFolder(View, Item); });
 	Dialog.Text = FString::Format("{}. References between them will point at the copies.", Count(files, "file"));
-	if (Command.Items.size() == 1u)
+	if (!bFolder && !Command.Items.empty() && !Plan.LeftBehind.empty())
+	{
+		Dialog.Text = FString::Format(
+			"Copy {} to {}.", CountItems(View, copied), assets::GetMountPathParent(Command.Items.front().To));
+	}
+	else if (Command.Items.size() == 1u)
 	{
 		const AssetCommandItem_D& item = Command.Items.front();
 		const FStringView folder = assets::GetMountPathParent(item.To);
@@ -716,6 +729,11 @@ void MakeDuplicateDialog (
 		Dialog.Lists.push_back(std::move(renamed));
 	}
 	Dialog.Buttons = { { "Duplicate" }, { kCancel } };
+	if (!Plan.LeftBehind.empty())
+	{
+		Dialog.Lists.push_back(ListPaths("These files are used by it and would stay behind:", Plan.LeftBehind));
+		AddTogether(Plan, kCopyTogether, "Copy anyway", Dialog);
+	}
 }
 
 void MakeReplaceDialog (
@@ -948,7 +966,8 @@ bool AsksSomething (const SAssetCommand& Command, const AssetCommandPlan_D& Plan
 		case AssetCommandKind_E::ConfirmRename:
 		case AssetCommandKind_E::ImportCsv: return true;
 		case AssetCommandKind_E::Duplicate:
-			return std::ranges::any_of(Command.Items, [&] (const auto& Item) { return IsFolder(View, Item); });
+			return !Plan.LeftBehind.empty()
+				|| std::ranges::any_of(Command.Items, [&] (const auto& Item) { return IsFolder(View, Item); });
 		case AssetCommandKind_E::Import:
 			return std::ranges::any_of(Plan.Choices, [&] (const PlanChoice_D& Choice)
 			{
@@ -1251,6 +1270,9 @@ std::optional<SAssetCommand> MakeAnsweredCommand (
 			}
 			break;
 		case AssetCommandKind_E::Move: answered.Options.bMoveTogether = IsPressed(Dialog, Button, kMoveTogether); break;
+		case AssetCommandKind_E::Duplicate:
+			answered.Options.bMoveTogether = IsPressed(Dialog, Button, kCopyTogether);
+			break;
 		case AssetCommandKind_E::ReplaceReferences:
 		{
 			const AssetCommandItem_D all = answered.Items.front();

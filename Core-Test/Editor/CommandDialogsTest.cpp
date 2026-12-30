@@ -1318,6 +1318,55 @@ TEST(CommandDialogsTest, SeveralFoldersAreCopiedAfterAQuestionToo)
 	EXPECT_EQ(MakeAnsweredCommand(copy, dialog, 0u), copy);
 }
 
+// A copy that would not find what its model names asks what a move asks. (Fails when only the line afterwards says it.)
+TEST(CommandDialogsTest, ACopyThatLeavesFilesBehindAsksAsAMoveDoes)
+{
+	FRT_TEST_MEMORY_POOL();
+	CommandWorld_T world;
+	SAssetCommand copy = world.Make(Duplicate, { "/Project/Models/Crate.gltf" });
+	copy.Items[0].To = "/Project/Data/Crate.gltf";
+	AssetCommandPlan_D plan;
+	EXPECT_FALSE(AsksSomething(copy, plan, world.View()));
+	plan.LeftBehind = { "/Project/Models/Кора.png", "/Project/Models/Лак.png" };
+	plan.GoAlong = plan.LeftBehind;
+	ASSERT_TRUE(AsksSomething(copy, plan, world.View()));
+	EditorDialog_D dialog = world.Show(copy, plan);
+	EXPECT_EQ(dialog.Title, "Duplicate Crate.gltf");
+	EXPECT_EQ(dialog.Text, "Copy 1 asset to /Project/Data.");
+	EXPECT_FALSE(dialog.Name) << "it goes under the first name that is free";
+	ASSERT_EQ(dialog.Lists.size(), 1u);
+	EXPECT_EQ(dialog.Lists[0].Text, "These files are used by it and would stay behind:");
+	EXPECT_EQ(LinesOf(dialog.Lists[0]).size(), 2u);
+	EXPECT_EQ(dialog.Notes, (Names_T { "\"Copy together\" takes 2 more files along." }));
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Copy together", "Copy anyway", "Cancel" }));
+	EXPECT_TRUE(MakeAnsweredCommand(copy, dialog, 0u)->Options.bMoveTogether);
+	EXPECT_EQ(MakeAnsweredCommand(copy, dialog, 1u), copy);
+
+	// A folder keeps the field for its name.
+	SAssetCommand folder = world.Make(Duplicate);
+	folder.Items = { { {}, "/Project/Images", "/Project/Data/Images" } };
+	EXPECT_EQ(ButtonsOf(world.Show(folder, {})), (Names_T { "Duplicate", "Cancel" }));
+	dialog = world.Show(folder, plan);
+	EXPECT_TRUE(dialog.Name);
+	EXPECT_EQ(dialog.Lists.size(), 1u);
+	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Copy together", "Copy anyway", "Cancel" }));
+
+	// The answer is planned once more, and asks nothing else.
+	world.Plan = [&plan] (const SAssetCommand& Command)
+	{
+		return Command.Options.bMoveTogether ? AssetCommandPlan_D {} : plan;
+	};
+	world.Dialogs.Open(copy);
+	world.Step(3u);
+	ASSERT_NE(world.GetShown(), nullptr);
+	world.PressKey(ImGuiKey_Enter);
+	world.Step(3u);
+	ASSERT_EQ(world.Submitted.size(), 1u);
+	EXPECT_TRUE(world.Submitted[0].Options.bMoveTogether);
+	EXPECT_EQ(world.Submitted[0].Items, copy.Items);
+	EXPECT_FALSE(world.Dialogs.IsWorking());
+}
+
 TEST(CommandDialogsTest, AFolderThatWasDroppedElsewhereIsCopiedThere)
 {
 	FRT_TEST_MEMORY_POOL();

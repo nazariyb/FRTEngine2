@@ -3486,6 +3486,11 @@ More on some of them:
   "Move together" takes all of them along, what those name in turn, and so on, and it says beforehand how many files
   that is; "Move anyway" moves only what was chosen, and stands alone where nothing but the source code uses it. The
   dialog of a rename names the users too, and has "Rename anyway" alone: they keep working through the old path.
+- **Copying what uses files by their path**, as a glTF, into another folder asks the same, with "Copy together" and "Copy
+  anyway": the copy looks from its new place for what it names. A file that is no asset, as the glTF's `.bin`, is copied with
+  it in any case, as a move takes it along, and one that is there with the same bytes already will do: for that alone the
+  plan reads such files, where their sizes are the same. A copy beside its original shares those files with it, and what
+  uses the original goes on using that.
 - **In the middle of a merge** a `.meta` has the lines of both sides, and either may be right. No command writes or moves it,
   nor the asset that it belongs to, nor a folder around the two: "Rock.png.meta has merge conflicts: resolve them first".
   What else was chosen goes on, the command is called by it, and a note names what was left out; a verb ends with exit code 1
@@ -3785,8 +3790,8 @@ the slider's left end, as a list. The README's table of the editor's keys has it
   nothing. Nothing is moved between the project and the engine: such a drag is refused without Ctrl, and with Ctrl it
   copies. Into a folder that is read-only neither works. A copy comes to where it was let go, under its own name or the
   next free one. More than 20 assets, or a folder, go through the Move dialog; where files that the asset uses by path
-  would stay behind, it names them and says how many "Move together" takes along. Files from the Explorer are imported;
-  those that already lie in the project are moved.
+  would stay behind, it names them and says how many "Move together" takes along, with Ctrl "Copy together". Files from the
+  Explorer are imported; those that already lie in the project are moved.
 - **The letter on a tile** is the state of the source and its `.meta` together, as `$Vcs` says it. It comes with the next
   answer of version control, at most one in `VcsSettleMs`, so after a command, and longer after a row of them, it can be
   the one from before.
