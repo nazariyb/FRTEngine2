@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Assets/Meta/MetaTypes.h"
@@ -53,6 +55,18 @@ inline constexpr uint32 SupportedMetaFormatVersion = 1u;
 [[nodiscard]] FRT_CORE_API uint32 FindConflictLine (FStringView Text) noexcept;
 // "has merge conflicts (line 12)"
 [[nodiscard]] FRT_CORE_API FString DescribeConflict (uint32 Line);
+
+// Whether A and B say the same but for who the asset is and where it was, which a move of it writes: the Guid, Aliases,
+// FormerPaths and FormerNames.
+[[nodiscard]] FRT_CORE_API bool HasSameSettings (const SAssetMeta& A, const SAssetMeta& B);
+// Makes Meta say what From says, but for those same keys, which stay Meta's own.
+FRT_CORE_API void TakeSettings (SAssetMeta& Meta, SAssetMeta From);
+// What META002 says of a meta whose file Source is gone while Asset has its GUID (a rename that is not committed, and git wrote
+// the meta of the old place again). bSameSettings: HasSameSettings of the two; nullopt: nobody has compared them.
+[[nodiscard]] FRT_CORE_API FString DescribeMovedOrphan (
+	FStringView Source,
+	FStringView Asset,
+	std::optional<bool> bSameSettings);
 
 // Replaces Out with what Bytes hold. Never fails as a call: a bad file is State Broken and says why.
 FRT_CORE_API void ParseMeta (FStringView Bytes, SMetaParseResult& Out);

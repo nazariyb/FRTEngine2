@@ -69,8 +69,13 @@ public:
 
 	// What an earlier run of the operation had moved, has a second name, and is nowhere any more: puts it back where it had
 	// been moved to, if the VCS does not have it. Waits until the VCS is at rest. Not empty: why one of them is still gone.
-	// Done, where given, by step: what is not done there was at its old place, and gets that one.
-	[[nodiscard]] FString PutBackOfEarlierRun (const std::vector<bool>& Done = {});
+	[[nodiscard]] FString PutBackOfEarlierRun ();
+	// The same for an operation that ends where it stands: afterwards its undo folder may go. Done, by step, is what the journal
+	// has: a Move that is not done gets its old place, and what the operation has copied and written comes back too. bLooked:
+	// nothing was missing when it stopped, so what is by now stays so, unless a command is putting files away at this moment.
+	// The lists of steps name what came back and what stays missing.
+	// Not empty as well when such a command does not come to an end. A lock that stays is none: a git that crashed leaves one.
+	[[nodiscard]] FString PutBackAtEnd (const std::vector<bool>& Done, bool bLooked);
 	// Looks at the files as they are, and gives a second name to those that an earlier run has moved. Before the first step.
 	void Begin (bool bReplay);
 	// Whether the operation may go on with Step, a Move with its second name. Waits while the VCS is at work; false once the
@@ -120,6 +125,7 @@ private:
 		bool bDone = false;
 		bool bBack = false;          // of a Move: it was done, and the file is at its old place again
 		bool bWrittenOver = false;   // the file that a Move brought is by now what a later step made of it
+		bool bStays = false;         // a missing file that nobody puts back
 		uint32 Retries = 0u;         // after a failure beside a command
 	};
 
@@ -137,12 +143,17 @@ private:
 	[[nodiscard]] bool Settle (Seen_D& Seen, bool bAtEnd);
 	// A moment, unless this process ends or it has been too long since BeganMs.
 	[[nodiscard]] WatchStop_E WaitABit (const Seen_D& Seen, uint64 BeganMs);
-	[[nodiscard]] bool WaitForRest (const Seen_D& Seen, uint64 BeganMs);
+	[[nodiscard]] WatchStop_E WaitForRest (const Seen_D& Seen, uint64 BeganMs);
 	// bPutsAway: a command was seen that puts files away. Without, another file in the place of the op's is somebody's save.
 	[[nodiscard]] bool HasChanged (const Seen_D& Seen, bool bPutsAway);
 	[[nodiscard]] bool TakeAsSaved (size_t Step);
 	void PutBackLost (const Seen_D& Seen, uint64 BeganMs, bool bAtRest);
-	[[nodiscard]] std::vector<size_t> FindLostOfEarlierRun () const;
+	void MarkWrittenOver (size_t Step);
+	void TakeNotes (const std::vector<bool>& Done);
+	[[nodiscard]] FString BringBackAtRest (bool bEnds);
+	// The steps whose file is not where the operation, or an earlier run of it, may have left it.
+	[[nodiscard]] std::vector<size_t> FindMissing () const;
+	[[nodiscard]] bool HasLastBytes (size_t Step) const;
 	// How many of them have their place again.
 	[[nodiscard]] size_t BringBack (const std::vector<size_t>& Lost);
 	[[nodiscard]] bool GiveBack (size_t Step);

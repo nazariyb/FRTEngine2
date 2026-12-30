@@ -67,6 +67,7 @@
 #include "Assets/Meta/ProblemList.h"
 #include "Assets/Meta/Validation.h"
 #include "Assets/Pipeline/GltfParse.h"
+#include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Tools/BlenderTool.h"
 #include "Assets/Tools/ExternalTools.h"
@@ -1181,6 +1182,179 @@ TEST(ProblemList, ALeftoverModelMaterialDocumentBesideARemappedModelIsMig002Once
 	EXPECT_EQ(Find(migrated, Mig002, P("Models/Качка/Качка_mat7.frt")), nullptr);
 }
 
+#if FRT_WITH_DEV_TOOLS
+// A model cannot be built without the files that it names beside itself, and its line says which one is gone, by its whole path,
+// before anything is built. The build's own line for the same file is not shown as well; what else the build says is. (Fails when
+// only the build knows of it.)
+TEST(ProblemList, AFileThatAModelNeedsAndThatIsGoneIsAProblemOfTheModel)
+{
+	CProblemTree tree("Без буфера");
+	WriteModelMaterialSource(tree, "Models/Качка/Качка.gltf");
+	tree.WriteMeta("Models/Качка/Качка.gltf", MetaText(GuidA));
+	tree.WriteProjectContent(
+		"Models/Дім.gltf",
+		R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":"%D0%94%D1%96%D0%BC%20%D0%B4%D1%80%D1%83%D0%B3%D0%B8%D0%B9.bin"}],)"
+		R"("images":[{"uri":"Дах.png"}],"textures":[{"source":0}],)"
+		R"("materials":[{"name":"Дах","pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}]})");
+	tree.WriteMeta("Models/Дім.gltf", MetaText(GuidB));
+	tree.WriteProjectContent("Models/Дім другий.bin", "1234");
+	tree.WritePng("Models/Дах.png");
+	tree.WriteMeta("Models/Дах.png", MetaText(GuidC));
+	CRecordingVcsProvider vcs;
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+	const std::vector<SProblemEntry> whole = rig.List();
+	EXPECT_EQ(Find(whole, kRef001, P("Models/Качка/Качка.gltf")), nullptr) << Describe(whole).CStr();
+	EXPECT_EQ(Find(whole, kRef001, P("Models/Дім.gltf")), nullptr) << Describe(whole).CStr();
+
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(tree.Abs("Models/Качка/Качка.bin"), ec));
+	ASSERT_TRUE(std::filesystem::remove(tree.Abs("Models/Дім другий.bin"), ec));
+	ASSERT_TRUE(std::filesystem::remove(tree.Abs("Models/Дах.png"), ec));
+	ASSERT_TRUE(std::filesystem::remove(tree.Abs("Models/Дах.png.meta"), ec));
+	rig.Scan();
+	const std::vector<SProblemEntry> entries = rig.List();
+	const SProblemEntry* const duck = Find(entries, kRef001, P("Models/Качка/Качка.gltf"));
+	ASSERT_NE(duck, nullptr) << Describe(entries).CStr();
+	EXPECT_EQ(duck->Problem.Severity, ESeverity::Warning) << "as a reference to nothing is";
+	EXPECT_EQ(duck->Problem.Message, "it needs /Project/Models/Качка/Качка.bin, which is not there");
+	EXPECT_EQ(duck->Problem.FieldPath, "");
+	EXPECT_EQ(duck->Reference.Text, "/Project/Models/Качка/Качка.bin");
+	EXPECT_TRUE(duck->Reference.Candidates.empty()) << "nothing else takes the place of a buffer";
+	EXPECT_TRUE(GetProblemFixIts(*duck, rig.Context()).empty());
+	std::vector<FString> house;
+	for (const SProblemEntry& entry : entries)
+	{
+		if (entry.Problem.Code == kRef001 && entry.Asset == P("Models/Дім.gltf"))
+		{
+			house.push_back(FString::Format("{}: {}", entry.Problem.FieldPath, entry.Problem.Message));
+		}
+	}
+	std::sort(house.begin(), house.end());
+	EXPECT_EQ(
+		house,
+		(std::vector<FString> {
+			": it needs /Project/Models/Дім другий.bin, which is not there",
+			"images.0.uri: it needs /Project/Models/Дах.png, which is not there"
+		}))
+		<< Describe(entries).CStr();
+
+	std::vector<SDiagnostic> failed(3u);
+	failed[0].Subject = P("Models/Качка/Качка.gltf#material:Тіло");
+	failed[0].Message = "GLTF: could not open referenced file \"Качка.bin\"";
+	failed[1].Subject = P("Models/Дім.gltf");
+	failed[1].Message =
+		"GLTF: could not open referenced file \"%D0%94%D1%96%D0%BC%20%D0%B4%D1%80%D1%83%D0%B3%D0%B8%D0%B9.bin\"";
+	failed[2].Subject = P("Models/Качка/Качка.gltf");
+	failed[2].Message = "не збирається";
+	for (SDiagnostic& problem : failed)
+	{
+		problem.Severity = ESeverity::Error;
+		problem.Code = Build001;
+	}
+	const std::vector<SProblemEntry> built = ListBuildProblems(rig.Registry->Live(), failed, entries);
+	ASSERT_EQ(built.size(), 1u) << Describe(built).CStr();
+	EXPECT_EQ(built[0].Problem.Message, "не збирається");
+	EXPECT_EQ(ListBuildProblems(rig.Registry->Live(), failed, whole).size(), 3u) << "nothing else says it there";
+
+	SValidateOptions options = MakeProblemListOptions(*rig.Registry, nullptr, nullptr);
+	EXPECT_TRUE(options.bScanComplete);
+	const auto countMissing = [&]
+	{
+		std::vector<SDiagnostic> problems;
+		RunValidation(*rig.Registry->Acquire(), options, problems);
+		return std::ranges::count_if(
+			problems, [] (const SDiagnostic& Problem) { return !GetMissingCompanion(Problem).IsEmpty(); });
+	};
+	EXPECT_EQ(countMissing(), 3);
+	options.Paths = { P("Models/Качка/Качка.bin") };
+	EXPECT_EQ(countMissing(), 1) << "whoever deletes the file names it, and not the model";
+	options.Paths = { P("Models/Дах.png") };
+	EXPECT_EQ(countMissing(), 1);
+	options.Paths.reset();
+	options.bScanComplete = false;
+	EXPECT_EQ(countMissing(), 0) << "what is not found yet may be there";
+
+	WriteModelMaterialSource(tree, "Models/Качка/Качка.gltf");
+	rig.Scan();
+	const std::vector<SProblemEntry> back = rig.List();
+	EXPECT_EQ(Find(back, kRef001, P("Models/Качка/Качка.gltf")), nullptr) << Describe(back).CStr();
+}
+
+// Blender exports a .blend without a sound or a font that it names and does not find, so a .blend builds without them: they are
+// among the files whose changes it is read again for, and nobody has to bring them back. (Fails when every such file is needed.)
+TEST(ProblemList, AFileThatABlendNamesAndThatIsGoneIsNoProblem)
+{
+	const CProblemTree tree("Звук");
+	CRegistryStore store;
+	SRegistryDelta delta;
+	delta.Mounts.push_back(SMountUpsert { "Engine", false, EngineMountId });
+	delta.Mounts.push_back(SMountUpsert { "Project", false, ProjectMountId });
+	for (const auto& [path, importer] :
+		{ std::pair("/Project/Сцена.blend", "Model.Blender"), std::pair("/Project/Сцена.gltf", "Model.Gltf") })
+	{
+		SFileUpsert file;
+		file.MountPath = path;
+		file.Size = 100u;
+		file.Class = EFileClass::Asset;
+		delta.FileUpserts.push_back(std::move(file));
+		SRecordUpsert record;
+		record.FileMountPath = path;
+		record.Guid = MakeProvisionalGuid(path);
+		record.Type = reflect::core_types::Get().Model;
+		record.Importer = importer;
+		record.ImportStatus = EImportStatus::Analyzed;
+		record.Companions = { "/Project/Звуки/Дощ.wav" };
+		delta.RecordUpserts.push_back(std::move(record));
+	}
+	store.Commit(std::move(delta));
+	std::vector<SDiagnostic> missing;
+	FindMissingCompanions(store.Live(), tree.Resolve(), missing);
+	ASSERT_EQ(missing.size(), 1u);
+	EXPECT_EQ(missing[0].Subject, "/Project/Сцена.gltf");
+}
+
+// A document with the lines of both sides of a merge has one row, which says where they are. A build that read it says the same
+// without the line, and "Retry build" beside it would be of no use before the merge is done.
+TEST(ProblemList, ADocumentInTheMiddleOfAMergeHasOneRow)
+{
+	CProblemTree tree("Злиття");
+	constexpr FStringLiteral kHead = "$type: frt.Material\n$version: 4\n";
+	tree.WriteProjectContent(
+		"Materials/Мох.frt",
+		FString::Format("{}<<<<<<< HEAD\nroughness: 0.25\n=======\nroughness: 0.5\n>>>>>>> гілка\n", kHead));
+	tree.WriteMeta("Materials/Мох.frt", MetaText(GuidA));
+	tree.WriteProjectContent("Materials/Глина.frt", FString::Format("{}roughness: 0.5\n", kHead));
+	tree.WriteMeta("Materials/Глина.frt", MetaText(GuidB));
+	CRecordingVcsProvider vcs;
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+	const std::vector<SProblemEntry> entries = rig.List();
+	const auto isOfMoss = [] (const SProblemEntry& Entry) { return Entry.Asset == P("Materials/Мох.frt"); };
+	ASSERT_EQ(std::ranges::count_if(entries, isOfMoss), 1) << Describe(entries).CStr();
+	const SProblemEntry& row = *std::ranges::find_if(entries, isOfMoss);
+	EXPECT_EQ(row.Problem.Message, "has merge conflicts (line 3)");
+	EXPECT_EQ(row.Problem.Line, 3u);
+
+	std::vector<SDiagnostic> failed(2u);
+	failed[0].Subject = P("Materials/Мох.frt");
+	failed[0].Message = "the document has merge conflicts";
+	failed[1].Subject = P("Materials/Глина.frt");
+	failed[1].Message = "не збирається";
+	for (SDiagnostic& problem : failed)
+	{
+		problem.Severity = ESeverity::Error;
+		problem.Code = Build001;
+	}
+	const std::vector<SProblemEntry> built = ListBuildProblems(rig.Registry->Live(), failed, entries);
+	ASSERT_EQ(built.size(), 1u) << Describe(built).CStr();
+	EXPECT_EQ(built[0].Asset, P("Materials/Глина.frt"));
+	EXPECT_EQ(ListBuildProblems(rig.Registry->Live(), failed, {}).size(), 2u) << "nothing else says it there";
+}
+#endif
+
 // A `_mat<N>` document the Remap block does not name but whose own base: names a material of that model (a migrated
 // override that is not the model's Remap target, or one a person wrote) is no MIG002.
 TEST(ProblemList, AModelMaterialDocumentWhoseBaseNamesTheModelsMaterialIsNoMig002)
@@ -1699,6 +1873,17 @@ TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheRea
 	const std::filesystem::path code = tree.Tree.ProjectDir() / "Source" / "Game.cpp";
 	test::rules::WriteFile(code, "auto a = FRT_ASSET(\"/Project/Textures/Камінь.png\");\n");
 	project.Vcs.Inner.SetStatus(tree.Vcs("Materials/Варіант.frt"), SVcsStatus { EVcsState::Clean, {} });   // its meta is not tracked
+	// Two that were moved, and git has written their old metas again, one of them with a change of somebody else.
+	tree.WritePng("Метал/Сталь.png", 21u);
+	tree.WriteMeta(
+		"Метал/Сталь.png",
+		MetaText("99d1a2b3c4d5e6f708192a3b4c5d6e7f") + "FormerPaths:\n  - /Project/Textures/Сталь.png\n");
+	tree.WriteMeta("Textures/Сталь.png", MetaText("99d1a2b3c4d5e6f708192a3b4c5d6e7f") + "Labels: [ Їхня ]\n");
+	tree.WritePng("Метал/Мідь.png", 22u);
+	tree.WriteMeta(
+		"Метал/Мідь.png",
+		MetaText("88d1a2b3c4d5e6f708192a3b4c5d6e7f") + "FormerPaths:\n  - /Project/Textures/Мідь.png\n");
+	tree.WriteMeta("Textures/Мідь.png", MetaText("88d1a2b3c4d5e6f708192a3b4c5d6e7f"));
 
 	project.Vcs.bTakesFiles = true;
 	FixWorld_T world(tree, project.Vcs);
@@ -1741,7 +1926,37 @@ TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheRea
 		{ kRef010, "/Project", "Write its GUID", AssetCommandKind_E::PinCodeUse },
 		{ Vcs003, P("Materials/Варіант.frt"), "Check out", AssetCommandKind_E::CheckOut },
 		{ Meta001, P("Textures/Без.png"), "Create its meta", AssetCommandKind_E::Repair },
+		{ Meta002, P("Textures/Сталь.png"), "Use its settings", AssetCommandKind_E::SetMeta },
+		{ Meta002, P("Textures/Мідь.png"), "Delete it", AssetCommandKind_E::Delete },
 	};
+	{
+		// The list is a moment old: git has written the meta again since, and only it has what somebody else put into it.
+		const auto findSpare = [&] { return Find(world.Entries, Meta002, P("Textures/Мідь.png")); };
+		const auto listUntilSame = [&] (bool bSame)
+		{
+			return world.Run([&]
+			{
+				world.List();
+				const SProblemEntry* const entry = findSpare();
+				return entry != nullptr && entry->Moved.has_value() && entry->Moved->bSameSettings == bSame;
+			});
+		};
+		ASSERT_TRUE(listUntilSame(true)) << Describe(world.Entries).CStr();
+		const SProblemEntry entry = *findSpare();
+		const SProblemFixIt fix = world.FindFix(entry, "Delete it");
+		const FString theirs = MetaText("88d1a2b3c4d5e6f708192a3b4c5d6e7f") + "Labels: [ Свіжа ]\n";
+		tree.WriteMeta("Textures/Мідь.png", theirs);
+		world.Press(entry, fix);
+		world.List();
+		EXPECT_EQ(tree.Read("Textures/Мідь.png.meta"), theirs);
+		const ProblemFix_D* const refused = world.Fixes.Find(entry.Problem);
+		if (refused != nullptr)
+		{
+			EXPECT_TRUE(refused->Text.Contains("has changed since: look again")) << refused->Text.CStr();
+		}
+		tree.WriteMeta("Textures/Мідь.png", MetaText("88d1a2b3c4d5e6f708192a3b4c5d6e7f"));
+		ASSERT_TRUE(listUntilSame(true)) << Describe(world.Entries).CStr();
+	}
 	constexpr auto kWrites = std::filesystem::perms::owner_write | std::filesystem::perms::group_write
 		| std::filesystem::perms::others_write;
 	for (const Case_D& wanted : cases)
@@ -1775,12 +1990,12 @@ TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheRea
 		{
 			std::filesystem::permissions(code, kWrites, std::filesystem::perm_options::remove);
 		}
-		for (const FStringView call : { FStringView("CheckOut"), FStringView("Move") })
+		for (const FStringView call : { FStringView("CheckOut"), FStringView("Move"), FStringView("Delete") })
 		{
 			project.Vcs.Inner.Refuse(call, EVcsError::LockedByOther, "Оля має його");
 		}
 		world.Press(entry, fix);
-		for (const FStringView call : { FStringView("CheckOut"), FStringView("Move") })
+		for (const FStringView call : { FStringView("CheckOut"), FStringView("Move"), FStringView("Delete") })
 		{
 			project.Vcs.Inner.Refuse(call, EVcsError::None);
 		}
@@ -1837,6 +2052,9 @@ TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheRea
 	EXPECT_FALSE(tree.Read("Materials/Порожній.frt").Contains("$asset")) << tree.Read("Materials/Порожній.frt").CStr();
 	EXPECT_TRUE(tree.Read("Materials/Корпус.frt").Contains("44d1a2b3c4d5e6f708192a3b4c5d6e7f"))
 		<< tree.Read("Materials/Корпус.frt").CStr();
+	const FString steel = tree.Read("Метал/Сталь.png.meta");
+	EXPECT_TRUE(steel.Contains("Їхня") && steel.Contains("- /Project/Textures/Сталь.png")) << steel.CStr();
+	EXPECT_FALSE(tree.Read("Метал/Мідь.png.meta").Contains("Їхня"));
 }
 
 // A copied folder gets its new GUIDs as one. While a program holds one of the originals it has to wait: the list says so of

@@ -2528,6 +2528,42 @@ TEST_F(AssetToolRegistryTest, AnOperationThatWasInterruptedIsFinishedOnlyWhileNo
 	EXPECT_EQ(RunOnProject({ "validate" }).ExitCode, 0);
 }
 
+// Whoever ends an operation whose process died loses no file of it that git may have taken since: the verb puts it back, and
+// says so.
+TEST_F(AssetToolRegistryTest, AnOperationThatIsAbandonedGivesBackWhatIsGone)
+{
+	const std::filesystem::path git = platform::FindOnPath("git");
+	if (git.empty())
+	{
+		GTEST_SKIP() << "no git.exe on PATH";
+	}
+	ASSERT_EQ(test::RunGit(git, ProjectDir, { "init", "-q" }).ExitCode, 0);
+	const assets::CMountTable mounts = test::meta::ResolveMounts(
+		paths::GetEngineDir(), paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(), ProjectDir);
+	assets::SAssetWriterDesc desc;
+	desc.Mounts = &mounts;
+	desc.OwnerRoot = ProjectDir;
+	desc.bHoldsLock = true;
+	assets::CAssetWriter writer(std::move(desc));
+	writer.SetStopAfterStepForTest(1u);
+	EXPECT_NE(
+		writer.Run(test::meta::MakeOp({
+			test::meta::WriteStep("/Project/Нотатки.txt", "текст"), test::meta::WriteStep("/Project/z.txt", "z")
+		})).Error,
+		assets::EVcsError::None);
+	const std::filesystem::path notes = ProjectDir / "Content" / FStringView("Нотатки.txt").ToPath();
+	ASSERT_TRUE(platform::RemoveFile(notes));
+
+	const test::SProcessResult abandoned = RunOnProject({ "fix", "--abandon" });
+	EXPECT_EQ(abandoned.ExitCode, 0) << abandoned.Output.CStr() << abandoned.Errors.CStr();
+	EXPECT_TRUE(abandoned.Output.Contains("'/Project/Нотатки.txt' was gone, and was put back"))
+		<< abandoned.Output.CStr();
+	EXPECT_TRUE(
+		abandoned.Output.Contains("Abandoned the operation \"test\" (2 files): 1 file that was gone was put back"))
+		<< abandoned.Output.CStr();
+	EXPECT_EQ(platform::ReadFileText(notes).value_or(FString()), "текст");
+}
+
 // validate --staged, the pre-commit hook's check 6, over what a commit stages outside every mount's content, which the
 // mounts' providers (rooted at Content/) never list: the project's own Config/Assets.yml brings in its rule-file problems
 // (CRLF: VCS001, an unknown key: RULE001, both named /Project), and a staged deletion of Schemas/Migrations.yml the root's
@@ -2913,6 +2949,35 @@ TEST_F(AssetToolTypesTest, TypesListsTheGamesTypesAndTheSchemaLockCatchesAFieldT
 	EXPECT_EQ(JsonText(checkLines[1], "kind"), "lock");
 	EXPECT_EQ(JsonText(checkLines[1], "state"), "broken");
 	EXPECT_EQ(JsonInt(checkLines[1], "problems"), 1);
+}
+
+// Git left both sides of a merge in the lock: the check says at which line, and --update writes nothing over what nobody has
+// looked at. A lock of another module is written over, and the note about it does not tell anybody to run what runs. (Fails when
+// --update takes a lock that does not parse for one that the person gives up.)
+TEST_F(AssetToolTypesTest, ASchemaLockWithMergeConflictsIsNotWrittenOver)
+{
+	const FString conflict = FString::Format(
+		"FormatVersion: 1\nModule: {}\n<<<<<<< HEAD\nTypes: {{}}\n=======\nTypes:\n>>>>>>> гілка\n", GameModule);
+	std::error_code ec;
+	std::filesystem::create_directories(LockFile().parent_path(), ec);
+	ASSERT_TRUE(platform::WriteFileText(LockFile(), conflict));
+	const test::SProcessResult check = RunOnProject({ "schema-lock" });
+	EXPECT_EQ(check.ExitCode, 1) << check.Output.CStr() << check.Errors.CStr();
+	EXPECT_TRUE(check.Output.Contains("TYPE002") && check.Output.Contains("has merge conflicts (line 3)"))
+		<< check.Output.CStr();
+	EXPECT_TRUE(check.Output.Contains("the code is not checked against it")) << check.Output.CStr();
+
+	const test::SProcessResult update = RunOnProject({ "schema-lock", "--update" });
+	EXPECT_EQ(update.ExitCode, 1) << update.Output.CStr() << update.Errors.CStr();
+	EXPECT_TRUE(update.Errors.Contains("has merge conflicts (line 3): resolve them first; nothing is written"))
+		<< update.Errors.CStr();
+	EXPECT_EQ(platform::ReadFileText(LockFile()).value_or(FString()), conflict);
+
+	ASSERT_TRUE(platform::WriteFileText(LockFile(), "FormatVersion: 1\nModule: Other\nTypes: {}\n"));
+	const test::SProcessResult other = RunOnProject({ "schema-lock", "--update" });
+	EXPECT_EQ(other.ExitCode, 0) << other.Output.CStr() << other.Errors.CStr();
+	EXPECT_TRUE(other.Errors.Contains("the lock is Other's, not ")) << other.Errors.CStr();
+	EXPECT_FALSE((other.Output + other.Errors).Contains("schema-lock --update")) << other.Errors.CStr();
 }
 
 // The text and the Markdown that types prints show a type's own flags as its JSON does (the test above): a row type whose

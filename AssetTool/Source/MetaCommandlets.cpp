@@ -104,6 +104,25 @@ int32 ResolveOwnFiles (
 	return ExitSuccess;
 }
 
+// Whether Path names something: a file or a folder that is on the disk or that the registry knows, a file that is gone and
+// whose meta is there still, a part of an asset. An asset that was at Path once and is somewhere else is not there.
+bool IsAnythingAt (const SRegistryRun& Run, const FString& Path)
+{
+	const assets::CRegistryView& view = Run.View();
+	const auto isFile = [&] (const FString& MountPath)
+	{
+		const std::optional<std::filesystem::path> path = Run.Mounts->FromMountPath(MountPath);
+		return view.FindFile(MountPath).has_value() || (path.has_value() && platform::Stat(*path).has_value());
+	};
+	if (isFile(Path) || view.FindFolder(Path).has_value() || isFile(assets::GetMetaPath(Path)))
+	{
+		return true;
+	}
+	const std::optional<assets::SRecordId> record = view.FindByPath(Path);
+	assets::SAssetData data;
+	return record.has_value() && view.GetRecord(*record, data) && data.MountPath.FoldCase() == Path.FoldCase();
+}
+
 /**
  * validate --staged: what a commit stages outside every mount's content, which the mounts' providers (rooted at the content
  * directories) never list - each own mount's rule file (Config/Assets.yml, the engine's Core/Config/Assets.yml) and its
@@ -204,10 +223,12 @@ void CheckProjectLock (
  * fix's id ledgers (decision 16): each owner root of the run whose mounts have Safety.IdLedger on gets the live redirects
  * its Schemas/Ids.lock.yml lacks (UpdateIdLedger, through the root mount's provider). The ledger is a root's, so a run
  * limited to paths appends what the whole root lacks; a limited run that names nothing appends nothing (Validate). Never
- * in a read-only or guest run (fix refuses those before it opens anything).
+ * in a read-only or guest run (fix refuses those before it opens anything). False: one of them could not be written, and
+ * that is said.
  */
-void AppendIdLedgers (const CCommandletContext& Context, const SRegistryRun& Run)
+bool AppendIdLedgers (const CCommandletContext& Context, const SRegistryRun& Run)
 {
+	bool bWritten = true;
 	std::vector<std::filesystem::path> roots;
 	for (const assets::MountId id : Run.OwnMounts)
 	{
@@ -239,6 +260,7 @@ void AppendIdLedgers (const CCommandletContext& Context, const SRegistryRun& Run
 		const FString file = FString::FromPath(assets::GetIdLedgerPath(root));
 		if (!update.Error.IsEmpty())
 		{
+			bWritten = false;
 			Context.PrintError(
 				FString::Format("fix: the id ledger {} was not written: {}", ToDisplayText(file), update.Error));
 		}
@@ -255,6 +277,7 @@ void AppendIdLedgers (const CCommandletContext& Context, const SRegistryRun& Run
 			.AddBool("written", update.bWritten)
 			.AddString("error", update.Error));
 	}
+	return bWritten;
 }
 
 /**
@@ -413,11 +436,29 @@ int32 EndUnfinishedOperation (CCommandletContext& Context, bool bRetry)
 	{
 		Context.Print("  " + why);
 	}
+	if (!bRetry)
+	{
+		const std::pair<const std::vector<FString>&, FStringView> lists[] = {
+			{ report.PutBack, "was gone, and was put back" }, { report.PutAway, "is in the stash" },
+			{ report.Gone, "is gone" }
+		};
+		for (const auto& [files, state] : lists)
+		{
+			for (const FString& file : files)
+			{
+				Context.Print(FString::Format("  '{}' {}", unicode::ToDisplayText(file), state));
+			}
+		}
+	}
 	const FStringView outcome = bRetry ? "finished" : "abandoned";
 	Context.Print(
 		bRetry
 			? FString::Format("Finished {}", what)
-			: FString::Format("Abandoned {}: every file stays as it is", what));
+			: FString::Format(
+				"Abandoned {}: {}", what,
+				report.PutBack.empty()
+					? FString("every file stays as it is")
+					: assets::DescribePutBack(report.PutBack.size())));
 	Context.PrintJson(CJsonObject()
 		.AddString("kind", "operation")
 		.AddString("outcome", outcome)
@@ -475,6 +516,14 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 	{
 		return result;
 	}
+	// A run that is limited to nothing finds nothing, and a mistyped path would pass every check for ever.
+	for (const FString& path : paths)
+	{
+		if (!IsAnythingAt(run, path))
+		{
+			return Context.Fail(ExitUsage, FString::Format("{}: there is no {}", Verb, ToDisplayText(path)));
+		}
+	}
 	std::vector<FString> stagedRuleMounts;
 	std::vector<FString> stagedMigrationRoots;
 	std::vector<FString> stagedOutside;   // --staged: what is staged outside the mounts' content (the schema lock, for one)
@@ -515,6 +564,7 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 
 	assets::CAssetRepairs& repairs = *run.Registry->GetRepairs();
 	assets::SRepairReport report;
+	bool bLedgersWritten = true;
 	if (!bLimited || !paths.empty())
 	{
 		assets::SRepairOptions options;
@@ -561,7 +611,7 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 		{
 			(void)ApplyRowPins(
 				Context, run, bLimited ? std::optional<std::span<const FString>>(paths) : std::nullopt, report);
-			AppendIdLedgers(Context, run);
+			bLedgersWritten = AppendIdLedgers(Context, run);
 		}
 		Context.Print(FString::Format("Repaired {}, refused {}", report.Applied, report.Refused));
 	}
@@ -643,11 +693,13 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 		PrintProblem(Context, problem);
 	}
 	const assets::SValidationCounts counts = assets::CountValidation(problems);
-	const bool bClean = assets::IsValidationClean(counts, Context.bCi);
+	const bool bAllowed = assets::IsValidationClean(counts, Context.bCi);
+	const bool bClean = bAllowed && bLedgersWritten;
 	Context.Print(FString::Format(
-		"{}: {} error(s), {} warning(s), {} info{}", DescribeMounts(*run.Mounts), counts.Errors, counts.Warnings,
+		"{}: {} error(s), {} warning(s), {} info{}{}", DescribeMounts(*run.Mounts), counts.Errors, counts.Warnings,
 		counts.Infos,
-		bClean ? "" : (Context.bCi && counts.Errors == 0u ? ": not clean (--ci allows no warning)" : "")));
+		bAllowed ? "" : (Context.bCi && counts.Errors == 0u ? ": not clean (--ci allows no warning)" : ""),
+		bLedgersWritten ? "" : ": the id ledger was not written"));
 	// M9c decision 41: "translated" (validate builds nothing) and the "tools" counters, last.
 	CJsonObject summary;
 	summary.AddString("kind", "summary")

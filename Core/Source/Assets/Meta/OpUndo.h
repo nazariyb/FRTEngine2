@@ -73,10 +73,11 @@ FRT_CORE_API bool KeepForUndo (
 /**
  * The op that takes Finished back, of which Report says what each step did (CAssetWriter::Run's report of that same op): only
  * steps that ran have an inverse, and none of an asset of which the op left the file or the meta as somebody else had made
- * it: the two stay together. In the writer's order, not mirrored: folders made, files moved back, their earlier bytes
- * written where they are back, trashed files copied back, new files trashed, folders removed. nullopt with the reason when
- * the op is not finished, changed nothing, or something it replaced was not kept. Reads a kept file only when Finished does
- * not say what its trashed file held.
+ * it: the two stay together. A folder that the op was to remove is made again also where somebody else was faster, and those
+ * above it with it: git takes a folder away with its last file. In the writer's order, not mirrored: folders made, files
+ * moved back, their earlier bytes written where they are back, trashed files copied back, new files trashed, folders removed.
+ * nullopt with the reason when the op is not finished, changed nothing, or something it replaced was not kept. Reads a kept
+ * file only when Finished does not say what its trashed file held.
  */
 [[nodiscard]] FRT_CORE_API std::optional<SAssetOp> MakeInverseOp (
 	const SAssetOp& Finished,
@@ -85,11 +86,18 @@ FRT_CORE_API bool KeepForUndo (
 	FString& OutWhy);
 
 // The mount path of a file that has taken the identity which Op would bring back meanwhile: a meta that Op copies to where
-// none is has the GUID of an asset that View knows at another path (a file restored by hand under a new name). Empty: none.
+// none is has the GUID of an asset that View knows at another path (a file restored by hand under a new name). Empty: none. A
+// meta that comes back alone, as it was, takes nothing: its asset lay somewhere else already.
 [[nodiscard]] FRT_CORE_API FString FindTakenIdentity (
 	const SAssetOp& Op,
 	const CMountTable& Mounts,
 	const CRegistryView& View);
+
+// Whether what Undo, the undo of a deletion, would copy back lies in the Recycle Bin still. The kept file and the one in the Bin
+// are one file: it has a name more than those in the undo folders of its root, and that one is not its old place. False where
+// that cannot be told (a file system without second names), where a provider deletes for good, and when Undo is of no
+// deletion. Of many files some are asked about, so it does for the owner thread after a refusal.
+[[nodiscard]] FRT_CORE_API bool IsTrashedInBin (const SAssetOp& Undo, const CMountTable& Mounts);
 
 // Removes the folders of operations that are kept in OwnerRoot, but not those that the unfinished operation of its journal
 // needs: its own, and the ones it copies from. Nothing else that somebody put there, and nothing behind a link. Only for the

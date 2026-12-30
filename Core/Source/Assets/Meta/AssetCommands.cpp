@@ -319,7 +319,10 @@ FString DescribeAssetCommand (const SAssetCommand& Command)
 	switch (Command.Kind)
 	{
 		case AssetCommandKind_E::Edit: return DescribeEdit(Command.Edit);
-		case AssetCommandKind_E::SetMeta: return FString::Format("{} of {}", DescribeEdit(Command.Edit), things);
+		case AssetCommandKind_E::SetMeta:
+			return bAssetsOnly && GetMetaSource(from).has_value()
+				? FString::Format("Replace settings with those of {}", DescribeThings(count, from, "a meta", "metas"))
+				: FString::Format("{} of {}", DescribeEdit(Command.Edit), things);
 		case AssetCommandKind_E::AddRow: return FString::Format("Add {}", DescribeThings(count, to, "a row", "rows"));
 		case AssetCommandKind_E::RenameRow:
 			return FString::Format(
@@ -346,10 +349,15 @@ FString DescribeAssetCommand (const SAssetCommand& Command)
 			{
 				return FString::Format("Move {}", things);
 			}
-			const bool bRename = GetMountPathParent(from) == GetMountPathParent(to);
-			const FStringView target = bRename ? to : GetMountPathParent(to);
-			return FString::Format(
-				"{} {} to {}", bRename ? "Rename" : "Move", things, unicode::ToDisplayText(GetMountPathLeaf(target)));
+			const FString name = unicode::ToDisplayText(GetMountPathLeaf(to));
+			if (GetMountPathParent(from) == GetMountPathParent(to))
+			{
+				return FString::Format("Rename {} to {}", things, name);
+			}
+			const FString place = unicode::ToDisplayText(GetMountPathLeaf(GetMountPathParent(to)));
+			return GetMountPathLeaf(from) == GetMountPathLeaf(to)
+				? FString::Format("Move {} to {}", things, place)
+				: FString::Format("Move {} to {} as {}", things, place, name);
 		}
 		case AssetCommandKind_E::Duplicate: return FString::Format("Duplicate {}", things);
 		case AssetCommandKind_E::Delete: return FString::Format("Delete {}", things);

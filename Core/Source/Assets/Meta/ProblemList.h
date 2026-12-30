@@ -132,6 +132,7 @@ struct SProblemEntry
 	FString Tool;   // the external tool that is missing ("Blender"); empty: none
 #if FRT_WITH_DEV_TOOLS
 	BrokenReference_D Reference;
+	std::optional<MovedOrphan_D> Moved;   // META002: where the asset of the lone meta is now
 #endif
 };
 
@@ -181,8 +182,9 @@ struct ProblemListInputs_D
 // once a record was written, replaced or taken away. RunValidation reads them, and no scan does. Asks the disk: on a worker.
 [[nodiscard]] FRT_CORE_API uint64 FindMigrationsState (const CMountTable& Mounts);
 
-// RunValidation over View with Options, each problem with its asset and type, in RunValidation's order. Reads files and asks
-// the providers: on a worker.
+// RunValidation over View with Options, each problem with its asset and type, in RunValidation's order. Without the files that
+// only wait for an unfinished operation: its own line stands for them all (ListUnfinishedOperations). Reads files and asks the
+// providers: on a worker.
 [[nodiscard]] FRT_CORE_API std::vector<SProblemEntry> ListAssetProblems (
 	const CRegistryView& View,
 	const SValidateOptions& Options);
@@ -298,7 +300,10 @@ struct SProblemFixContext
 #if FRT_WITH_DEV_TOOLS
 // ---------------- The lines that validate does not know ----------------
 
-// What fails to build now (CBuildService::GetBuildProblems), but for what Listed has already. Any thread.
+// What fails to build now (CBuildService::GetBuildProblems), but for what Listed has already: the same problem; that a file is
+// gone which the asset needs (GetMissingCompanion), for that line names the whole path and is there without a build; or that the
+// document has merge conflicts, for that line has their place, and no second build is of any use before they are resolved. Any
+// thread.
 [[nodiscard]] FRT_CORE_API std::vector<SProblemEntry> ListBuildProblems (
 	const CRegistryView& View,
 	std::span<const SDiagnostic> Problems,
@@ -346,8 +351,11 @@ struct LastCook_D
 	const CRegistryView& View,
 	const std::filesystem::path& LocalFolder);
 
-// An entry for each operation that Repairs could not finish (GetUnfinishedOps). Owner thread.
-[[nodiscard]] FRT_CORE_API std::vector<SProblemEntry> ListUnfinishedOperations (const CAssetRepairs& Repairs);
+// An entry for each operation that Repairs could not finish (GetUnfinishedOps), with the files of View whose repairs have to
+// wait for it (null: they are not named). Owner thread.
+[[nodiscard]] FRT_CORE_API std::vector<SProblemEntry> ListUnfinishedOperations (
+	const CAssetRepairs& Repairs,
+	const CRegistryView* View = nullptr);
 
 
 // ---------------- External tools ----------------

@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <utility>
 
+#include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Meta/MetaPaths.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Vcs/VcsStatusTable.h"
@@ -31,12 +33,24 @@ void AddBadge (AssetTile_D& Tile, AssetBadge_E Badge, FStringView Text)
 }
 
 // The file's state, for its record and what is in it.
-void AddFileBadges (AssetTile_D& Tile, const SFileData& File)
+void AddFileBadges (AssetTile_D& Tile, const CRegistryView& View, const SFileData& File)
 {
 	switch (File.MetaState)
 	{
 		case EMetaState::MissingMeta: AddBadge(Tile, AssetBadge_E::MetaMissing, {}); break;
-		case EMetaState::Broken: AddBadge(Tile, AssetBadge_E::MetaMissing, "it is there and cannot be read"); break;
+		case EMetaState::Broken:
+		{
+			FString tooltip = "Its .meta cannot be read";
+			View.ForEachDiagnosticAt(GetMetaPath(File.MountPath), [&] (EProblemSource, const SDiagnostic& Problem)
+			{
+				if (Problem.Code == Meta004)
+				{
+					tooltip.Append(": ").Append(Problem.Message);
+				}
+			});
+			Tile.Badges.push_back({ AssetBadge_E::MetaMissing, ESeverity::Error, std::move(tooltip) });
+			break;
+		}
 		case EMetaState::PendingMeta:
 			if (GetsMeta(File.Class))
 			{
@@ -224,7 +238,7 @@ AssetTile_D MakeAssetTile (const CRegistryView& View, SRecordId Record, const As
 	SFileData row;
 	if (const std::optional<uint32> found = View.FindFileExact(file.MountPath); found && View.GetFile(*found, row))
 	{
-		AddFileBadges(tile, row);
+		AddFileBadges(tile, View, row);
 	}
 	AddProblems(tile, View, Record, Sources);
 	if (HasAnyFlags(data.Flags, ERecordFlags::LoadedThroughRedirect))

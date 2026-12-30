@@ -53,6 +53,7 @@
 #include "Assets/Meta/Lifecycle.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/Validation.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/RecordBuildPlan.h"
@@ -647,7 +648,7 @@ int32 RunStatus (CCommandletContext& Context)
 	using SProblemKey = std::tuple<FString, uint8, uint8>;
 	std::map<SProblemKey, uint32> byCode;
 	SProblemCounts counts;
-	view.ForEachProblem([&] (FStringView, assets::EProblemSource Source, const SDiagnostic& Diagnostic)
+	const auto addProblem = [&] (FStringView, assets::EProblemSource Source, const SDiagnostic& Diagnostic)
 	{
 		++byCode[SProblemKey(
 			Diagnostic.Code != 0u ? FormatDiagnosticCode(Diagnostic.Code) : FString("-"),
@@ -658,7 +659,15 @@ int32 RunStatus (CCommandletContext& Context)
 			case ESeverity::Warning: ++counts.Warnings; break;
 			case ESeverity::Info: ++counts.Infos; break;
 		}
-	});
+	};
+	view.ForEachProblem(addProblem);
+	// A file that an asset needs and no reference names is asked about here: the registry's REF001 is of references alone.
+	std::vector<SDiagnostic> missing;
+	assets::FindMissingCompanions(view, *run.Mounts, missing);
+	for (const SDiagnostic& problem : missing)
+	{
+		addProblem(problem.Subject, assets::EProblemSource::Registry, problem);
+	}
 	// MIG001 (the gate on, the root behind) is the lifecycle's: one more problem by code, so it is counted, listed and
 	// sent as every other is.
 	if (Context.MigrationGap.has_value())
@@ -1524,6 +1533,32 @@ bool ResolveAsset (
 	OutRecord = targets.front();
 	return true;
 }
+
+void PrintNote (const CCommandletContext& Context, FStringView Text)
+{
+	Context.Print(FString::Format("  {}", Text));
+	Context.PrintJson(CJsonObject().AddString("kind", "note").AddString("text", Text));
+}
+
+// That a document which may refer to Record cannot be read: what is listed may not be all.
+void PrintUnreadDocuments (
+	const CCommandletContext& Context,
+	const assets::CRegistryView& View,
+	assets::SRecordId Record)
+{
+	assets::SAssetData asset;
+	if (!View.GetRecord(View.GetOwner(Record), asset))
+	{
+		return;
+	}
+	const FString targets[] = { FString(asset.MountPath) };
+	const FString unread =
+		assets::DescribeUnreadDocuments(View, targets, [&asset] (FStringView Path) { return Path == asset.MountPath; });
+	if (!unread.IsEmpty())
+	{
+		PrintNote(Context, unread);
+	}
+}
 }
 
 
@@ -1557,6 +1592,14 @@ int32 RunRefs (CCommandletContext& Context)
 		[&] (const assets::SDependencyView& Edge) { edges.push_back(MakeEdgeLine(view, Edge)); });
 	Context.Print(FString::Format("{} references:", ToDisplayText(PathOf(view, record))));
 	PrintEdges(Context, edges, true);
+	assets::SAssetData owner;
+	if (view.GetRecord(view.GetOwner(record), owner)
+		&& assets::FormatColumnValues(view, owner.Record, "$ImportStatus")
+			== enum_::ToString(assets::EImportStatus::AnalyzeFailed))
+	{
+		const FString leaf = ToDisplayText(assets::GetMountPathLeaf(owner.MountPath));
+		PrintNote(Context, FString::Format("{} cannot be read, so what it uses is not known", leaf));
+	}
 	return ExitSuccess;
 }
 
@@ -1599,6 +1642,7 @@ int32 RunReferencers (CCommandletContext& Context)
 			Context.PrintJson(CJsonObject().AddString("path", path).AddString("type", type));
 		}
 		Context.Print(FString::Format("{} record(s)", records.size()));
+		PrintUnreadDocuments(Context, view, record);
 		return ExitSuccess;
 	}
 	std::vector<SEdgeLine> edges;
@@ -1607,6 +1651,7 @@ int32 RunReferencers (CCommandletContext& Context)
 		[&] (const assets::SDependencyView& Edge) { edges.push_back(MakeEdgeLine(view, Edge)); });
 	Context.Print(FString::Format("{} is referenced by:", ToDisplayText(PathOf(view, record))));
 	PrintEdges(Context, edges, false);
+	PrintUnreadDocuments(Context, view, record);
 	return ExitSuccess;
 }
 

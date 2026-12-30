@@ -1,7 +1,8 @@
 // The one undo history of the asset commands (Assets/Meta/CommandHistory.h) with edits of documents and with file operations in
 // it, and the queue behind it, over a project whose documents are open (OpenDocuments_T). Invariants:
 // - undo takes the command that was submitted last, running or not, and whatever its kind;
-// - a step that cannot be taken back any more leaves with its reason, one that somebody only blocks stays;
+// - a step that cannot be taken back any more leaves with its reason, the second time where it wrote nothing; one that somebody
+//   only blocks stays;
 // - no edit is lost: a document with changes blocks a command about its file, or is saved first; while its file waits in the
 //   queue it takes no edit; a save writes what was there when it was asked for.
 // Seen failing: an undo that takes the newest command that has ended; a stale entry that stays; an edit that a document takes
@@ -111,7 +112,7 @@ TEST(CommandHistoryTest, EditsOfTwoDocumentsAndAMoveAreUndoneInTheOrderTheyWereM
 	EXPECT_EQ(world.GetDamage(0u), "24");
 	undo("Set Damage in Меч.frt");
 	EXPECT_EQ(world.GetDamage(1u), "10");
-	undo("Move Лук.frt to Нове");
+	undo("Move Лук.frt to Нове as Арбалет.frt");
 	EXPECT_EQ(world.Get(0u).GetMountPath(), kBow);
 	EXPECT_EQ(world.GetDamageOnDisk(0u), "24") << "the save is no step";
 	undo("Set Damage in Лук.frt");
@@ -209,6 +210,98 @@ TEST(CommandHistoryTest, TheEndOfAnOlderCommandLeavesWhatWasUndoneMeanwhile)
 	EXPECT_EQ(world.Commands->DescribeUndo(), "Set Damage in Меч.frt");
 }
 
+// What stood in the way of an undo may be gone the next time it is asked for: the undo is there once more, and not a third
+// time. (Fails when the entry leaves with the first refusal, and when it stays with the second.)
+TEST(CommandHistoryTest, AnUndoThatWroteNothingIsThereOnceMore)
+{
+	for (const bool bCleared : { true, false })
+	{
+		SCOPED_TRACE(bCleared);
+		OpenDocuments_T world("Ще раз", { "Лук", "Меч" });
+		world.SetDamage(1u, "25");
+		Do(world, MakeFileCommand(AssetCommandKind_E::Delete, kBow));
+		const FString other = "$type: DocumentsTest.Weapon\nDamage: 99\n";
+		world.Tree.Write(kBow, other);
+		const AssetCommandOutcome_D first = world.Commands->WaitFor(world.Commands->Undo());
+		EXPECT_EQ(first.State, AssetCommandState_E::NotApplied);
+		EXPECT_TRUE(first.Text.StartsWith("Not undone: ")) << first.Text.CStr();
+		EXPECT_TRUE(
+			first.Text.EndsWith("; nothing was written. Undo tries it again. The deleted files are in the Recycle Bin"))
+			<< first.Text.CStr();
+		EXPECT_EQ(world.Commands->DescribeUndo(), "Delete Лук.frt") << "it can be asked for again";
+		EXPECT_EQ(world.Tree.Read(kBow), other);
+		if (bCleared)
+		{
+			std::error_code ec;
+			std::filesystem::remove(world.Tree.Abs(kBow), ec);
+			const AssetCommandOutcome_D second = world.Commands->WaitFor(world.Commands->Undo());
+			EXPECT_EQ(second.State, AssetCommandState_E::Applied) << second.Text.CStr();
+			EXPECT_TRUE(world.Tree.Read(kBow).Contains("Damage: 10"));
+			EXPECT_EQ(world.Commands->DescribeRedo(), "Delete Лук.frt");
+
+			// Its redo is a new thing to be refused, and has its second time too.
+			world.Tree.Write(kBow, other);
+			const AssetCommandOutcome_D redo = world.Commands->WaitFor(world.Commands->Redo());
+			EXPECT_TRUE(redo.Text.EndsWith("; nothing was written. Redo tries it again")) << redo.Text.CStr();
+			EXPECT_EQ(world.Commands->DescribeRedo(), "Delete Лук.frt");
+			continue;
+		}
+		const AssetCommandOutcome_D second = world.Commands->WaitFor(world.Commands->Undo());
+		EXPECT_EQ(second.State, AssetCommandState_E::NotApplied);
+		EXPECT_TRUE(second.Text.EndsWith(
+			"; nothing was written. It is out of the history now. The deleted files are in the Recycle Bin"))
+			<< second.Text.CStr();
+		EXPECT_EQ(world.Commands->DescribeUndo(), "Set Damage in Меч.frt") << "nothing behind it is blocked for good";
+		EXPECT_EQ(world.Commands->DescribeRedo(), "");
+	}
+}
+
+// Held by git or a lock it has not been tried: that is no refusal of its own, however often it is asked for. (Fails when every
+// refusal counts.)
+TEST(CommandHistoryTest, AnUndoThatIsOnlyHeldStaysAsOftenAsItIsHeld)
+{
+	OpenDocuments_T world("Тримають", { "Лук" });
+	Do(world, MakeFileCommand(AssetCommandKind_E::Move, kBow, "/Project/Зброя/Арбалет.frt"));
+	world.Tree.Vcs.SetBusy(true, true);
+	for (uint32 attempt = 0u; attempt < 3u; ++attempt)
+	{
+		const AssetCommandOutcome_D held = world.Commands->WaitFor(world.Commands->Undo());
+		EXPECT_EQ(held.State, AssetCommandState_E::Refused) << held.Text.CStr();
+		EXPECT_FALSE(held.Text.Contains("history")) << held.Text.CStr();
+		EXPECT_EQ(world.Commands->DescribeUndo(), "Rename Лук.frt to Арбалет.frt");
+	}
+	world.Tree.Vcs.SetBusy(false);
+	const AssetCommandOutcome_D undone = world.Commands->WaitFor(world.Commands->Undo());
+	EXPECT_EQ(undone.State, AssetCommandState_E::Applied) << undone.Text.CStr();
+	EXPECT_TRUE(world.Tree.Exists(kBow));
+}
+
+// Where the deleted files are is said only while they are there: not once somebody has emptied the Recycle Bin, though the
+// undo has the files still, nor when they were moved in the same session, which gives them one more name in the undo folder.
+TEST(CommandHistoryTest, TheRecycleBinIsNamedOnlyWhileTheFilesAreInIt)
+{
+	for (const bool bEmptied : { false, true })
+	{
+		SCOPED_TRACE(bEmptied);
+		OpenDocuments_T world("Кошик", { "Лук" });
+		const FString moved = "/Project/Зброя/Арбалет.frt";
+		Do(world, MakeFileCommand(AssetCommandKind_E::Move, kBow, moved));
+		Do(world, MakeFileCommand(AssetCommandKind_E::Delete, moved));
+		if (bEmptied)
+		{
+			std::error_code ec;
+			for (const auto& entry : std::filesystem::directory_iterator(world.Tree.Tree / "Кошик", ec))
+			{
+				std::filesystem::remove(entry.path(), ec);
+			}
+		}
+		world.Tree.Write(moved, "$type: DocumentsTest.Weapon\nDamage: 99\n");
+		const AssetCommandOutcome_D refused = world.Commands->WaitFor(world.Commands->Undo());
+		EXPECT_EQ(refused.State, AssetCommandState_E::NotApplied) << refused.Text.CStr();
+		EXPECT_EQ(refused.Text.Contains("The deleted files are in the Recycle Bin"), !bEmptied) << refused.Text.CStr();
+	}
+}
+
 TEST(CommandHistoryTest, AStaleEntryLeavesWithItsReasonAndALockedOneStays)
 {
 	OpenDocuments_T world("Застаріле", { "Лук", "Меч" });
@@ -224,9 +317,14 @@ TEST(CommandHistoryTest, AStaleEntryLeavesWithItsReasonAndALockedOneStays)
 
 	// Somebody writes the moved file: to take it back would move work that nobody has seen here.
 	world.Tree.Write("/Project/Зброя/Арбалет.frt", "$type: DocumentsTest.Weapon\nDamage: 99\n");
-	const AssetCommandOutcome_D stale = world.Commands->WaitFor(world.Commands->Undo());
-	EXPECT_NE(stale.State, AssetCommandState_E::Applied);
-	EXPECT_TRUE(stale.Text.StartsWith("Not undone: ")) << stale.Text.CStr();
+	for (uint32 attempt = 0u; attempt < 2u; ++attempt)
+	{
+		EXPECT_EQ(world.Commands->DescribeUndo(), "Rename Лук.frt to Арбалет.frt");
+		const AssetCommandOutcome_D stale = world.Commands->WaitFor(world.Commands->Undo());
+		EXPECT_NE(stale.State, AssetCommandState_E::Applied);
+		EXPECT_TRUE(stale.Text.StartsWith("Not undone: ")) << stale.Text.CStr();
+		EXPECT_FALSE(stale.Text.Contains("Recycle Bin")) << stale.Text.CStr();
+	}
 	EXPECT_TRUE(world.Tree.Exists("/Project/Зброя/Арбалет.frt"));
 	EXPECT_FALSE(world.Tree.Exists(kBow));
 	EXPECT_EQ(world.Commands->DescribeUndo(), "Set Damage in Меч.frt");

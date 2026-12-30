@@ -77,6 +77,7 @@ struct SLifecycleSource
 	FString MetaSpelling;   // when bMetaCaseDiffers: the meta's mount path as the listing spells it
 	bool bLfsPointer = false;
 	bool bWritable = false;   // the mount is owned, this process is the writer, the file is not read-only
+	bool bReadOnly = false;   // the file is read-only on the disk, so no run writes its meta
 	uint64 LastEventMs = 0u;
 	uint64 MetaGoneMs = 0u;   // 0: not gone
 };
@@ -118,6 +119,8 @@ struct SLiveGuid
 {
 	SGuid Guid;
 	FString MetaPath;
+	// The file that the meta names is there. Read only for a meta outside the run's Sources and Metas, which say it themselves.
+	bool bHasFile = true;
 };
 
 

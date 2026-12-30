@@ -311,6 +311,31 @@ TEST(ConsolidateTest, ABrokenOrNewerMetaOfEitherRefusesItBeforeTheFirstWrite)
 	}
 }
 
+// Whoever puts one asset in the place of another hears that a document may name it which nothing can read.
+TEST(ConsolidateTest, WhatCannotBeReadIsNamedByAConsolidationAndByAReplacement)
+{
+	constexpr FStringLiteral kNote = "1 document cannot be read, so what it uses is not known: Щит.frt";
+	for (const bool bMerging : { true, false })
+	{
+		SCOPED_TRACE(bMerging ? "in the middle of a merge" : "after it");
+		ReferenceWorld_T world(bMerging ? "Нечитане" : "Прочитане");
+		WritePictures(world);
+		world.WriteGun(
+			"Зброя/Щит.frt", kGuidF, bMerging ? "<<<<<<< HEAD\nIcon: null\n=======\n>>>>>>> гілка\n" : "Icon: null\n");
+		world.Open();
+		const auto countNotes = [&kNote] (const AssetCommandPlan_D& Plan)
+		{
+			return std::ranges::count(Plan.Notes, FString(kNote));
+		};
+		const ptrdiff_t expected = bMerging ? 1 : 0;
+		EXPECT_EQ(countNotes(world.Plan(MakeConsolidate(kGuidB, kGuidA))), expected);
+		EXPECT_EQ(countNotes(world.Plan(MakeReplace(IdOf(kGuidB), IdOf(kGuidA)), false)), expected)
+			<< "beside the one that has to be changed by hand";
+		EXPECT_EQ(countNotes(world.Plan(MakeReplace(IdOf(kOlderGuid), IdOf(kGuidA)))), expected)
+			<< "an id that nothing has";
+	}
+}
+
 TEST(ConsolidateTest, OnlyAnAssetOfTheSameTypeThatDoesNotNeedTheOtherCanTakeItsPlace)
 {
 	ReferenceWorld_T world("Типи");

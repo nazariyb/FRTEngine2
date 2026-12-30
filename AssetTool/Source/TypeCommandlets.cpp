@@ -758,6 +758,15 @@ int32 RunSchemaLock (CCommandletContext& Context)
 					"can fix: fix the code first (meta::FormerTypeNames, meta::FormerNames); nothing is written",
 					selfProblems.size(), selfProblems.size() == 1u ? "" : "s"));
 		}
+		if (check.ConflictLine != 0u)
+		{
+			// Each of the two sides may have a former name that the other has not: nobody has looked at them yet.
+			return Context.Fail(
+				ExitProblems,
+				FString::Format(
+					"schema-lock --update: {} {}: resolve them first; nothing is written", DisplayPath(file),
+					assets::DescribeConflict(check.ConflictLine)));
+		}
 		// The person accepts what the old lock held and the code no longer has (or a lock that did not parse): each said, then
 		// written over. A lock that was not there is no news.
 		if (current.has_value())
@@ -835,8 +844,8 @@ int32 RunSchemaLock (CCommandletContext& Context)
 		report(
 			bReadable ? "broken" : "unreadable",
 			FString::Format(
-				"{}: {} problem{} (TYPE002): the code no longer matches the lock", DisplayPath(file), problems.size(),
-				problems.size() == 1u ? "" : "s"),
+				"{}: {} problem{} (TYPE002): {}", DisplayPath(file), problems.size(), problems.size() == 1u ? "" : "s",
+				bReadable ? "the code no longer matches the lock" : "the code is not checked against it"),
 			typeCount, static_cast<uint32>(problems.size()));
 		return ExitProblems;
 	}

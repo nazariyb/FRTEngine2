@@ -23,6 +23,7 @@
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/DocumentWriters.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/Migrations.h"
 #include "Assets/Pipeline/ImporterTable.h"
@@ -44,6 +45,7 @@
 #include "Reflect/DataTreeYaml.h"
 #include "Reflect/ReflectedAccess.h"
 #include "Reflect/TypeRegistry.h"
+#include "Text/Uri.h"
 #include "Unicode/DisplayText.h"
 
 
@@ -229,6 +231,13 @@ void DescribeAction (
 	});
 }
 
+// Whether Problem is of a file that a repair could not be made for, since an operation is unfinished that has to be over first
+// (CAssetWriter::Run says so).
+[[nodiscard]] bool HasToWaitForOperation (const SDiagnostic& Problem)
+{
+	return Problem.Code == 0u && Problem.Message.View().Contains(" has to be finished or abandoned first");
+}
+
 // Why this process does not write Mount; empty: it does.
 [[nodiscard]] FString ExplainNotWritten (const SProblemFixContext& Context, const SMount* Mount)
 {
@@ -387,8 +396,13 @@ public:
 		{
 			return;
 		}
-		Read(Entry);
 		BrokenReference_D& reference = Entry.Reference;
+		if (const FStringView file = GetMissingCompanion(Entry.Problem); !file.IsEmpty())
+		{
+			reference.Text = FString(file);   // it is brought back, not named anew: nothing else would do
+			return;
+		}
+		Read(Entry);
 		bool bSeveral = false;
 		const SDependencyView* const edge = FindEdge(code, Entry.Problem.FieldPath, bSeveral);
 		if (bSeveral)
@@ -825,10 +839,35 @@ private:
 				break;
 			case Type003: AddUnknownField(); break;
 			case Name003: AddPrune(); break;
+			case Meta002: AddMovedOrphan(); break;
 			case Path001:
 			case Path002: AddLegalName(); break;
 			default: break;
 		}
+	}
+
+	// The asset has this meta's Guid somewhere else: what only this one says goes there, and it is not needed any more.
+	void AddMovedOrphan ()
+	{
+		if (!Entry.Moved.has_value() || !Entry.Moved->bSameSettings.has_value())
+		{
+			return;
+		}
+		AssetCommandItem_D item;
+		item.From = Problem.Subject;
+		if (*Entry.Moved->bSameSettings)
+		{
+			item.With = Entry.Moved->Asset;
+			Add(EProblemFixKind::Apply, "Delete it", "the asset has a meta that says the same",
+				MakeCommand(AssetCommandKind_E::Delete, item));
+			return;
+		}
+		item.Asset = Entry.Moved->Asset;
+		Add(EProblemFixKind::Apply, "Use its settings",
+			FString::Format(
+				"writes them into the meta of {}, which keeps its former paths and names, and deletes this one",
+				unicode::ToDisplayText(Entry.Moved->Path)),
+			MakeCommand(AssetCommandKind_E::SetMeta, item));
 	}
 
 	void AddOperation ()
@@ -847,7 +886,8 @@ private:
 					MakeCommand(AssetCommandKind_E::RetryOperation, root), op.Root);
 			}
 			Add(EProblemFixKind::Apply, "Abandon",
-				"ends the operation where it stands: nothing is written, and the steps that were not done are listed",
+				"ends the operation where it stands: files that got lost on the way are put back, and the steps that were not "
+				"done are listed",
 				MakeCommand(AssetCommandKind_E::AbandonOperation, root), op.Root);
 		}
 	}
@@ -1299,6 +1339,7 @@ SValidateOptions MakeProblemListOptions (
 	SValidateOptions options;
 	options.Mounts = &Registry.GetMounts();
 	options.Rules = &Registry.GetRules();
+	options.bScanComplete = Registry.IsInitialScanComplete();
 	if (const CAssetRepairs* repairs = Registry.GetRepairs(); repairs != nullptr)
 	{
 		for (const SMount& mount : options.Mounts->GetMounts())
@@ -1371,6 +1412,7 @@ std::vector<SProblemEntry> ListAssetProblems (const CRegistryView& View, const S
 {
 	std::vector<SDiagnostic> problems;
 	RunValidation(View, Options, problems);
+	std::erase_if(problems, HasToWaitForOperation);
 	std::vector<SProblemEntry> entries;
 	entries.reserve(problems.size());
 #if FRT_WITH_DEV_TOOLS
@@ -1382,6 +1424,10 @@ std::vector<SProblemEntry> ListAssetProblems (const CRegistryView& View, const S
 		FindSource(View, entry);
 #if FRT_WITH_DEV_TOOLS
 		references.Describe(entry);
+		if (entry.Problem.Code == Meta002 && Options.Mounts != nullptr)
+		{
+			entry.Moved = FindMovedOrphan(View, *Options.Mounts, entry.Problem.Subject);
+		}
 #endif
 	}
 	return entries;
@@ -1654,10 +1700,31 @@ std::vector<SProblemEntry> ListBuildProblems (
 		return entries;
 	}
 	std::multimap<FStringView, const SDiagnostic*> listed;   // by subject
+	std::multimap<FStringView, FStringView> missing;         // by asset: the names of the files that it needs and that are gone
+	std::set<FStringView> conflicted;                        // the documents with the lines of both sides of a merge
 	for (const SProblemEntry& entry : Listed)
 	{
 		listed.emplace(entry.Problem.Subject, &entry.Problem);
+		if (entry.Problem.Line != 0u && entry.Problem.Message == DescribeConflict(entry.Problem.Line))
+		{
+			conflicted.insert(entry.Asset);   // nothing can be made of it, whatever a build says of what it read
+		}
+		if (const FStringView file = GetMissingCompanion(entry.Problem); !file.IsEmpty())
+		{
+			missing.emplace(entry.Asset, GetMountPathLeaf(file));
+		}
 	}
+	// A build that stopped at such a file says once more, and with less, what the line about the file says.
+	const auto isAboutMissing = [&] (const SDiagnostic& Problem)
+	{
+		const auto [begin, end] = missing.equal_range(FindAsset(View, Problem.Subject));
+		const std::optional<FString> plain = begin != end ? text::DecodeUriEscapes(Problem.Message) : std::nullopt;   // it has the name as the file writes it
+		return std::any_of(begin, end, [&] (const auto& File)
+		{
+			return Problem.Message.View().Contains(File.second)
+				|| (plain.has_value() && plain->View().Contains(File.second));
+		});
+	};
 	for (const SDiagnostic& problem : Problems)
 	{
 		const auto [begin, end] = listed.equal_range(problem.Subject);
@@ -1665,7 +1732,7 @@ std::vector<SProblemEntry> ListBuildProblems (
 		{
 			return Known.second->Code == problem.Code && Known.second->Message == problem.Message;
 		});
-		if (!bListed)
+		if (!bListed && !isAboutMissing(problem) && !conflicted.contains(FindAsset(View, problem.Subject)))
 		{
 			entries.push_back(MakeEntry(View, problem));
 			entries.back().Origin = ProblemOrigin_E::Build;
@@ -1771,7 +1838,43 @@ LastCook_D ReadLastCook (const CRegistryView& View, const std::filesystem::path&
 	return cook;
 }
 
-std::vector<SProblemEntry> ListUnfinishedOperations (const CAssetRepairs& Repairs)
+
+namespace
+{
+// ". 5 files get their .meta or its repair when it is over: a.png, b.png, c.png and 2 more"; empty: nothing waits.
+[[nodiscard]] FString DescribeWaitingFiles (const CRegistryView& View, bool bOfEngine)
+{
+	constexpr size_t kMaxNamed = 3u;
+	std::vector<FStringView> files;
+	View.ForEachProblem([&] (FStringView Subject, EProblemSource, const SDiagnostic& Problem)
+	{
+		if (HasToWaitForOperation(Problem) && Subject.StartsWith("/Engine/") == bOfEngine)
+		{
+			files.push_back(Subject);
+		}
+	});
+	if (files.empty())
+	{
+		return {};
+	}
+	std::ranges::sort(files, LessPortableThenBytes);
+	FString text = files.size() == 1u
+		? FString(". 1 file gets its .meta or its repair when it is over: ")
+		: FString::Format(". {} files get their .meta or their repair when it is over: ", files.size());
+	for (size_t i = 0u; i < std::min(files.size(), kMaxNamed); ++i)
+	{
+		text.Append(i == 0u ? "" : ", ").Append(unicode::ToDisplayText(GetMountPathLeaf(files[i])));
+	}
+	if (files.size() > kMaxNamed)
+	{
+		text.AppendFormat(" and {} more", files.size() - kMaxNamed);
+	}
+	return text;
+}
+}
+
+
+std::vector<SProblemEntry> ListUnfinishedOperations (const CAssetRepairs& Repairs, const CRegistryView* View)
 {
 	std::vector<SProblemEntry> entries;
 	for (const UnfinishedOp_D& op : Repairs.GetUnfinishedOps())
@@ -1783,6 +1886,10 @@ std::vector<SProblemEntry> ListUnfinishedOperations (const CAssetRepairs& Repair
 			? op.Why
 			: FString::Format(
 				"'{}' could not be finished, and nothing else is written until it is: {}", op.Verb, op.Why);
+		if (View != nullptr)
+		{
+			entry.Problem.Message += DescribeWaitingFiles(*View, op.Root == "/Engine");
+		}
 		entry.Asset = op.Root;
 		entry.bFolder = true;
 		entry.Origin = ProblemOrigin_E::Operation;

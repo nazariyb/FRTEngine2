@@ -9,6 +9,7 @@
 
 #include "Assets/AssetTypes.h"
 #include "Assets/Browsing/PickerQuery.h"
+#include "Assets/Meta/Validation.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Reflect/TypeRegistry.h"
 #include "Unicode/Ascii.h"
@@ -489,9 +490,12 @@ void MakeDeleteDialog (
 	if (Plan.Uses.empty())
 	{
 		// A plan that is refused may not have looked.
-		Dialog.Text = !Plan.Refusals.empty() ? ""
-			: Command.Items.size() == 1u ? "Nothing uses it."
-			: "Nothing uses them.";
+		Dialog.Text = !Plan.Refusals.empty()
+			? FString()
+			: FString::Format(
+				"Nothing {}uses {}.",
+				std::ranges::any_of(Plan.Notes, assets::IsAboutUnreadDocuments) ? "that can be read " : "",
+				Command.Items.size() == 1u ? "it" : "them");
 	}
 	else
 	{

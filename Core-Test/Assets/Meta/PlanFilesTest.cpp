@@ -33,6 +33,7 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/DocumentWriters.h"
 #include "Assets/Meta/IdLedger.h"
+#include "Assets/Meta/Validation.h"
 #include "Containers/String.h"
 #include "Platform/FileMove.h"
 #include "Platform/Platform.h"
@@ -137,6 +138,11 @@ FString MakeConflictedMeta (uint8 Number)
 		"FormatVersion: 1\nGuid: {}\nLabels:\n<<<<<<< HEAD\n  - Наша\n=======\n  - Їхня\n>>>>>>> гілка\n",
 		MakeId(Number).ToString());
 }
+
+
+// A document as a merge leaves it whose two sides changed one field.
+constexpr FStringLiteral kConflicted =
+	"$type: FilesTest.Weapon\n<<<<<<< HEAD\nIcon: /Project/Дерево.png\n=======\nIcon: null\n>>>>>>> гілка\n";
 
 
 // The planner of Command's kind, for a test that has to stand between it and the operation.
@@ -1005,6 +1011,102 @@ TEST(PlanFilesTest, WhatHasAConflictInItsMetaStaysAndTheOthersGo)
 		world.Plan(MakeCommand(AssetCommandKind_E::Import, { OfPath(picture, "/Project/Клен.png") }));
 	ASSERT_EQ(import.Refusals.size(), 1u);
 	EXPECT_EQ(import.Refusals[0].Message, "Клен.png.meta has merge conflicts: resolve them first");
+}
+
+// The same for the document itself, whose old place its own meta would name while nothing can read it: a merge that goes on
+// afterwards finds nothing at the path that it wrote it to. What writes only its meta goes on.
+TEST(PlanFilesTest, ADocumentInTheMiddleOfAMergeStaysWhereItIs)
+{
+	FileWorld_T world("Злиття документа");
+	world.WriteProject();
+	const FString bow = "/Project/Зброя/Лук.frt";
+	world.Tree.Write(bow, kConflicted);
+	world.Open();
+	const Files_D before = world.Capture();
+	constexpr FStringLiteral kWhy = "Лук.frt has merge conflicts: resolve them first";
+	const std::pair<const char*, SAssetCommand> alone[] = {
+		{ "move", MakeCommand(AssetCommandKind_E::Move, { OfPath(bow, "/Project/Нове/Лук.frt") }) },
+		{ "rename", MakeCommand(AssetCommandKind_E::Move, { OfPath(bow, "/Project/Зброя/Сагайдак.frt") }) },
+		{ "folder", MakeCommand(AssetCommandKind_E::Move, { OfPath("/Project/Зброя", "/Project/Нове/Зброя") }) },
+		{ "copy", MakeCommand(AssetCommandKind_E::Duplicate, { OfPath(bow) }) }
+	};
+	for (const auto& [name, command] : alone)
+	{
+		SCOPED_TRACE(name);
+		const AssetCommandPlan_D plan = world.Plan(command);
+		ASSERT_EQ(plan.Refusals.size(), 1u) << world.Describe(plan).CStr();
+		EXPECT_EQ(plan.Refusals[0].Message, kWhy);
+		EXPECT_EQ(world.Run(command).State, AssetCommandState_E::Refused);
+		EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+	}
+
+	const AssetCommandOutcome_D moved = world.Run(MakeCommand(
+		AssetCommandKind_E::Move, { OfPath(bow, "/Project/Нове/Лук.frt"), OfAsset(1u, "/Project/Нове/Дерево.png") }));
+	EXPECT_EQ(moved.State, AssetCommandState_E::Applied) << world.Describe(moved).CStr();
+	EXPECT_TRUE(
+		moved.Text.StartsWith(FString::Format("Moved Дерево.png to Нове. Note: {}. Лук.frt is left out.", kWhy)))
+		<< moved.Text.CStr();
+	EXPECT_EQ(world.Tree.Read(bow), kConflicted);
+	world.Undo();
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+
+	SAssetCommand label = MakeCommand(AssetCommandKind_E::SetMeta, { OfPath(bow) });
+	label.Edit.Op = reflect::EReflectedEditOp::AddKey;
+	label.Edit.FieldPath = "Labels.Нова";
+	EXPECT_TRUE(world.Plan(label).Refusals.empty()) << "the document stays as it is";
+	EXPECT_TRUE(world.Plan(MakeCommand(AssetCommandKind_E::Delete, { OfPath(bow) })).Refusals.empty());
+
+	// Resolved behind the registry's back it may go, and one that got its markers since the scan stays.
+	world.Tree.Write(bow, "$type: FilesTest.Weapon\n");
+	EXPECT_TRUE(world.Plan(MakeCommand(AssetCommandKind_E::Duplicate, { OfPath(bow) })).Refusals.empty());
+}
+
+// "Nothing uses it" would be untrue of an asset that a document names which nothing can read.
+TEST(PlanFilesTest, ADeletionSaysWhichDocumentsCannotBeRead)
+{
+	FileWorld_T world("Нечитане");
+	world.WriteProject();
+	world.Open();
+	const auto getUnread = [&world] (SAssetCommand Command)
+	{
+		std::vector<FString> notes;
+		for (const FString& note : world.Plan(Command).Notes)
+		{
+			if (IsAboutUnreadDocuments(note))
+			{
+				notes.push_back(note);
+			}
+		}
+		return notes;
+	};
+	const SAssetCommand picture = MakeCommand(AssetCommandKind_E::Delete, { OfAsset(1u) });
+	EXPECT_EQ(getUnread(picture), std::vector<FString> {});
+
+	world.Tree.Write("/Project/Зброя/Лук.frt", kConflicted);
+	ASSERT_TRUE(world.Registry->ScanPathsSynchronous(std::vector<FString> { "/Project/Зброя/Лук.frt" }, 60.0));
+	world.Settle();
+	EXPECT_EQ(
+		getUnread(picture),
+		std::vector<FString> { "1 document cannot be read, so what it uses is not known: Лук.frt" });
+	EXPECT_EQ(getUnread(MakeCommand(AssetCommandKind_E::Delete, { OfAsset(4u) })), std::vector<FString> {})
+		<< "who goes too misses nothing";
+
+	std::vector<FString> added;
+	for (uint32 i = 1u; i <= 7u; ++i)
+	{
+		added.push_back(FString::Format("/Project/Нечитані/{}.frt", i));
+		world.Tree.Write(added.back(), i == 7u ? "$type: [ 1\n" : kConflicted.View());
+	}
+	ASSERT_TRUE(world.Registry->ScanPathsSynchronous(added, 60.0));
+	world.Settle();
+	EXPECT_EQ(
+		getUnread(picture),
+		std::vector<FString> {
+			"8 documents cannot be read, so what they use is not known: Лук.frt, 1.frt, 2.frt and 5 more"
+		});
+	EXPECT_EQ(
+		getUnread(MakeCommand(AssetCommandKind_E::Delete, { OfAsset(1u), OfPath("/Project/Нечитані") })),
+		std::vector<FString> { "1 document cannot be read, so what it uses is not known: Лук.frt" });
 }
 
 // Another asset that had the name too: the plan says what NAME003 will.
@@ -1951,6 +2053,85 @@ TEST(PlanFilesTest, AMetaKeepsWhateverAnEditDoesNotName)
 	broken.Items = { OfPath("/Project/Зламане.png") };
 	EXPECT_EQ(world.Run(broken).State, AssetCommandState_E::Refused);
 	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+}
+
+// Git writes the metas of old places again, with what others have changed in them: the settings go to the assets, which keep who
+// they are and were, and those metas go, of many assets in one operation. (Fails when the asset takes the former paths too, and
+// when a meta goes that is something else by now.)
+TEST(PlanFilesTest, WhatTheMetasOfOldPlacesSayGoesToTheirAssets)
+{
+	FileWorld_T world("Старі місця");
+	world.WriteProject();
+	world.WriteAsset(
+		"/Project/Дерево.png", MakePngText(10u), 1u,
+		"Labels:\n  - Моя\nFormerNames:\n  - Oak\nAliases:\n  - 7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061\n"
+		"FormerPaths:\n  - /Project/Ліс/Дерево.png\n");
+	const FString old = "/Project/Ліс/Дерево.png.meta";
+	const FString oldBow = "/Project/Ліс/Лук.frt.meta";
+	const auto writeOld = [&] (const FString& Path, uint8 Number, FStringView Rest)
+	{
+		world.Tree.Write(Path, FString::Format("FormatVersion: 1\nGuid: {}\n{}", MakeId(Number).ToString(), Rest));
+	};
+	writeOld(old, 1u, "Labels:\n  - Їхня\nFormerPaths:\n  - /Project/Давно.png\nCook: Never\n");
+	writeOld(oldBow, 4u, "Labels:\n  - Друга\n");
+	world.Tree.Write("/Project/Ліс/Пень.txt", "лишається");
+	world.Open();
+	const SAssetMeta before = world.MetaOf("/Project/Дерево.png");
+	const Files_D files = world.Capture();
+	SAssetCommand take = MakeCommand(AssetCommandKind_E::SetMeta, { OfAsset(1u), OfAsset(4u) });
+	take.Items[0].From = old;
+	take.Items[1].From = oldBow;
+	const AssetCommandPlan_D plan = world.Plan(take);
+	EXPECT_EQ(plan.Op.Steps.size(), 4u) << world.Describe(plan).CStr();
+	(void)world.Do(take);
+	EXPECT_EQ(DescribeAssetCommand(take), "Replace settings with those of 2 metas");
+	SAssetMeta wanted = before;
+	wanted.Labels = { "Їхня" };
+	wanted.Cook = ECookRule::Never;
+	FString wantedText;
+	ASSERT_TRUE(EmitMeta(wanted, wantedText));
+	EXPECT_EQ(world.Tree.Read("/Project/Дерево.png.meta"), wantedText);
+	EXPECT_EQ(world.MetaOf("/Project/Зброя/Лук.frt").Labels, std::vector<FString> { "Друга" });
+	EXPECT_FALSE(world.Tree.Exists(old) || world.Tree.Exists(oldBow));
+	world.Undo();
+	EXPECT_EQ(DescribeDifference(files, world.Capture()), "");
+
+	take.Items.pop_back();
+	EXPECT_EQ(DescribeAssetCommand(take), "Replace settings with those of Дерево.png.meta");
+	const auto expectRefusal = [&] (FStringView Reason)
+	{
+		const AssetCommandPlan_D refused = world.Plan(take);
+		ASSERT_EQ(refused.Refusals.size(), 1u) << world.Describe(refused).CStr();
+		EXPECT_TRUE(refused.Refusals[0].Message.Contains(Reason)) << refused.Refusals[0].Message.CStr();
+	};
+	world.Tree.Write("/Project/Ліс/Дерево.png", MakePngText(11u));
+	expectRefusal("'/Project/Ліс/Дерево.png.meta' has changed since: look again");
+	std::filesystem::remove(world.Tree.Abs("/Project/Ліс/Дерево.png"));
+	writeOld(old, 9u, "");
+	expectRefusal("'/Project/Ліс/Дерево.png.meta' is the meta of another asset");
+	world.Tree.Write(old, MakeConflictedMeta(1u));
+	expectRefusal("has merge conflicts");
+	std::filesystem::remove(world.Tree.Abs(old));
+	expectRefusal("'/Project/Ліс/Дерево.png.meta' has changed since: look again");
+
+	// One that says the same goes, and only as long as it does: git may have written it once more.
+	constexpr FStringLiteral kSame = "Labels:\n  - Стара\nFormerPaths:\n  - /Project/Давно.frt\n";
+	SAssetCommand spare = MakeCommand(AssetCommandKind_E::Delete, { OfPath(oldBow) });
+	spare.Items[0].With = OfAsset(4u).Asset;
+	writeOld(oldBow, 4u, kSame);
+	const AssetCommandPlan_D goes = world.Plan(spare);
+	EXPECT_TRUE(goes.Refusals.empty()) << world.Describe(goes).CStr();
+	EXPECT_EQ(goes.Op.Steps.size(), 1u) << world.Describe(goes).CStr();
+	take = spare;
+	for (const FStringView rest : { FStringView("Labels:\n  - Нова\n"), FStringView("Cook: Never\n") })
+	{
+		writeOld(oldBow, 4u, rest);
+		expectRefusal("'/Project/Ліс/Лук.frt.meta' has changed since: look again");
+	}
+	writeOld(oldBow, 9u, "");
+	expectRefusal("'/Project/Ліс/Лук.frt.meta' has changed since: look again");
+	spare.Items[0].With = {};
+	EXPECT_TRUE(world.Plan(spare).Refusals.empty()) << "somebody who names the file itself means it";
 }
 
 // Of the metas that an edit writes, the ones that lose a `#` comment by it, and none that it leaves as it is. A repair, which

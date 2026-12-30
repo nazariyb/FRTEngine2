@@ -16,6 +16,7 @@
 
 #include "AssetWriterTestUtils.h"
 #include "TestCommon.h"
+#include "TestProcess.h"
 
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetWriter.h"
@@ -23,6 +24,7 @@
 #include "Assets/Meta/OpUndo.h"
 #include "Assets/Vcs/NoneVcsProvider.h"
 #include "Containers/String.h"
+#include "Jobs/WorkerPool.h"
 #include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
 
@@ -160,14 +162,14 @@ public:
 	virtual uint32 GetPatienceMs () const override { return PatienceMs; }
 
 	virtual SVcsResult FindPutAway (
-		std::span<const FString> Files,
+		std::span<const VcsMissing_D> Files,
 		std::chrono::system_clock::time_point,
 		std::vector<bool>& Out) override
 	{
 		Out.clear();
-		for (const FString& file : Files)
+		for (const VcsMissing_D& file : Files)
 		{
-			Out.push_back(PutAway.contains(file));
+			Out.push_back(PutAway.contains(file.File));
 		}
 		return {};
 	}
@@ -671,7 +673,7 @@ TEST_F(OpWatchTest_T, AnOperationThatNobodyGoesOnWithKeepsTheLastNameOfAFile)
 	SAssetWriteReport ended;
 	FString error;
 	EXPECT_FALSE(Tree->Writer->Abandon(left, ended, &error));
-	EXPECT_NE(error.Find("Git is changing files"), FStringView::NotFound) << error.CStr();
+	EXPECT_EQ(error, "Git is still changing files: try again when it is done");
 	EXPECT_TRUE(Tree->Writer->GetUnfinished().has_value());
 }
 
@@ -1071,7 +1073,7 @@ TEST_F(OpWatchTest_T, WhatAPersonRemovedAfterACrashComesBackOnlyWhenAsked)
 			}
 
 			const FStringView why =
-				"files that it had moved are gone, and \"Retry\" brings back those that are nowhere else";
+				"files that it had moved are gone, and \"Retry\" and \"Abandon\" both bring back those that are nowhere else";
 			SAssetWriteReport started;
 			FString error;
 			EXPECT_EQ(Tree->Writer->GetWhyItWaits(), why);
@@ -1086,7 +1088,8 @@ TEST_F(OpWatchTest_T, WhatAPersonRemovedAfterACrashComesBackOnlyWhenAsked)
 			EXPECT_TRUE(
 				bRetry ? Tree->Writer->RollForward(started, &error) : Tree->Writer->Abandon(left, started, &error))
 				<< error.CStr();
-			EXPECT_STREQ(Where().CStr(), bRetry ? "NNNNNNNN" : "----OOOO");
+			EXPECT_STREQ(Where().CStr(), bRetry ? "NNNNNNNN" : "NNNNOOOO");
+			EXPECT_EQ(started.PutBack.size(), bRetry ? 0u : 4u);
 			EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
 		}
 	}
@@ -1374,4 +1377,172 @@ TEST_F(OpWatchTest_T, AFolderThatWasMadeForNothingLeavesNothingToDecide)
 	EXPECT_FALSE(Report.bAsksPerson);
 	EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
 	EXPECT_FALSE(platform::Stat(Tree->Abs("/Project/BulkA")).has_value());
+}
+
+// The editor closes while a move that failed goes back, beside a command that has just taken one of its files.
+TEST_F(OpWatchTest_T, AProcessThatEndsKeepsTheLastNameOfAFileOnItsWayBack)
+{
+	const SAssetOp op = MakeMoves();
+	std::optional<HeldFile_T> held;
+	SAssetCommandResult left;
+	bool bMoved = false;
+	bool bTaken = false;
+	Provider.OnFile = [&] (size_t File)
+	{
+		if (File == 6u && !held.has_value())
+		{
+			held.emplace(Tree->Abs(GetPath("Bulk", 6u)));
+		}
+	};
+	{
+		jobs::CWorkerPool pool;
+		const uint64 group = pool.CreateCancelGroup();
+		Provider.OnLook = [&]
+		{
+			bMoved = bMoved || Where() == "NNNNNNOO";
+			if (bMoved && !bTaken && Where() == "OOOOOOOO")
+			{
+				bTaken = true;
+				Take("Bulk", 3u, false);
+				Provider.Write(VcsActivity_E::Rewriting);
+				pool.Cancel(group);
+			}
+		};
+		(void)pool.Submit(jobs::EWorkPriority::Normal, group, [&] { left = RunAssetOp(*Tree->Writer, op); });
+		EXPECT_TRUE(test::WaitUntil([&]
+		{
+			pool.PumpCompletions();
+			return pool.IsIdle();
+		}));
+	}
+	EXPECT_TRUE(bTaken);
+	EXPECT_STREQ(Where().CStr(), "OOO-OOOO");
+	EXPECT_TRUE(left.Report.bLeftUnfinished) << "given up, it would take its undo folder with it, and the file";
+	held.reset();
+	Provider.OnFile = nullptr;
+	Provider.OnLook = nullptr;
+	Provider.Write(VcsActivity_E::Quiet);
+	FString error;
+	EXPECT_TRUE(Tree->Writer->RollForward(&error)) << error.CStr();
+	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+}
+
+// A command that is at work when a person ends the operation has listed the files already, and takes them away later.
+TEST_F(OpWatchTest_T, TheEndOfAnOperationWaitsForACommandThatIsAtWork)
+{
+	for (const bool bStopped : { false, true })
+	{
+		SCOPED_TRACE(bStopped ? "it had stopped for the command" : "its process had ended");
+		SetBack();
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+		if (bStopped)
+		{
+			Provider.PatienceMs = 60u;
+			Provider.OnFile = [&] (size_t File)
+			{
+				if (File == 4u)
+				{
+					Provider.Write(VcsActivity_E::Rewriting);
+				}
+			};
+		}
+		else
+		{
+			Tree->Writer->SetStopAfterStepForTest(4u);
+		}
+		EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+		ASSERT_STREQ(Where().CStr(), "NNNNOOOO");
+		Provider.OnFile = nullptr;
+		Provider.PatienceMs = 20000u;
+
+		bool bTaken = false;
+		const auto take = [&]
+		{
+			if (!std::exchange(bTaken, true))
+			{
+				Take("BulkA", 2u, false);
+			}
+		};
+		Provider.Play(VcsActivity_E::Rewriting, 3u, take);
+		SOpJournalEntry left;
+		SAssetWriteReport ended;
+		FString error;
+		EXPECT_TRUE(Tree->Writer->Abandon(left, ended, &error)) << error.CStr();
+		take();   // whether anybody waits for it or not
+		EXPECT_STREQ(Where().CStr(), "NNNNOOOO");
+		EXPECT_EQ(ended.PutBack, std::vector<FString> { "/Project/BulkA/2.txt" });
+		EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
+	}
+}
+
+// Everything was looked for when the operation stopped. A command that comes then has its own list of what is there.
+TEST_F(OpWatchTest_T, WhatACommandTakesWhileAnOperationEndsIsLookedForAlsoWhereAllWasFoundBefore)
+{
+	Provider.OnFile = [&] (size_t File)
+	{
+		if (File == 4u)
+		{
+			Provider.Play(VcsActivity_E::Rewriting, 5u, [&] { Stash(3u); });
+		}
+	};
+	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+	ASSERT_STREQ(Where().CStr(), "---N----");
+	Provider.OnFile = nullptr;
+	Provider.Play(VcsActivity_E::Rewriting, 3u, [&] { Take("BulkA", 3u, false); });
+	SOpJournalEntry left;
+	SAssetWriteReport ended;
+	FString error;
+	EXPECT_TRUE(Tree->Writer->Abandon(left, ended, &error)) << error.CStr();
+	Provider.OnLook = nullptr;
+	EXPECT_STREQ(Where().CStr(), "---N----");
+	EXPECT_EQ(ended.PutBack, std::vector<FString> { "/Project/BulkA/3.txt" });
+	EXPECT_EQ(ended.PutAway.size(), 7u);
+}
+
+TEST_F(OpWatchTest_T, AnOperationDoesNotEndWhileACommandGoesOn)
+{
+	Tree->Writer->SetStopAfterStepForTest(4u);
+	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+	Provider.PatienceMs = 60u;
+	Provider.Write(VcsActivity_E::Rewriting);
+	SOpJournalEntry left;
+	SAssetWriteReport ended;
+	FString error;
+	EXPECT_FALSE(Tree->Writer->Abandon(left, ended, &error));
+	EXPECT_EQ(error, "Git is still changing files: try again when it is done");
+	EXPECT_TRUE(Tree->Writer->GetUnfinished().has_value());
+
+	// A lock may be one that a git which crashed has left, and nobody could end the operation as long as it stays.
+	Provider.Write(VcsActivity_E::Locked);
+	EXPECT_TRUE(Tree->Writer->Abandon(left, ended, &error)) << error.CStr();
+	EXPECT_STREQ(Where().CStr(), "NNNNOOOO");
+	EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
+}
+
+// The files of an operation whose process ended are gone, and nobody has said so yet: no matter what they are.
+TEST_F(OpWatchTest_T, AnAbandonedOperationPutsBackWhatItHadMadeToo)
+{
+	Tree->Write("/Project/a.txt", "старе");
+	Tree->Writer->SetStopAfterStepForTest(5u);
+	EXPECT_NE(
+		Run(MakeOp({
+			PathStep(EAssetOpStep::MakeFolder, "/Project/Copies"),
+			CopyStep(GetPath("Bulk", 0u), "/Project/Copies/0.txt", GetText(0u)),
+			WriteStep("/Project/Copies/0.txt.meta", "мета"), WriteStep("/Project/n.txt", "новий"),
+			RewriteStep("/Project/a.txt", "нове", "старе"), WriteStep("/Project/z.txt", "ніколи")
+		})).Error,
+		EVcsError::None);
+	EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/Copies")));
+	EXPECT_TRUE(platform::RemoveFile(Tree->Abs("/Project/n.txt")));
+	Tree->Write("/Project/a.txt", "чуже");
+	SOpJournalEntry left;
+	SAssetWriteReport ended;
+	FString error;
+	EXPECT_TRUE(Tree->Writer->Abandon(left, ended, &error)) << error.CStr();
+	EXPECT_STREQ(Tree->Read("/Project/Copies/0.txt").CStr(), GetText(0u).CStr());
+	EXPECT_STREQ(Tree->Read("/Project/Copies/0.txt.meta").CStr(), "мета");
+	EXPECT_STREQ(Tree->Read("/Project/n.txt").CStr(), "новий");
+	EXPECT_STREQ(Tree->Read("/Project/a.txt").CStr(), "чуже") << "never over a file that is there";
+	EXPECT_FALSE(Tree->Exists("/Project/z.txt")) << "it had not come to that one";
+	EXPECT_EQ(ended.PutBack.size(), 3u);
 }

@@ -29,6 +29,7 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/MigrateModels.h"
 #include "Assets/Meta/ReferenceRewriter.h"
+#include "Assets/Meta/Validation.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
 #include "Assets/Pipeline/RuleTypes.h"
@@ -246,6 +247,19 @@ protected:
 	}
 
 	void Note (FString Sentence) { AddOnce(Out.Notes, std::move(Sentence)); }
+
+	// That a document which may refer to one of Targets cannot be read, but for Targets themselves.
+	void NoteUnread (std::span<const FString> Targets)
+	{
+		FString unread = DescribeUnreadDocuments(*Context.View, Targets, [&Targets] (FStringView Path)
+		{
+			return std::ranges::any_of(Targets, [Path] (const FString& Target) { return Target == Path; });
+		});
+		if (!unread.IsEmpty())
+		{
+			Note(std::move(unread));
+		}
+	}
 
 	// Ends a plan: True when nothing refuses it.
 	[[nodiscard]] bool End ()
@@ -902,11 +916,14 @@ public:
 		{
 			CheckPair(pair);
 		}
+		std::vector<FString> gone;
 		for (const Pair_D& pair : Pairs)
 		{
 			TakeOver(pair);
 			AddUsesOf(pair.Gone);
+			gone.emplace_back(pair.Gone.MountPath);
 		}
+		NoteUnread(gone);
 		SortUses();
 		for (const uint32 record : TakerOrder)
 		{
@@ -1287,10 +1304,13 @@ public:
 		{
 			return false;
 		}
+		std::vector<FString> targets;
 		for (const Replacement_D& replacement : Replacements)
 		{
 			AddLines(replacement);
+			targets.push_back(replacement.Asset.has_value() ? FString(replacement.Asset->MountPath) : FString());
 		}
+		NoteUnread(targets);
 		SortUses();
 		const bool bDone = FinishLines();
 		return End() && bDone;   // also of a plan that waits it is said what goes with it

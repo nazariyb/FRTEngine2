@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <map>
 #include <numeric>
+#include <ranges>
 #include <span>
+#include <string>
 #include <system_error>
 #include <thread>
 #include <unordered_map>
@@ -18,13 +21,16 @@
 #include "Assets/Meta/OpUndo.h"
 #include "Assets/Meta/OpWatch.h"
 #include "Assets/MountPaths.h"
+#include "Assets/Registry/RegistryTypes.h"
 #include "Assets/Vcs/NoneVcsProvider.h"
 #include "Assets/Vcs/VcsFileOps.h"
 #include "Containers/StringMap.h"
 #include "Log/Log.h"
 #include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
+#include "Platform/Module.h"
 #include "Platform/Platform.h"
+#include "Platform/Process.h"
 #include "Unicode/DisplayText.h"
 
 
@@ -1247,6 +1253,25 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 }
 
 
+namespace
+{
+// The files of Steps where the op has them by now.
+[[nodiscard]] std::vector<FString> ListFiles (
+	const SAssetOp& Op,
+	const OpWatch_T& Watch,
+	const std::vector<size_t>& Steps)
+{
+	std::vector<FString> files;
+	for (const size_t step : Steps)
+	{
+		const SAssetOpStep& one = Op.Steps[step];
+		files.push_back(Watch.IsDone(step) && !one.ToPath.IsEmpty() ? one.ToPath : one.Path);
+	}
+	return files;
+}
+}
+
+
 /**
  * What an op ends with that has to stop because of its version control system. One that changed nothing, but for a folder that
  * it made, is given up by its caller. bMayWait: it was waited for as long as anybody waits; a start that has less time leaves
@@ -1258,12 +1283,12 @@ SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayW
 	const IVcsProvider* const provider = watch.GetStoppedBy();
 	const FStringView name = provider != nullptr ? provider->GetName() : FStringView("The version control system");
 	Report.WaitedMs = watch.GetWaitedMs();
+	Report.bChangedDisk = Report.bChangedDisk || watch.MayMissFiles();   // so that the undo folder stays
 	if (watch.GetStop() == WatchStop_E::Cancelled)
 	{
-		return Failure("this process ends");   // nobody has touched its files: the next one goes on
+		return Failure("this process ends");   // nobody has said that files are missing: the next one goes on
 	}
 	Report.bStoppedByVcs = true;
-	Report.bChangedDisk = Report.bChangedDisk || watch.MayMissFiles();   // so that the undo folder stays
 	VcsStop_D stop;
 	stop.Vcs = FString(name);
 	stop.bChanged = watch.GetStop() == WatchStop_E::Changed;
@@ -1273,18 +1298,12 @@ SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayW
 		std::vector<size_t> putAway = watch.GetPutAway();
 		std::vector<size_t> gone = watch.GetGone();
 		watch.AddTakenSources(putAway, gone);
-		const auto list = [&] (const std::vector<size_t>& Steps, std::vector<FString>& Out)
-		{
-			for (const size_t step : Steps)
-			{
-				const SAssetOpStep& taken = Plan.Entry.Op.Steps[step];
-				Out.push_back(watch.IsDone(step) && !taken.ToPath.IsEmpty() ? taken.ToPath : taken.Path);
-			}
-			return Out.size();
-		};
-		stop.PutBack = list(watch.GetPutBack(), Report.PutBack);
-		stop.PutAway = list(putAway, Report.PutAway);
-		stop.Gone = list(gone, Report.Gone);
+		Report.PutBack = ListFiles(Plan.Entry.Op, watch, watch.GetPutBack());
+		Report.PutAway = ListFiles(Plan.Entry.Op, watch, putAway);
+		Report.Gone = ListFiles(Plan.Entry.Op, watch, gone);
+		stop.PutBack = Report.PutBack.size();
+		stop.PutAway = Report.PutAway.size();
+		stop.Gone = Report.Gone.size();
 	}
 	const FString why = DescribeStoppedOp(Plan.Entry.Op, stop);
 	if ((bReplay || Report.bChangedDisk) && (bMayWait || stop.bChanged))
@@ -1301,21 +1320,31 @@ SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayW
 	return Failure(why);
 }
 
-FString CAssetWriter::PutBackLost (const SAssetOp& Op, const std::vector<bool>& Done) const
+// Not empty: why the op in the journal cannot end yet.
+FString CAssetWriter::PutBackAtEnd (const SOpJournalContents& Contents, SAssetWriteReport& OutReport) const
 {
+	const SAssetOp& op = Contents.Unfinished->Op;
 	std::vector<WatchedStep_D> watched;
-	for (const SAssetOpStep& step : Op.Steps)
+	for (const SAssetOpStep& step : op.Steps)
 	{
 		WatchedStep_D one { &step };
 		IVcsProvider* toProvider = nullptr;
-		if (step.Kind == EAssetOpStep::Move
-			&& (!Resolve(step.Path, one.From, one.Provider) || !Resolve(step.ToPath, one.To, toProvider)))
-		{
-			one.Provider = nullptr;
-		}
+		const bool bResolved = step.Kind == EAssetOpStep::Move
+				? Resolve(step.Path, one.From, one.Provider) && Resolve(step.ToPath, one.To, toProvider)
+			: step.Kind == EAssetOpStep::WriteFile ? Resolve(step.Path, one.From, one.Provider)
+			: step.Kind == EAssetOpStep::CopyFile ? Resolve(step.ToPath, one.To, one.Provider)
+			: false;
+		one.Provider = bResolved ? one.Provider : nullptr;
 		watched.push_back(std::move(one));
 	}
-	return OpWatch_T(std::move(watched), GetUndoFolder(Desc.OwnerRoot, Op.Id)).PutBackOfEarlierRun(Done);
+	OpWatch_T watch(std::move(watched), GetUndoFolder(Desc.OwnerRoot, op.Id));
+	// What was looked for was all there or with the VCS, and what is missing since somebody has taken away.
+	FString why = watch.PutBackAtEnd(Contents.Done, Contents.bLooked);
+	OutReport.WaitedMs = watch.GetWaitedMs();
+	OutReport.PutBack = ListFiles(op, watch, watch.GetPutBack());
+	OutReport.PutAway = ListFiles(op, watch, watch.GetPutAway());
+	OutReport.Gone = ListFiles(op, watch, watch.GetGone());
+	return why;
 }
 
 
@@ -2085,7 +2114,7 @@ FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool
 		if (step.Kind == EAssetOpStep::Move && Resolve(step.Path, path, provider) && Resolve(step.ToPath, to, provider)
 			&& !Exists(to) && !Exists(path) && Exists(GetSecondNamePath(undoFolder, index)))
 		{
-			return "files that it had moved are gone, and \"Retry\" brings back those that are nowhere else";
+			return "files that it had moved are gone, and \"Retry\" and \"Abandon\" both bring back those that are nowhere else";
 		}
 	}
 	for (size_t index = 0u; index < Op.Steps.size() && index < Done.size(); ++index)
@@ -2158,6 +2187,98 @@ FString CAssetWriter::GetWhyItWaits (SAssetOp* OutOp) const
 	return why;
 }
 
+
+namespace
+{
+// What the name of an unfinished file has of the name of File, which it is to become (platform::ReplaceFileAtomic): all of it, or
+// so much of a long one.
+[[nodiscard]] FString GetKeptName (const std::filesystem::path& File)
+{
+	constexpr size_t kLongest = 64u;
+	std::u16string name = File.filename().u16string();
+	if (name.size() > kLongest)
+	{
+		const bool bInCharacter = (name[kLongest - 1u] & 0xFC00u) == 0xD800u;   // the first half of two
+		name.resize(bInCharacter ? kLongest - 1u : kLongest);
+	}
+	return FString::FromPath(std::filesystem::path(name));
+}
+
+// The process that Name is an unfinished file of, ".<Kept>.<process>-<number>.tmp"; nullopt: it is another file.
+[[nodiscard]] std::optional<uint32> FindUnfinishedWriter (FStringView Name, const FString& Kept)
+{
+	const FString prefix = FString::Format(".{}.", Kept);
+	if (!Name.StartsWith(prefix) || !Name.EndsWith(".tmp") || Name.Len() < prefix.Len() + 4u)
+	{
+		return std::nullopt;
+	}
+	const auto numbers = Name.RightChop(prefix.Len()).LeftChop(4u).SplitFirst('-');
+	const std::optional<uint32> process = numbers.Left.ToUInt32();
+	const std::optional<uint32> number = numbers.Right.ToUInt32();
+	return process.has_value() && number.has_value()
+			&& Name == FString::Format("{}{}-{}.tmp", prefix, *process, *number)
+		? process
+		: std::nullopt;
+}
+
+// Whether the process with the number Process that wrote something at Time (a file time) is gone. One that has the number of this
+// process and is older than it was another.
+[[nodiscard]] bool HasEndedSince (uint32 Process, int64 Time)
+{
+	return Process == platform::GetCurrentProcessId()
+		? Time < platform::GetProcessStartTime()
+		: !platform::IsProcessAlive(Process);
+}
+
+/**
+ * Deletes what a process that is gone has left half written of the files that Op writes: no VCS shows it, and a folder that has
+ * it is not empty. Nothing else is deleted by its name. Resolve: the place of a mount path on the disk.
+ */
+void RemoveUnfinishedFiles (
+	const SAssetOp& Op,
+	TFunctionRef<bool(FStringView MountPath, std::filesystem::path& OutPath)> Resolve)
+{
+	std::map<std::filesystem::path, std::vector<FString>> kept;   // by folder
+	for (const SAssetOpStep& step : Op.Steps)
+	{
+		if (std::filesystem::path path; step.Kind == EAssetOpStep::WriteFile && Resolve(step.Path, path))
+		{
+			kept[path.parent_path()].push_back(GetKeptName(path));
+		}
+	}
+	for (const auto& [folder, names] : kept)
+	{
+		std::vector<std::filesystem::path> left;
+		(void)platform::EnumerateDirectory(folder, [&] (const platform::SDirectoryEntry& Entry)
+		{
+			if (Entry.Stat.bDirectory || !Entry.Name.StartsWith('.') || !Entry.Name.EndsWith(".tmp"))
+			{
+				return;
+			}
+			std::optional<uint32> process;
+			for (size_t i = 0u; i < names.size() && !process.has_value(); ++i)
+			{
+				process = FindUnfinishedWriter(Entry.Name, names[i]);
+			}
+			if (process.has_value() && HasEndedSince(*process, Entry.Stat.LastWriteTime))
+			{
+				left.push_back(folder / FString(Entry.Name).ToPath());
+			}
+		});
+		for (const std::filesystem::path& file : left)
+		{
+			if (platform::RemoveFile(file))
+			{
+				log::Info(
+					log::Assets, "Deleted '{}', which a process that has ended left half written.",
+					ToDisplayText(FString::FromPath(file)));
+			}
+		}
+	}
+}
+}
+
+
 bool CAssetWriter::FinishLogged (
 	bool bAsked,
 	uint32 LongestWaitMs,
@@ -2211,6 +2332,12 @@ bool CAssetWriter::FinishLogged (
 	{
 		OnBegin(entry.Op);
 	}
+	// Before the steps, some of which delete folders that have to be empty by then.
+	RemoveUnfinishedFiles(entry.Op, [this] (FStringView MountPath, std::filesystem::path& OutPath)
+	{
+		IVcsProvider* provider = nullptr;
+		return Resolve(MountPath, OutPath, provider);
+	});
 
 	SPlan plan;
 	SVcsResult result = Prepare(entry.Op, true, plan, OutReport);
@@ -2251,6 +2378,20 @@ bool CAssetWriter::FinishLogged (
 }
 
 
+namespace
+{
+// Whether a step of Op puts a file into Folder, or below it.
+[[nodiscard]] bool IsForFiles (const SAssetOp& Op, FStringView Folder)
+{
+	return std::ranges::any_of(Op.Steps, [Folder] (const SAssetOpStep& Step)
+	{
+		const bool bPuts = IsWrite(Step.Kind) || Step.Kind == EAssetOpStep::Move;
+		return bPuts && IsMountPathAtOrBelow(Step.Kind == EAssetOpStep::WriteFile ? Step.Path : Step.ToPath, Folder);
+	});
+}
+}
+
+
 bool CAssetWriter::Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutReport, FString* OutError)
 {
 	OutReport = SAssetWriteReport();
@@ -2278,12 +2419,9 @@ bool CAssetWriter::Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutRepo
 		return fail(FString::Format(
 			"an operation in '{}' is unfinished, and only the holder of the writer lock ends it", journal));
 	}
-	// While the journal has the op: a later start empties the folder that they are in. Only of an op that stopped while the VCS
-	// was at work, which may have taken more since than the person was told. Of any other one the person knows what is gone.
-	if (FString why = contents.Unfinished.has_value() && !contents.Held.IsEmpty() && !contents.bLooked
-		? PutBackLost(contents.Unfinished->Op, contents.Done)
-		: FString();
-		!why.IsEmpty())
+	// While the journal has the op: a later start empties the folder that they are in. A command of the VCS that goes on may take
+	// files yet.
+	if (FString why = contents.Unfinished.has_value() ? PutBackAtEnd(contents, OutReport) : FString(); !why.IsEmpty())
 	{
 		return fail(std::move(why));
 	}
@@ -2329,6 +2467,22 @@ bool CAssetWriter::Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutRepo
 			case EAssetOpStep::RemoveEmptyFolder: bDone = Resolve(step.Path, path, provider) && !HasFolder(path); break;
 		}
 		OutReport.Results.push_back(bDone ? AssetStepResult_E::AlreadySo : AssetStepResult_E::NotRun);
+	}
+	const auto resolve = [this] (FStringView MountPath, std::filesystem::path& OutPath)
+	{
+		IVcsProvider* provider = nullptr;
+		return Resolve(MountPath, OutPath, provider);
+	};
+	RemoveUnfinishedFiles(OutLeft.Op, resolve);
+	// A folder that was made for files of which none is there would be in the way of the next one of that name. One that was
+	// asked for itself stays.
+	for (const SAssetOpStep& step : std::views::reverse(OutLeft.Op.Steps))
+	{
+		if (std::filesystem::path path;
+			step.Kind == EAssetOpStep::MakeFolder && IsForFiles(OutLeft.Op, step.Path) && resolve(step.Path, path))
+		{
+			(void)platform::RemoveEmptyFolder(path);
+		}
 	}
 	log::Info(
 		log::Assets, "The operation '{}' was ended unfinished: {} of its {} steps are done.", OutLeft.Op.Verb,

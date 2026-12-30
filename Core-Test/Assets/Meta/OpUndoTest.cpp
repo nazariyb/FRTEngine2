@@ -412,6 +412,67 @@ TEST(OpUndoTest, EachKindOfStepIsUndoneAndDoneAgain)
 	}
 }
 
+// Git takes a folder away with the last file that it takes out of it, and those above it that are empty then, before the op
+// comes to do so. The undo makes them again for the files that it brings back. (Fails when only what the op did itself is taken
+// back: every file of it is refused then, since its folder is gone.)
+TEST(OpUndoTest, FoldersThatSomebodyElseTookAwayFirstAreMadeAgain)
+{
+	for (const bool bMove : { false, true })
+	{
+		SCOPED_TRACE(bMove ? "a move" : "a deletion");
+		CWriterTree tree("Тека пішла раніше");
+		ASSERT_TRUE(platform::MakeFolder(tree.Abs("/Project/Верх/Стара")));
+		tree.Write("/Project/Верх/Стара/a.png", "a");
+		tree.Write("/Project/Верх/Стара/a.png.meta", "meta of a");
+		const auto takeAll = [&tree]
+		{
+			std::error_code ec;
+			std::filesystem::remove_all(tree.Abs("/Project/Верх"), ec);
+			EXPECT_FALSE(ec) << ec.message();
+		};
+		tree.Vcs.SetAfterNextMove(takeAll);
+		tree.Vcs.SetDuringNextDelete(takeAll);
+		const TreeText_D before = ReadTree(tree);
+		Ran_D ran = RunKept(tree, MakeOp(
+			bMove
+				? std::vector<SAssetOpStep> {
+					PathStep(EAssetOpStep::MakeFolder, "/Project/Нова"),
+					FileStep(EAssetOpStep::Move, "/Project/Верх/Стара/a.png", "a", "/Project/Нова/a.png"),
+					FileStep(EAssetOpStep::Move, "/Project/Верх/Стара/a.png.meta", "meta of a", "/Project/Нова/a.png.meta"),
+					PathStep(EAssetOpStep::RemoveEmptyFolder, "/Project/Верх/Стара")
+				}
+				: std::vector<SAssetOpStep> {
+					FileStep(EAssetOpStep::Trash, "/Project/Верх/Стара/a.png", "a"),
+					FileStep(EAssetOpStep::Trash, "/Project/Верх/Стара/a.png.meta", "meta of a"),
+					PathStep(EAssetOpStep::RemoveEmptyFolder, "/Project/Верх/Стара")
+				}));
+		ASSERT_EQ(ran.Result.Error, EVcsError::None) << ran.Result.Message.CStr();
+		ASSERT_EQ(ran.Report.Results.back(), AssetStepResult_E::AlreadySo) << "somebody else was faster";
+		tree.Vcs.SetAfterNextMove({});
+		tree.Vcs.SetDuringNextDelete({});
+		const TreeText_D after = ReadTree(tree);
+		for (const TreeText_D* expected : { &before, &after, &before })
+		{
+			ASSERT_TRUE(ran.Inverse.has_value()) << ran.Why.CStr();
+			ran = RunKept(tree, SAssetOp(*ran.Inverse));
+			ASSERT_EQ(ran.Result.Error, EVcsError::None) << ran.Result.Message.CStr();
+			EXPECT_EQ(ReadTree(tree), *expected);
+		}
+	}
+}
+
+// An op that found all of its folders gone did nothing, and has nothing to take back.
+TEST(OpUndoTest, AnOpThatOnlyFoundItsFoldersGoneHasNoUndo)
+{
+	CWriterTree tree("Нічого не зроблено");
+	const SAssetOp op = MakeOp({ PathStep(EAssetOpStep::RemoveEmptyFolder, "/Project/Одна") });
+	SAssetWriteReport report;
+	ASSERT_EQ(tree.Writer->Run(op, report).Error, EVcsError::None);
+	FString why;
+	EXPECT_FALSE(MakeInverseOp(op, report, GetKeptFolder(tree, op), why).has_value());
+	EXPECT_EQ(why, "the operation 'test' changed nothing");
+}
+
 // The undo of each of those ops stops after any of its steps, and the next start finishes it. What both runs did together has
 // a redo.
 TEST(OpUndoTest, EveryCrashPointOfAnUndoRollsForwardAndTheWholeIsDoneAgain)

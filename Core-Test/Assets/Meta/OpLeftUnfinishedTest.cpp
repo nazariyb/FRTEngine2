@@ -287,7 +287,7 @@ TEST_F(OpLeftUnfinishedTest_T, TheClaimSaysWhatItFinishesAndWhatWaits)
 		ownership.Waits,
 		"The move of 2 assets in /Project to /Project (2 files) is not finished: the files that it had moved are back at "
 		"their old place. \"Retry\" in the Asset problems panel, or \"assets fix --retry\", goes on with what is there now; "
-		"\"Abandon\", or \"assets fix --abandon\", leaves everything as it is");
+		"\"Abandon\", or \"assets fix --abandon\", ends it where it stands and puts back files that got lost on the way");
 }
 
 TEST(OpSummaryTest, AnOperationIsNamedByWhatAPersonKnows)

@@ -96,6 +96,15 @@ struct VcsLook_D
 };
 
 
+// A file that is not where somebody left it (IVcsProvider::FindPutAway).
+struct VcsMissing_D
+{
+	FString File;        // where it was, absolute
+	FString LastName;    // absolute: another name that it has still, so that its bytes can be compared. Empty: it has none
+	bool bNew = false;   // it was made while the VCS was at work, so a file of that name that the VCS knew already is another one
+};
+
+
 enum class VcsFailure_E : uint8
 {
 	GoBack,   // as a batch that nobody watches: what moved already moves back
@@ -154,10 +163,10 @@ public:
 	// How long a command of the VCS is waited for before that is given up.
 	[[nodiscard]] virtual uint32 GetPatienceMs () const { return 30000u; }
 
-	// Which of Files the VCS has put away since then and can bring back (Git: into a stash), wherever they are on disk now. On
-	// a worker: it asks the VCS.
+	// Which of Files the VCS has put away since then and can bring back (Git: into a stash). One that has a LastName counts
+	// only when the VCS has the very bytes that are there. On a worker: it asks the VCS.
 	virtual SVcsResult FindPutAway (
-		std::span<const FString> Files,
+		std::span<const VcsMissing_D> Files,
 		std::chrono::system_clock::time_point Since,
 		std::vector<bool>& Out)
 	{

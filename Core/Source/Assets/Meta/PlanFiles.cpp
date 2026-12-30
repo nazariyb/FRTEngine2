@@ -33,6 +33,7 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/OpJournal.h"
 #include "Assets/Meta/ReferenceRewriter.h"
+#include "Assets/Meta/Validation.h"
 #include "Assets/Pipeline/Gather.h"
 #include "Assets/Pipeline/GltfParse.h"
 #include "Assets/Pipeline/ImporterTable.h"
@@ -320,10 +321,10 @@ struct TextBlock_D
 }
 
 
-// Why nothing is done with the file of the meta at Meta, which holds the lines of both sides of a merge.
-[[nodiscard]] FString DescribeConflictedMeta (FStringView Meta)
+// Why nothing is done with File, or with the one that it is the meta of: it holds the lines of both sides of a merge.
+[[nodiscard]] FString DescribeConflictedFile (FStringView File)
 {
-	return FString::Format("{} has merge conflicts: resolve them first", ToDisplayText(GetMountPathLeaf(Meta)));
+	return FString::Format("{} has merge conflicts: resolve them first", ToDisplayText(GetMountPathLeaf(File)));
 }
 
 
@@ -361,7 +362,7 @@ struct MovedMeta_D
 	if (parsed.State == EMetaParseState::Broken && FindConflictLine(before) != 0u)
 	{
 		// At another path the merge could not be done over from the version control system, which knows the old one.
-		out.Error = DescribeConflictedMeta(Meta);
+		out.Error = DescribeConflictedFile(Meta);
 		return out;
 	}
 	if (!bytes.has_value() || parsed.State != EMetaParseState::Ok)
@@ -821,6 +822,13 @@ namespace
 		A = GetMountPathParent(A);
 	}
 	return A;
+}
+
+
+// SetMeta: the meta whose settings Item's asset takes over (see SAssetCommand); empty: it is an edit.
+[[nodiscard]] FStringView GetLeftMeta (const AssetCommandItem_D& Item)
+{
+	return Item.Asset.IsValid() && IsMetaPath(Item.From) ? Item.From.View() : FStringView();
 }
 
 
@@ -1568,7 +1576,7 @@ public:
 		}
 		if (bytes.has_value() && parsed.State == EMetaParseState::Broken && FindConflictLine(ToText(*bytes)) != 0u)
 		{
-			Refuse(Subject, DescribeConflictedMeta(FString::FromPath(Path, EPathStyle::Generic)));
+			Refuse(Subject, DescribeConflictedFile(FString::FromPath(Path, EPathStyle::Generic)));
 			return std::nullopt;
 		}
 		Refuse(
@@ -1582,35 +1590,36 @@ public:
 	}
 
 	/**
-	 * Takes out of Things those whose meta, or that of a file in them, holds the lines of both sides of a merge: what a command
-	 * wrote there would be lost with one of them. The others go on, the command is called by them, and a note names each that
-	 * stays; without others that is the refusal. GetItem: the Item_D of a thing.
+	 * Takes out of Things those that hold the lines of both sides of a merge, in a file of them or in its meta: what a command
+	 * wrote there would be lost with one of them, and at another path the merge could not be done over. The others go on, the
+	 * command is called by them, and a note names each that stays; without others that is the refusal. GetItem: the Item_D of a
+	 * thing. bMetasAlone: the command touches no file but the metas.
 	 */
 	template <typename TThing, typename TGetItem>
-	void LeaveOutConflicts (std::vector<TThing>& Things, TGetItem GetItem)
+	void LeaveOutConflicts (std::vector<TThing>& Things, TGetItem GetItem, bool bMetasAlone = false)
 	{
-		std::vector<std::pair<FString, FString>> left;   // the meta, and what stays because of it
+		std::vector<std::pair<FString, FString>> left;   // the file in conflict, and what stays because of it
 		std::erase_if(Things, [&] (const TThing& Thing)
 		{
 			const Item_D& item = std::invoke(GetItem, Thing);
-			FString meta = FindConflictedMeta(item);
-			const bool bStays = !meta.IsEmpty();
+			FString file = FindConflict(item, bMetasAlone);
+			const bool bStays = !file.IsEmpty();
 			if (bStays)
 			{
-				left.emplace_back(std::move(meta), item.Path);
+				left.emplace_back(std::move(file), item.Path);
 			}
 			return bStays;
 		});
-		for (const auto& [meta, path] : left)
+		for (const auto& [file, path] : left)
 		{
 			if (Things.empty())
 			{
-				Refuse(path, DescribeConflictedMeta(meta));
+				Refuse(path, DescribeConflictedFile(file));
 			}
 			else
 			{
 				Note(FString::Format(
-					"{}. {} is left out", DescribeConflictedMeta(meta),
+					"{}. {} is left out", DescribeConflictedFile(file),
 					unicode::ToDisplayText(GetMountPathLeaf(path))));
 				Out.LeftOut.push_back(path);
 			}
@@ -1626,7 +1635,10 @@ public:
 		{
 			const Item_D& item = std::invoke(GetItem, thing);
 			done.Items.push_back(*item.Asked);
-			done.Items.back().From = item.Path;
+			if (GetLeftMeta(*item.Asked).IsEmpty())
+			{
+				done.Items.back().From = item.Path;
+			}
 		}
 		Out.TextWithoutThem = DescribeAssetCommand(done);
 	}
@@ -1764,25 +1776,36 @@ protected:
 	CFolderListings Listings;
 
 private:
-	// The first meta of Item, or of a file in it, that holds the lines of both sides of a merge; empty: there is none.
-	[[nodiscard]] FString FindConflictedMeta (const Item_D& Item)
+	// The first file of Item, a document or a meta, that holds the lines of both sides of a merge; empty: there is none.
+	[[nodiscard]] FString FindConflict (const Item_D& Item, bool bMetasAlone)
 	{
 		FString found;
-		const auto look = [&] (uint32 Row)
+		const auto take = [&] (const std::optional<FString>& File)
 		{
-			SFileData file;
-			if (!found.IsEmpty() || !Context.View->GetFile(Row, file) || file.MetaState != EMetaState::Broken)
-			{
-				return;
-			}
-			const std::optional<FString> meta =
-				IsMetaPath(file.MountPath) ? std::optional(FString(file.MountPath)) : FindMeta(file.MountPath);
-			const std::optional<std::filesystem::path> path = meta.has_value() ? GetAbsolute(*meta) : std::nullopt;
+			const std::optional<std::filesystem::path> path = File.has_value() ? GetAbsolute(*File) : std::nullopt;
 			const std::optional<std::vector<uint8>> bytes =
 				path.has_value() ? platform::ReadFileBytes(*path) : std::nullopt;
 			if (bytes.has_value() && FindConflictLine(ToText(*bytes)) != 0u)
 			{
-				found = *meta;
+				found = *File;
+			}
+		};
+		const auto look = [&] (uint32 Row)
+		{
+			SFileData file;
+			if (!found.IsEmpty() || !Context.View->GetFile(Row, file))
+			{
+				return;
+			}
+			if (file.MetaState == EMetaState::Broken)
+			{
+				take(IsMetaPath(file.MountPath) ? std::optional(FString(file.MountPath)) : FindMeta(file.MountPath));
+			}
+			// Any other document has been read, so there is no need to look into each file of a folder.
+			if (found.IsEmpty() && !bMetasAlone && IsDocumentPath(file.MountPath) && file.Record.IsValid()
+				&& GetTables(*Context.View).Assets.ImportStatus[file.Record.Value] == EImportStatus::AnalyzeFailed)
+			{
+				take(FString(file.MountPath));
 			}
 		};
 		if (const std::optional<uint32> folder = Item.bFolder ? Context.View->FindFolder(Item.Path) : std::nullopt)
@@ -2411,7 +2434,10 @@ public:
 		{
 			if (!item.bFolder)
 			{
-				AddFile(item.Path);
+				if (!item.Asked->With.IsValid() || IsStillSpare(item))
+				{
+					AddFile(item.Path);
+				}
 				continue;
 			}
 			Tree_D tree;
@@ -2457,6 +2483,29 @@ public:
 	}
 
 private:
+	// Whether the lone meta that Item names still says what the meta of the asset With says. False, with the reason: git may have
+	// written it again since somebody was shown that it does.
+	[[nodiscard]] bool IsStillSpare (const Item_D& Item)
+	{
+		const std::optional<SRecordId> asset = Context.View->Find(Item.Asked->With);
+		const std::optional<FString> kept = asset.has_value() ? FindMeta(GetPath(*asset)) : std::nullopt;
+		if (kept.has_value() && IsMetaPath(Item.Path))
+		{
+			const std::optional<SAssetMeta> own = ReadMeta(*kept);
+			const std::optional<SAssetMeta> spare = ReadMeta(Item.Path);
+			if (!own.has_value() || !spare.has_value())
+			{
+				return false;
+			}
+			if (own->Guid == spare->Guid && HasSameSettings(*own, *spare))
+			{
+				return true;
+			}
+		}
+		Refuse(Item.Path, FString::Format("'{}' has changed since: look again", unicode::ToDisplayText(Item.Path)));
+		return false;
+	}
+
 	// A source goes before its meta: what stops between the two leaves an orphan meta, which is reported, and never a file
 	// without one, which would get a new identity.
 	void AddFile (const FString& Path)
@@ -2564,6 +2613,13 @@ private:
 		for (FString& sentence : DescribeLedgerLeads(Out.Uses))
 		{
 			Note(std::move(sentence));
+		}
+		const std::vector<FString> targets(Gone.begin(), Gone.end());
+		FString unread = DescribeUnreadDocuments(
+			*Context.View, targets, [this] (FStringView Path) { return Gone.contains(FString(Path)); });
+		if (!unread.IsEmpty())
+		{
+			Note(std::move(unread));
 		}
 	}
 
@@ -2800,6 +2856,33 @@ void PlanNewDocument (FilePlanner_T& Planner, FStringView Path)
 	return false;
 }
 
+// Meta, of the asset at Path, with what the meta at From says: one that git wrote again at a place which the asset has left.
+[[nodiscard]] bool TakeLeftSettings (FilePlanner_T& Planner, const FString& Path, const FString& From, SAssetMeta& Meta)
+{
+	if (!IsMetaPath(From) || !Planner.FindFile(From).has_value() || Planner.FindSource(From).has_value())
+	{
+		Planner.Refuse(Path, FString::Format("'{}' has changed since: look again", unicode::ToDisplayText(From)));
+		return false;
+	}
+	if (!ResolveIn(*Planner.Context.Writer, From).has_value())
+	{
+		Planner.Refuse(Path, "These files are in engine and project: do it in two steps");
+		return false;
+	}
+	std::optional<SAssetMeta> left = Planner.ReadMeta(From);
+	if (!left.has_value())
+	{
+		return false;
+	}
+	if (left->Guid != Meta.Guid)
+	{
+		Planner.Refuse(Path, FString::Format("'{}' is the meta of another asset", unicode::ToDisplayText(From)));
+		return false;
+	}
+	TakeSettings(Meta, std::move(*left));
+	return true;
+}
+
 void PlanMetaEdit (FilePlanner_T& Planner, const FilePlanner_T::Item_D& Item)
 {
 	const std::optional<FString> path = Item.bFolder ? std::nullopt : Planner.FindMeta(Item.Path);
@@ -2816,24 +2899,38 @@ void PlanMetaEdit (FilePlanner_T& Planner, const FilePlanner_T::Item_D& Item)
 	{
 		return;
 	}
-	FString problem;
-	if (!ApplyMetaEdit(*meta, Planner.Command.Edit, problem))
+	const FString left(GetLeftMeta(*Item.Asked));
+	if (!left.IsEmpty())
+	{
+		if (!TakeLeftSettings(Planner, Item.Path, left, *meta))
+		{
+			return;
+		}
+	}
+	else if (FString problem; !ApplyMetaEdit(*meta, Planner.Command.Edit, problem))
 	{
 		Planner.Refuse(*path, std::move(problem));
 		return;
 	}
 	std::optional<SAssetOpStep> step = MakeMetaStep(Planner, Item.Path, *meta);
-	if (!step.has_value() || std::ranges::equal(step->Bytes, *bytes))
+	if (!step.has_value())
 	{
 		return;
 	}
-	step->Path = *path;
-	step->Prior = EAssetOpPrior::Holds;
-	step->PriorHash = hash::HashContent(*bytes);
-	Planner.Out.Op.Steps.push_back(std::move(*step));
-	if (HasComments(*bytes))
+	if (!std::ranges::equal(step->Bytes, *bytes))
 	{
-		Planner.Commented.push_back(*path);
+		step->Path = *path;
+		step->Prior = EAssetOpPrior::Holds;
+		step->PriorHash = hash::HashContent(*bytes);
+		Planner.Out.Op.Steps.push_back(std::move(*step));
+		if (HasComments(*bytes))
+		{
+			Planner.Commented.push_back(*path);
+		}
+	}
+	if (!left.IsEmpty())
+	{
+		Planner.Out.Op.Steps.push_back(MakeStep(EAssetOpStep::Trash, left));
 	}
 }
 
@@ -4311,7 +4408,7 @@ bool PlanSetMeta (const PlanContext_H& Context, const SAssetCommand& Command, As
 		return false;
 	}
 	std::vector<FilePlanner_T::Item_D> items = planner.ResolveItems();
-	planner.LeaveOutConflicts(items, std::identity());
+	planner.LeaveOutConflicts(items, std::identity(), true);
 	for (const FilePlanner_T::Item_D& item : items)
 	{
 		PlanMetaEdit(planner, item);

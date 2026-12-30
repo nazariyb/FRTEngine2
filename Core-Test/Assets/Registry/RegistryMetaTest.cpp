@@ -1619,6 +1619,71 @@ TEST(RegistryMeta, ARemovedCopyOfAGuidAnotherFileHoldsLeavesNoTombstoneAndKeepsT
 	registry->ShutDown();
 }
 
+// A rename that is not committed, and a pull that writes the meta of the old place again: whatever is read first, before and
+// after a restart, and while that meta comes, changes and goes, its GUID leads to the asset that has its file.
+TEST(RegistryMeta, AMetaThatComesBackWithoutItsFileTakesTheGuidFromNobody)
+{
+	for (const FStringView old : { "Аркуш/Камінь.png", "Щебінь/Камінь.png" })   // before the new place, and behind it
+	{
+		SCOPED_TRACE(FString(old).CStr());
+		constexpr FStringView kNow = "Камені/Камінь.png";
+		const FString nowPath = FString::Format("/Project/{}", kNow);
+		const FString oldPath = FString::Format("/Project/{}", old);
+		const std::vector<FString> oldFolder = { FString(GetMountPathParent(oldPath)) };
+		const std::vector<FString> newFolder = { FString(GetMountPathParent(nowPath)) };
+		CMetaTree tree("Повернена мета");
+		tree.WritePng(old);
+		tree.WriteMeta(old, MetaText(GuidA));
+		tree.WriteProjectContent(FString::Format("{}/Сусід.bin", GetMountPathLeaf(oldFolder[0])));   // the folder stays
+		const auto expectAsset = [&] (const CAssetRegistry& Registry, FStringView When)
+		{
+			SCOPED_TRACE(FString(When).CStr());
+			const CRegistryView& view = Registry.Live();
+			EXPECT_EQ(PathOf(view, GuidA), nowPath);
+			EXPECT_EQ(GuidAt(view, nowPath), MakeGuid(GuidA));
+			EXPECT_EQ(GuidAt(view, oldPath), MakeGuid(GuidA)) << "the old path still finds it";
+			EXPECT_EQ(view.GetTombstoneCount(), 0u);
+			EXPECT_TRUE(view.FindMetaCopy(MakeGuid(GuidA)).has_value());
+		};
+		const FString moved = MetaText(GuidA, FString::Format("FormerPaths:\n  - {}\n", oldPath));
+
+		// The rename, as a scan sees it that reads the old folder first.
+		{
+			jobs::CWorkerPool pool(MakePoolDesc());
+			std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Mounts(), true);
+			tree.Rename(old, kNow);
+			tree.Remove(GetMetaPath(old));
+			tree.WriteMeta(kNow, moved);
+			ASSERT_TRUE(registry->ScanPathsSynchronous(oldFolder, 30.0));
+			ASSERT_TRUE(registry->ScanPathsSynchronous(newFolder, 30.0));
+			expectAsset(*registry, "renamed");
+			// Git brings the meta of the old place, somebody's label in it; then another one; then it goes.
+			tree.WriteMeta(old, MetaText(GuidA, "Labels: [ Їхня ]\n"));
+			ASSERT_TRUE(registry->ScanPathsSynchronous(oldFolder, 30.0));
+			expectAsset(*registry, "the old meta is back");
+			EXPECT_EQ(FindStoredFile(registry->Live(), GetMetaPath(oldPath))->MetaState, EMetaState::Orphan);
+			tree.WriteMeta(old, MetaText(GuidA, "Labels: [ Їхня, Друга ]\n"));
+			ASSERT_TRUE(registry->ScanPathsSynchronous(oldFolder, 30.0));
+			ASSERT_TRUE(registry->ScanPathsSynchronous(newFolder, 30.0));
+			expectAsset(*registry, "the old meta changed");
+			ExpectAsNew(*registry, tree);
+			registry->ShutDown();
+		}
+		// A start from the snapshot, with the two there, and with one that nobody saw change.
+		{
+			jobs::CWorkerPool pool(MakePoolDesc());
+			tree.WriteMeta(old, MetaText(GuidA, "Labels: [ Третя ]\n"));
+			std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Mounts(), true);
+			EXPECT_EQ(registry->GetCounters().Analyzed, 0u) << "it was not read from the snapshot";
+			expectAsset(*registry, "started again");
+			tree.Remove(GetMetaPath(old));
+			ASSERT_TRUE(registry->ScanPathsSynchronous(oldFolder, 30.0));
+			expectAsset(*registry, "the old meta is gone");
+			registry->ShutDown();
+		}
+	}
+}
+
 // Both copies of one GUID removed in one pass (as files, or with their folder): each one's view still holds the other,
 // yet the GUID is gone, so it leaves one tombstone and no copy.
 TEST(RegistryMeta, BothCopiesOfAGuidRemovedInOnePassLeaveOneTombstoneAndNoCopy)

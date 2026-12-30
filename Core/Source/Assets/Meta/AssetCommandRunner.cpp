@@ -22,6 +22,8 @@
 #include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/CommandHistory.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/OpSummary.h"
+#include "Assets/Meta/OpUndo.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Vcs/VcsProvider.h"
@@ -58,7 +60,8 @@ constexpr FStringView kUnsaved = "it has unsaved changes: save them first, or re
 // How somebody goes on with an operation that cannot.
 constexpr FStringView kWayOut = "\"Retry\" or \"Abandon\" in the Asset problems panel";
 constexpr FStringView kWaysOn =
-	"\"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" leaves everything as it is";
+	"\"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" ends it where it stands and puts back "
+	"files that got lost on the way";
 // How many rebuilds a command has the build service know of at a time.
 constexpr size_t kMaxRebuildsAtOnce = 32u;
 // How long a plan waits for the files that the registry still reads: whoever asked sees nothing before it is made.
@@ -2351,6 +2354,10 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 				else
 				{
 					AddWarnings(*ticket, Outcome);
+					if (Outcome.State == AssetOpState_E::Abandoned && !Outcome.Report.PutBack.empty())
+					{
+						ticket->Remark += FString::Format(" {}.", DescribePutBack(Outcome.Report.PutBack.size()));
+					}
 				}
 				AskForStatus();
 				EndOp(*ticket, Outcome);
@@ -2828,12 +2835,25 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		else
 		{
-			History.Remove(Move->Entry);   // its files are not as it left them any more
+			// Its files are not as it left them any more. Where nothing was written, somebody may take what is in the way out of
+			// it and ask once more; after that it goes, or nothing behind it could ever be undone.
+			const HistoryEntry_D* const entry = History.Find(Move->Entry);
+			const bool bStays = Outcome.State == AssetOpState_E::NotApplied && Move->Back.empty()
+				&& !Outcome.Report.bChangedDisk && entry != nullptr && RefusedOnce.insert(Move->Entry).second;
 			if (ticket != nullptr)
 			{
-				ticket->Remark = Move->Back.empty()
-					? FString(". It is out of the history now")
+				ticket->Remark = bStays ? FString::Format(". {} tries it again", Move->bRedo ? "Redo" : "Undo")
+					: Move->Back.empty() ? FString(". It is out of the history now")
 					: FString(". The rest is done, and it is out of the history now");
+				if (!Move->bRedo && Move->Back.empty() && entry != nullptr && AreTrashedFilesInBin(*entry))
+				{
+					ticket->Remark += ". The deleted files are in the Recycle Bin";
+				}
+			}
+			if (!bStays)
+			{
+				RefusedOnce.erase(Move->Entry);
+				History.Remove(Move->Entry);
 			}
 		}
 		if (ticket != nullptr)
@@ -2843,9 +2863,16 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 	}
 
+	[[nodiscard]] bool AreTrashedFilesInBin (const HistoryEntry_D& Entry) const
+	{
+		return std::ranges::any_of(
+			Entry.Ops, [this] (const SAssetOp& Op) { return IsTrashedInBin(Op, Desc.Registry->GetMounts()); });
+	}
+
 	// The entry goes over to the other side.
 	void TurnRound (MoveJob_T& Move)
 	{
+		RefusedOnce.erase(Move.Entry);
 		if (Move.bRedo)
 		{
 			History.MarkRedone(Move.Entry, std::move(Move.Back));
@@ -3626,6 +3653,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 	uint64 LastTicket = 0u;
 	CommandHistory_T History;
 	std::map<uint64, std::shared_ptr<MoveJob_T>> Halfway;   // by entry: undone, or done again, only in part
+	std::set<uint64> RefusedOnce;                           // entries whose last undo or redo wrote nothing, since a file was not as it had left it
 	std::map<SGuid, StoppedOp_D> Stopped;
 	std::vector<std::shared_ptr<SaveJob_T>> SavesUnderWay;   // in the order of the queue
 	std::shared_ptr<const std::vector<SelectionEntry_D>> Selected;

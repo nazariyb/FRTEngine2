@@ -580,22 +580,62 @@ TEST_F(VcsProviderTest, WhatAStashHasPutAwayIsFound)
 	CommitAll();
 	Write("Знайомий.txt", "другий\n");
 	Write("Тека/Новий файл.txt", "новий\n");
-	const std::vector<FString> files = {
-		Mounted("Знайомий.txt"), Mounted("Тека/Новий файл.txt"), Mounted("тека/новий файл.TXT"), Mounted("Нема.txt")
+	const std::vector<VcsMissing_D> files = {
+		{ Mounted("Знайомий.txt") }, { Mounted("Тека/Новий файл.txt") }, { Mounted("тека/новий файл.TXT") },
+		{ Mounted("Нема.txt") }, { Mounted("Інший.txt") }, { Mounted("Знайомий.txt"), {}, true },
+		{ Mounted("Тека/Новий файл.txt"), {}, true }
 	};
 	const auto before = std::chrono::system_clock::now() - std::chrono::seconds(2);
 	std::vector<bool> held;
 	EXPECT_EQ(Git.FindPutAway(files, before, held).Error, EVcsError::None);
-	EXPECT_EQ(held, std::vector<bool>({ false, false, false, false })) << "there is no stash";
+	EXPECT_EQ(held, std::vector<bool>(7u, false)) << "there is no stash";
 
 	ASSERT_EQ(RunGit({ "stash", "push", "-q", "-u" }).ExitCode, 0);
 	EXPECT_EQ(Git.FindPutAway(files, before, held).Error, EVcsError::None);
-	EXPECT_EQ(held, std::vector<bool>({ true, true, true, false })) << "by the names that a disk takes for one";
+	EXPECT_EQ(held, std::vector<bool>({ true, true, true, false, false, false, true }))
+		<< "by the names that a disk takes for one, but not what is as it was committed, nor a new file under a known name";
 
 	// A stash from before the time that is asked about has nothing of what was made since.
 	const auto later = std::chrono::system_clock::now() + std::chrono::seconds(10);
 	EXPECT_EQ(Git.FindPutAway(files, later, held).Error, EVcsError::None);
-	EXPECT_EQ(held, std::vector<bool>({ false, false, false, false }));
+	EXPECT_EQ(held, std::vector<bool>(7u, false));
+	EXPECT_EQ(RunGit({ "stash", "drop", "-q" }).ExitCode, 0);
+}
+
+// The name of a file is not the file: a stash may have an older state under it. And what it has may look another way than the
+// file did, because git stores line ends in its own way.
+TEST_F(VcsProviderTest, WhatAStashHasIsFoundByItsBytes)
+{
+	Write("Доданий.txt", "перший\n");
+	ASSERT_EQ(RunGit({ "add", "--all" }).ExitCode, 0);
+	Write("Доданий.txt", "другий\n");
+	Write("Новий.txt", "один\n");
+	Write("Рядки.txt", "один\r\nдва\r\n");
+	Write("Рядки.сирі", "один\r\nдва\r\n");
+	Write(".gitattributes", "*.txt text\n*.сирі -text\n");
+	const std::filesystem::path names = gDir / FStringView("Останні імена").ToPath();
+	std::filesystem::create_directories(names);
+	const auto keep = [&names] (FStringView Name, FStringView Text)
+	{
+		EXPECT_TRUE(platform::WriteFileText(names / Name.ToPath(), Text));
+		return FString::FromPath(names / Name.ToPath());
+	};
+	const std::vector<VcsMissing_D> files = {
+		{ Mounted("Доданий.txt"), keep("0", "другий\n") }, { Mounted("Доданий.txt"), keep("1", "третій\n") },
+		{ Mounted("Доданий.txt"), keep("2", "перший\n") }, { Mounted("Новий.txt"), keep("3", "один\n") },
+		{ Mounted("Новий.txt"), keep("4", "два\n") }, { Mounted("Рядки.txt"), keep("5", "один\r\nдва\r\n") },
+		{ Mounted("Рядки.txt"), keep("6", "один\r\nтри\r\n") },
+		{ Mounted("Рядки.сирі"), keep("7", "один\r\nдва\r\n") }, { Mounted("Рядки.сирі"), keep("8", "один\nдва\n") },
+		{ Mounted("Новий.txt"), FString::FromPath(names / "9") }
+	};
+	const auto before = std::chrono::system_clock::now() - std::chrono::seconds(2);
+	ASSERT_EQ(RunGit({ "stash", "push", "-q", "-u" }).ExitCode, 0);
+	// They are what says how a name is stored, and the stash has taken them too.
+	Write(".gitattributes", "*.txt text\n*.сирі -text\n");
+	std::vector<bool> held;
+	EXPECT_EQ(Git.FindPutAway(files, before, held).Error, EVcsError::None);
+	EXPECT_EQ(held, std::vector<bool>({ true, false, false, true, false, true, false, true, false, false }));
+	std::filesystem::remove(gMount / ".gitattributes");
 	EXPECT_EQ(RunGit({ "stash", "drop", "-q" }).ExitCode, 0);
 }
 

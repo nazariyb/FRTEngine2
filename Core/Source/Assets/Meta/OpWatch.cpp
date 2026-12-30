@@ -186,33 +186,91 @@ void OpWatch_T::GiveSecondName (size_t Step)
 	}
 }
 
-FString OpWatch_T::PutBackOfEarlierRun (const std::vector<bool>& Done)
+FString OpWatch_T::PutBackOfEarlierRun ()
 {
-	for (size_t index = 0u; index < std::min(Steps.size(), Done.size()); ++index)
-	{
-		States[index].bBack = Steps[index].Step->Kind == EAssetOpStep::Move && !Done[index];
-	}
-	if (FindLostOfEarlierRun().empty())
+	const std::vector<size_t> missing = FindMissing();
+	return std::ranges::any_of(missing, [this] (size_t Step) { return HasLastBytes(Step); })
+		? BringBackAtRest(false)
+		: FString();
+}
+
+FString OpWatch_T::PutBackAtEnd (const std::vector<bool>& Done, bool bLookedThen)
+{
+	if (bMetasOnly)
 	{
 		return {};
 	}
+	TakeNotes(Done);
+	const std::vector<size_t> missing = FindMissing();
+	const bool bPutsAway = std::ranges::any_of(
+		Providers, [] (const Seen_D& Seen) { return Seen.Provider->Look().Activity == VcsActivity_E::Rewriting; });
+	for (const size_t step : missing)
+	{
+		States[step].bStays = bLookedThen && !bPutsAway;
+	}
+	return BringBackAtRest(true);
+}
+
+// Of an earlier run, whose journal says which steps were done; it may have lost that, and then every Move may be done.
+void OpWatch_T::TakeNotes (const std::vector<bool>& Done)
+{
+	for (size_t index = 0u; index < std::min(Steps.size(), Done.size()); ++index)
+	{
+		const SAssetOpStep& step = *Steps[index].Step;
+		State_D& state = States[index];
+		state.bDone = Done[index];
+		state.bBack = step.Kind == EAssetOpStep::Move && !state.bDone;
+		if (state.bDone && MakesFile(step))
+		{
+			MarkWrittenOver(index);
+		}
+	}
+}
+
+// bEnds: whoever goes on with the operation can wait for as long as he likes, but one that ends is not looked at again.
+FString OpWatch_T::BringBackAtRest (bool bEnds)
+{
 	const uint64 beganMs = GetClockMs();
 	while (true)
 	{
 		for (const Seen_D& seen : Providers)
 		{
-			if (!WaitForRest(seen, beganMs))
+			const WatchStop_E stop = WaitForRest(seen, beganMs);
+			if (stop == WatchStop_E::No)
+			{
+				continue;
+			}
+			if (!bEnds)
 			{
 				return FString::Format("{} is changing files, and has not come to an end", seen.Provider->GetName());
 			}
+			if (stop == WatchStop_E::Cancelled)
+			{
+				return "this process ends";
+			}
+			if (seen.Provider->Look().Activity == VcsActivity_E::Rewriting)
+			{
+				return FString::Format(
+					"{} is still changing files: try again when it is done", seen.Provider->GetName());
+			}
 		}
-		const size_t count = BringBack(FindLostOfEarlierRun());
-		if (!Gone.empty())
+		std::vector<size_t> missing = FindMissing();
+		if (!bEnds)
 		{
-			const SAssetOpStep& step = *Steps[Gone.front()].Step;
+			std::erase_if(missing, [this] (size_t Step) { return !HasLastBytes(Step); });
+		}
+		for (const size_t step : missing)
+		{
+			States[step].bStays = States[step].bStays || !HasLastBytes(step);
+		}
+		const size_t count = BringBack(missing);
+		if (const auto gone = std::ranges::find_if(Gone, [this] (size_t Step) { return !States[Step].bStays; });
+			gone != Gone.end())
+		{
+			const SAssetOpStep& step = *Steps[*gone].Step;
 			return FString::Format(
 				"'{}' is gone, and could not be put back",
-				unicode::ToDisplayText(States[Gone.front()].bBack ? step.Path : step.ToPath));
+				unicode::ToDisplayText(States[*gone].bBack || step.ToPath.IsEmpty() ? step.Path : step.ToPath));
 		}
 		// Once more after files that have come, unless nothing was written meanwhile that could take them again.
 		if (count == 0u || std::ranges::all_of(Providers, [] (const Seen_D& Seen)
@@ -226,19 +284,32 @@ FString OpWatch_T::PutBackOfEarlierRun (const std::vector<bool>& Done)
 	}
 }
 
-std::vector<size_t> OpWatch_T::FindLostOfEarlierRun () const
+std::vector<size_t> OpWatch_T::FindMissing () const
 {
-	std::vector<size_t> lost;
+	std::vector<size_t> missing;
 	for (size_t index = 0u; index < Steps.size(); ++index)
 	{
 		const WatchedStep_D& step = Steps[index];
-		if (step.Step->Kind == EAssetOpStep::Move && step.Provider != nullptr && !StatFile(step.From).has_value()
-			&& !StatFile(step.To).has_value() && StatFile(GetSecondName(index)).has_value())
+		const bool bMove = step.Step->Kind == EAssetOpStep::Move;
+		if (step.Provider == nullptr || States[index].bWrittenOver || !MakesFile(*step.Step)
+			|| (!bMove && !States[index].bDone))
 		{
-			lost.push_back(index);
+			continue;
+		}
+		if (!StatFile(GetTarget(index)).has_value() && !(bMove && StatFile(step.From).has_value()))
+		{
+			missing.push_back(index);
 		}
 	}
-	return lost;
+	return missing;
+}
+
+// Whether the file of Step can be made again. Where a VCS tells nothing of its commands, nobody but a person takes files away.
+bool OpWatch_T::HasLastBytes (size_t Step) const
+{
+	const auto seen = std::ranges::find(Providers, Steps[Step].Provider, &Seen_D::Provider);
+	return seen != Providers.end() && seen->Stamp != 0u
+		&& (Steps[Step].Step->Kind == EAssetOpStep::WriteFile || StatFile(GetSecondName(Step)).has_value());
 }
 
 void OpWatch_T::Begin (bool bReplay)
@@ -291,6 +362,17 @@ bool OpWatch_T::Before (size_t Step)
 	return (look.Activity == VcsActivity_E::Quiet && look.Stamp == seen->Stamp) || Settle(*seen, false);
 }
 
+// Step has made its file: where that is one that a Move has brought, it is no longer the Move's.
+void OpWatch_T::MarkWrittenOver (size_t Step)
+{
+	const SAssetOpStep& step = *Steps[Step].Step;
+	const auto moved = MovedBy.find(step.Kind == EAssetOpStep::WriteFile ? step.Path : step.ToPath);
+	if (moved != MovedBy.end() && moved->second != Step)
+	{
+		States[moved->second].bWrittenOver = true;
+	}
+}
+
 void OpWatch_T::After (size_t Step)
 {
 	const WatchedStep_D& step = Steps[Step];
@@ -304,11 +386,7 @@ void OpWatch_T::After (size_t Step)
 	{
 		return;
 	}
-	const FString& target = step.Step->Kind == EAssetOpStep::WriteFile ? step.Step->Path : step.Step->ToPath;
-	if (const auto moved = MovedBy.find(target); moved != MovedBy.end() && moved->second != Step)
-	{
-		States[moved->second].bWrittenOver = true;
-	}
+	MarkWrittenOver(Step);
 	Seen_D* const seen = FindSeen(Step);
 	if (seen == nullptr)
 	{
@@ -407,7 +485,7 @@ WatchStop_E OpWatch_T::WaitABit (const Seen_D& Seen, uint64 BeganMs)
 	return WatchStop_E::No;
 }
 
-bool OpWatch_T::WaitForRest (const Seen_D& Seen, uint64 BeganMs)
+WatchStop_E OpWatch_T::WaitForRest (const Seen_D& Seen, uint64 BeganMs)
 {
 	uint64 sinceMs = GetClockMs();
 	while (true)
@@ -417,11 +495,11 @@ bool OpWatch_T::WaitForRest (const Seen_D& Seen, uint64 BeganMs)
 		sinceMs = look.Activity == VcsActivity_E::Rewriting ? GetClockMs() : sinceMs;
 		if (IsAtRest(look, atMs, sinceMs))
 		{
-			return true;
+			return WatchStop_E::No;
 		}
-		if (WaitABit(Seen, BeganMs) != WatchStop_E::No)
+		if (const WatchStop_E stop = WaitABit(Seen, BeganMs); stop != WatchStop_E::No)
 		{
-			return false;
+			return stop;
 		}
 	}
 }
@@ -611,7 +689,7 @@ void OpWatch_T::PutBackLost (const Seen_D& Seen, uint64 BeganMs, bool bAtRest)
 			&& (count == 0u
 				|| (look.Activity == VcsActivity_E::Quiet && look.Stamp == stamp && look.QuietMs >= kQuietMs));
 		// When it does not come to rest: the operation has stopped already, and whoever goes on with it brings them back.
-		if (bCameToRest || !WaitForRest(Seen, BeganMs))
+		if (bCameToRest || WaitForRest(Seen, BeganMs) != WatchStop_E::No)
 		{
 			bLooked = bCameToRest && Gone.empty() && Providers.size() == 1u;
 			return;
@@ -629,12 +707,20 @@ size_t OpWatch_T::BringBack (const std::vector<size_t>& Lost)
 	{
 		IVcsProvider* const provider = Steps[Lost[begin]].Provider;
 		size_t end = begin;
-		std::vector<FString> files;
+		std::vector<VcsMissing_D> files;   // two for each
 		for (; end < Lost.size() && Steps[Lost[end]].Provider == provider; ++end)
 		{
 			const WatchedStep_D& step = Steps[Lost[end]];
-			files.push_back(FString::FromPath(GetTarget(Lost[end])));
-			files.push_back(step.Step->Kind == EAssetOpStep::Move ? FString::FromPath(step.From) : files.back());
+			const bool bMove = step.Step->Kind == EAssetOpStep::Move;
+			const std::filesystem::path name = GetSecondName(Lost[end]);
+			VcsMissing_D file { FString::FromPath(GetTarget(Lost[end])), {}, !bMove };
+			if (step.Step->Kind != EAssetOpStep::WriteFile && StatFile(name).has_value())
+			{
+				file.LastName = FString::FromPath(name);
+			}
+			files.push_back(file);
+			file.File = bMove ? FString::FromPath(step.From) : file.File;
+			files.push_back(std::move(file));
 		}
 		std::vector<bool> held;
 		const SVcsResult asked = provider->FindPutAway(files, Since, held);
@@ -653,7 +739,7 @@ size_t OpWatch_T::BringBack (const std::vector<size_t>& Lost)
 			{
 				PutAway.push_back(step);
 			}
-			else if (!GiveBack(step))
+			else if (States[step].bStays || !GiveBack(step))
 			{
 				Gone.push_back(step);
 			}
@@ -704,14 +790,14 @@ void OpWatch_T::AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<
 	for (const Seen_D& seen : Providers)
 	{
 		std::vector<size_t> taken;
-		std::vector<FString> files;
+		std::vector<VcsMissing_D> files;
 		for (size_t index = 0u; index < Steps.size(); ++index)
 		{
 			if (Steps[index].Provider == seen.Provider && !States[index].bDone && !States[index].bBack
 				&& States[index].Source.has_value() && !StatFile(Steps[index].From).has_value())
 			{
 				taken.push_back(index);
-				files.push_back(FString::FromPath(Steps[index].From));
+				files.push_back({ FString::FromPath(Steps[index].From) });
 			}
 		}
 		std::vector<bool> held;

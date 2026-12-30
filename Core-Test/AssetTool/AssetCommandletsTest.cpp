@@ -11,6 +11,7 @@
 #include <optional>
 #include <vector>
 
+#include "Assets/DccFixtures.h"
 #include "Assets/Meta/MigrationsTestUtils.h"
 #include "Assets/Rules/RulesTestUtils.h"
 #include "Assets/Vcs/GitTestUtils.h"
@@ -106,6 +107,22 @@ protected:
 		return test::RunProcess(GetAssetTool(), Arguments, Tree->Tree.ProjectDir());
 	}
 
+	// The project's folder as a repository with its files committed, without the folder that programs keep their own files in.
+	// The path of git; empty: there is none on this machine, and the test is skipped.
+	[[nodiscard]] std::filesystem::path CommitAll () const
+	{
+		const std::filesystem::path git = platform::FindOnPath("git");
+		if (!git.empty())
+		{
+			const std::filesystem::path project = Tree->Tree.ProjectDir();
+			test::rules::WriteFile(project / ".gitignore", "Local/\n");
+			EXPECT_EQ(test::RunGit(git, project, { "init", "-q", "-b", "main" }).ExitCode, 0);
+			EXPECT_EQ(test::RunGit(git, project, { "add", "-A" }).ExitCode, 0);
+			EXPECT_EQ(test::RunGit(git, project, { "commit", "-q", "-m", "Усе" }).ExitCode, 0);
+		}
+		return git;
+	}
+
 	std::unique_ptr<test::rules::CRulesTree> Tree;
 	std::optional<test::CScopedEnvironment> UserData;
 	std::optional<test::CScopedEnvironment> Ddc;
@@ -173,6 +190,65 @@ TEST_F(AssetCommandletsTest_T, DuplicateMakesACopyWithAGuidOfItsOwn)
 		EXPECT_FALSE(after.at(meta).Contains(kStone) || after.at(meta).Contains(kSand)) << after.at(meta).CStr();
 	}
 	EXPECT_EQ(after.size(), 12u);
+}
+
+// A picture is moved and that is not committed; then a commit comes in which somebody changed its meta, and git writes that meta
+// again at the old place. The picture keeps its GUID, and with it all that refers to it. (Fails when what is committed decides:
+// the picture gets another GUID, and the material points at nothing.)
+TEST_F(AssetCommandletsTest_T, WhatWasMovedKeepsItsGuidWhenGitBringsItsOldMetaBack)
+{
+	constexpr FStringLiteral kSteel = "7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061";
+	constexpr FStringLiteral kWall = "8f3b4c5d6e7f4a8b9c0d1e2f3a4b5c6d";
+	const std::filesystem::path picture = GetContent() / FStringView("Текстури/Сталь.png").ToPath();
+	test::rules::MakeDirectories(picture.parent_path());
+	const std::vector<uint8> texels(16u, 200u);
+	ASSERT_TRUE(platform::WriteFileBytes(picture, test::MakePng(2u, 2u, texels)));
+	const FString meta = FString::Format("FormatVersion: 1\nGuid: {}\n", kSteel);
+	Tree->WriteProjectContent("Текстури/Сталь.png.meta", meta);
+	Tree->WriteProjectContent(
+		"Стіна.frt",
+		FString::Format(
+			"$type: frt.Material\n$version: 4\nalbedo:\n  texture: {{ $asset: {}, path: /Project/Текстури/Сталь.png }}\n",
+			kSteel));
+	Tree->WriteProjectContent("Стіна.frt.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", kWall));
+	const std::filesystem::path git = CommitAll();
+	if (git.empty())
+	{
+		GTEST_SKIP() << "no git.exe on PATH";
+	}
+	const std::filesystem::path project = Tree->Tree.ProjectDir();
+	const auto expectGit = [&] (std::vector<FString> Arguments)
+	{
+		const test::SProcessResult result = test::RunGit(git, project, Arguments);
+		EXPECT_EQ(result.ExitCode, 0) << Arguments[0].CStr() << ": " << result.Output.CStr() << result.Errors.CStr();
+	};
+	expectGit({ "checkout", "-q", "-b", "colleague" });
+	Tree->WriteProjectContent("Текстури/Сталь.png.meta", FString::Format("{}Labels: [ Metal ]\n", meta));
+	expectGit({ "commit", "-q", "-a", "-m", "Мітка" });
+	expectGit({ "checkout", "-q", "main" });
+
+	const test::SProcessResult moved = Run({ "move", "/Project/Текстури/Сталь.png", "/Project/Метал/Сталь.png" });
+	ASSERT_EQ(moved.ExitCode, 0) << moved.Output.CStr() << moved.Errors.CStr();
+	expectGit({ "merge", "-q", "--ff-only", "colleague" });
+	const std::map<FString, FString> pulled = ReadContent();
+	ASSERT_TRUE(pulled.contains("Текстури/Сталь.png.meta") && !pulled.contains("Текстури/Сталь.png"));
+
+	const test::SProcessResult fixed = Run({ "fix" });
+	EXPECT_EQ(fixed.ExitCode, 0) << fixed.Output.CStr() << fixed.Errors.CStr();
+	EXPECT_EQ(ReadContent(), pulled) << fixed.Output.CStr();
+	const test::SProcessResult checked = Run({ "validate" });
+	EXPECT_EQ(checked.ExitCode, 0) << checked.Output.CStr() << checked.Errors.CStr();
+	EXPECT_FALSE(checked.Output.Contains("REF001")) << checked.Output.CStr();
+	EXPECT_TRUE(checked.Output.Contains(
+		"orphan meta: /Project/Текстури/Сталь.png is gone, and its asset is /Project/Метал/Сталь.png now. This meta has "
+		"other settings than the asset: take over what is wanted before it is deleted"))
+		<< checked.Output.CStr();
+
+	// The same meta that the picture has, but for what the move wrote into that one.
+	Tree->WriteProjectContent("Текстури/Сталь.png.meta", meta);
+	const test::SProcessResult same = Run({ "validate" });
+	EXPECT_TRUE(same.Output.Contains("now. This meta has the settings that the asset has: it can be deleted"))
+		<< same.Output.CStr();
 }
 
 TEST_F(AssetCommandletsTest_T, DeleteNamesWhoUsesWhatWouldGo)
@@ -317,6 +393,135 @@ TEST_F(AssetCommandletsTest_T, WhatIsLeftOutIsNotReportedAsDone)
 	const test::SProcessResult whole = Run({ "duplicate", "/Project/Склад/Камінь.bin", "--json" });
 	EXPECT_EQ(whole.ExitCode, 0) << whole.Output.CStr();
 	EXPECT_FALSE(whole.Output.Contains("leftOut")) << whole.Output.CStr();
+}
+
+// A path that leads to nothing is a mistake of whoever typed it, not a clean project: a job that checks one folder would be green
+// for ever after that folder is renamed. A file that is gone and whose meta is there still is something, and so is what is typed
+// in another case. (Fails when the run is limited to nothing and finds nothing.)
+TEST_F(AssetCommandletsTest_T, APathThatLeadsToNothingIsRefused)
+{
+	const std::map<FString, FString> before = ReadContent();
+	for (const char* const verb : { "validate", "fix", "new-meta", "refs", "referencers", "explain" })
+	{
+		SCOPED_TRACE(verb);
+		const test::SProcessResult nowhere = Run({ verb, "/Project/Нема" });
+		EXPECT_NE(nowhere.ExitCode, 0) << nowhere.Output.CStr() << nowhere.Errors.CStr();
+		EXPECT_FALSE(nowhere.Output.Contains("0 error(s)")) << nowhere.Output.CStr();
+	}
+	for (const char* const verb : { "validate", "fix" })
+	{
+		SCOPED_TRACE(verb);
+		const test::SProcessResult nowhere = Run({ verb, "/Project/Дані/Камінь.bin", "/Project/Дані/Нема.bin" });
+		EXPECT_EQ(nowhere.ExitCode, 2) << nowhere.Output.CStr() << nowhere.Errors.CStr();
+		EXPECT_TRUE(
+			nowhere.Errors.Contains(FString::Format("{}: there is no /Project/Дані/Нема.bin", FStringView(verb))))
+			<< nowhere.Errors.CStr();
+		const test::SProcessResult there = Run({ verb, "/project/ДАНІ/камінь.BIN", "Content/дані" });
+		EXPECT_EQ(there.ExitCode, 0) << there.Output.CStr() << there.Errors.CStr();
+	}
+	EXPECT_EQ(ReadContent(), before);
+
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(GetContent() / FStringView("Дані/Пісок.bin").ToPath(), ec));
+	for (const char* const path : { "/Project/Дані/Пісок.bin", "/Project/Дані/Пісок.bin.meta" })
+	{
+		const test::SProcessResult gone = Run({ "validate", path });
+		EXPECT_EQ(gone.ExitCode, 0) << gone.Output.CStr() << gone.Errors.CStr();
+		EXPECT_TRUE(gone.Output.Contains("META002")) << path << ": " << gone.Output.CStr();
+	}
+}
+
+// A model whose buffer is gone does not build: validate says so on the model, with the file's path, and status counts it.
+TEST_F(AssetCommandletsTest_T, ValidateNamesTheFileThatAModelNeedsAndThatIsGone)
+{
+	Tree->WriteProjectContent(
+		"Качка.gltf", R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":"Качка.bin"}]})");
+	Tree->WriteProjectContent("Качка.gltf.meta", "FormatVersion: 1\nGuid: 7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061\n");
+	Tree->WriteProjectContent("Качка.bin", "1234");
+	constexpr FStringLiteral kLine = "it needs /Project/Качка.bin, which is not there";
+	const test::SProcessResult whole = Run({ "validate", "--ci" });
+	EXPECT_EQ(whole.ExitCode, 0) << whole.Output.CStr() << whole.Errors.CStr();
+	EXPECT_FALSE(whole.Output.Contains(kLine)) << whole.Output.CStr();
+	EXPECT_FALSE(Run({ "status" }).Output.Contains("REF001"));
+
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(GetContent() / FStringView("Качка.bin").ToPath(), ec));
+	const test::SProcessResult gone = Run({ "validate", "--ci" });
+	EXPECT_EQ(gone.ExitCode, 1) << gone.Output.CStr() << gone.Errors.CStr();
+	EXPECT_TRUE(gone.Output.Contains("REF001") && gone.Output.Contains(kLine)) << gone.Output.CStr();
+	EXPECT_TRUE(Run({ "status" }).Output.Contains("REF001"));
+}
+
+// Nobody can say what a document in the middle of a merge uses: the verbs that say who uses an asset, and the one that deletes
+// it, name such a document. (Fails when they list what they know and nothing else.)
+TEST_F(AssetCommandletsTest_T, WhoAsksWhatUsesAnAssetHearsWhatCannotBeRead)
+{
+	constexpr FStringLiteral kNote = "1 document cannot be read, so what it uses is not known: Комин.frt";
+	const std::vector<FString> commands[] = {
+		{ "referencers", "/Project/Дані/Пісок.bin" }, { "referencers", "/Project/Дані/Пісок.bin", "--transitive" },
+		{ "delete", "/Project/Дані/Пісок.bin", "--dry-run" }
+	};
+	for (const std::vector<FString>& command : commands)
+	{
+		SCOPED_TRACE(command.front().CStr());
+		const test::SProcessResult asked = Run(command);
+		EXPECT_EQ(asked.ExitCode, 0) << asked.Output.CStr() << asked.Errors.CStr();
+		EXPECT_FALSE(asked.Output.Contains("cannot be read")) << asked.Output.CStr();
+	}
+	Tree->WriteProjectContent(
+		"Комин.frt",
+		"$type: frt.Material\n$version: 4\n<<<<<<< HEAD\nroughness: 0.25\n=======\nroughness: 0.5\n>>>>>>> гілка\n");
+	Tree->WriteProjectContent("Комин.frt.meta", "FormatVersion: 1\nGuid: 7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061\n");
+	for (const std::vector<FString>& command : commands)
+	{
+		SCOPED_TRACE(command.front().CStr());
+		const test::SProcessResult asked = Run(command);
+		EXPECT_EQ(asked.ExitCode, 0) << asked.Output.CStr() << asked.Errors.CStr();
+		EXPECT_TRUE(asked.Output.Contains(kNote)) << asked.Output.CStr();
+	}
+	const test::SProcessResult own = Run({ "refs", "/Project/Комин.frt" });
+	EXPECT_EQ(own.ExitCode, 0) << own.Output.CStr() << own.Errors.CStr();
+	EXPECT_TRUE(own.Output.Contains("Комин.frt cannot be read, so what it uses is not known")) << own.Output.CStr();
+}
+
+// Whoever moves a folder to another place under another name reads both in the last line. (Fails when it has the place alone.)
+TEST_F(AssetCommandletsTest_T, TheLastLineOfAMoveHasTheNewNameToo)
+{
+	const auto expect = [this] (std::vector<FString> Arguments, FStringView Line)
+	{
+		const test::SProcessResult moved = Run(Arguments);
+		EXPECT_EQ(moved.ExitCode, 0) << moved.Output.CStr() << moved.Errors.CStr();
+		EXPECT_TRUE(moved.Output.Contains(Line)) << FString(Line).CStr() << '\n' << moved.Output.CStr();
+	};
+	expect({ "move", "/Project/Дані", "/Project/Склад/" }, "Moved Дані to Склад.");
+	expect({ "move", "/Project/Склад/Дані", "/Project/Скрині" }, "Moved Дані to Project as Скрині.");
+	expect({ "move", "/Project/Скрині", "/Project/Ящики" }, "Renamed Скрині to Ящики.");
+	expect(
+		{ "move", "/Project/Ящики/Камінь.bin", "/Project/Склад/Скеля.bin" }, "Moved Камінь.bin to Склад as Скеля.bin.");
+}
+
+// fix writes the ledger of ids too, and what it could not write is not done. (Fails when the exit code says that all is well.)
+TEST_F(AssetCommandletsTest_T, FixSaysWhenTheIdLedgerWasNotWritten)
+{
+	const std::filesystem::path project = Tree->Tree.ProjectDir();
+	Tree->WriteProjectRules("FormatVersion: 1\nScan:\n  Raw: [ \"/Project/**/*.bin\" ]\nSafety:\n  IdLedger: true\n");
+	Tree->WriteProjectContent(
+		"Дані/Пісок.bin.meta",
+		FString::Format("FormatVersion: 1\nGuid: {}\nAliases:\n  - 7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061\n", kSand));
+	const FString broken = "FormatVersion: 1\nEntries:\n<<<<<<< HEAD\n  []\n=======\n  - {}\n>>>>>>> гілка\n";
+	test::rules::WriteFile(project / "Schemas" / "Ids.lock.yml", broken);
+	const test::SProcessResult refused = Run({ "fix" });
+	EXPECT_EQ(refused.ExitCode, 1) << refused.Output.CStr() << refused.Errors.CStr();
+	EXPECT_TRUE(refused.Errors.Contains("fix: the id ledger ") && refused.Errors.Contains("(line 3)"))
+		<< refused.Errors.CStr();
+	EXPECT_TRUE(refused.Output.Contains(": the id ledger was not written")) << refused.Output.CStr();
+	EXPECT_EQ(platform::ReadFileText(project / "Schemas" / "Ids.lock.yml").value_or(FString()), broken);
+
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(project / "Schemas" / "Ids.lock.yml", ec));
+	const test::SProcessResult written = Run({ "fix" });
+	EXPECT_EQ(written.ExitCode, 0) << written.Output.CStr() << written.Errors.CStr();
+	EXPECT_TRUE(std::filesystem::exists(project / "Schemas" / "Ids.lock.yml"));
 }
 
 // What the source code names in FRT_ASSET is found; a path that it has as mere text is not, which whoever moves or deletes a

@@ -47,7 +47,9 @@
 #include "Containers/String.h"
 #include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
+#include "Platform/Module.h"
 #include "Platform/Platform.h"
+#include "Platform/Process.h"
 
 #include <Windows.h>
 #include <Psapi.h>
@@ -1900,6 +1902,127 @@ TEST(AssetWriterTest, AnAbandonedOpLeavesTheFilesAsTheyAreAndTellsWhatWasLeft)
 	EXPECT_EQ(tree.Read("/Project/b.png.old"), "x");
 	EXPECT_FALSE(tree.Writer->Abandon(left, report, &error)) << "nothing is unfinished";
 	EXPECT_EQ(tree.Writer->Run(MakeOp({ WriteStep("/Project/c.txt", "c") })).Error, EVcsError::None);
+}
+
+
+// A process that ends in the middle of a write leaves a file ".<name>.<process>-<number>.tmp", which no version control system
+// shows: with it no folder is empty.
+TEST(AssetWriterTest, WhatAnEndedProcessLeftHalfWrittenGoesWithItsOperation)
+{
+	constexpr uint32 kEnded = 0xFFFFFFF0u;   // no process has it
+	ASSERT_FALSE(platform::IsProcessAlive(kEnded));
+	const FString own = FString::FromNumber(platform::GetCurrentProcessId());
+	const FString ended = FString::FromNumber(kEnded);
+	const FString longName = "Дуже довга назва, що не вміщається в назву незавершеного файлу цілком, бо та коротша.frt";
+	const std::filesystem::path longPath = longName.ToPath();
+	const FString kept = FString::FromPath(std::filesystem::path(longPath.native().substr(0u, 64u)));
+	for (const bool bRetry : { true, false })
+	{
+		SCOPED_TRACE(bRetry ? "retried" : "abandoned");
+		CWriterTree tree(bRetry ? "Далі" : "Кинуто");
+		tree.Write("/Project/Стара/a.frt", "a");
+		tree.Write("/Project/Стара/a.frt.meta", "meta");
+		const SAssetOp op = MakeOp({
+			PathStep(EAssetOpStep::MakeFolder, "/Project/Ззовні"), PathStep(EAssetOpStep::MakeFolder, "/Project/Нова"),
+			PathStep(EAssetOpStep::MakeFolder, "/Project/Порожня"),
+			FileStep(EAssetOpStep::Move, "/Project/Стара/a.frt", "a", "/Project/Нова/a.frt"),
+			FileStep(EAssetOpStep::Move, "/Project/Стара/a.frt.meta", "meta", "/Project/Нова/a.frt.meta"),
+			RewriteStep("/Project/Нова/a.frt.meta", "new", "meta"), WriteStep("/Project/Ззовні/" + longName, "long"),
+			PathStep(EAssetOpStep::RemoveEmptyFolder, "/Project/Стара")
+		});
+		tree.Writer->SetStopAfterStepForTest(5u);
+		SAssetWriteReport first;
+		const SVcsResult stopped = tree.Writer->Run(op, first);
+		ASSERT_NE(stopped.Error, EVcsError::None);
+		ASSERT_TRUE(first.bLeftUnfinished) << stopped.Message.CStr();
+
+		const FString gone[] = {
+			"/Project/Нова/.a.frt.meta." + ended + "-40.tmp", "/Project/Нова/.a.frt.meta." + ended + "-0.tmp",
+			"/Project/Ззовні/." + kept + "." + ended + "-7.tmp"
+		};
+		for (const FString& file : gone)
+		{
+			tree.Write(file, "half");
+		}
+		// Of a process that is there; of another file; of no process; of a user.
+		const FString stay[] = {
+			"/Project/Нова/.a.frt.meta." + own + "-40.tmp", "/Project/Нова/.b.frt.meta." + ended + "-40.tmp",
+			"/Project/Нова/.a.frt.meta." + ended + "-+4.tmp", "/Project/Нова/.a.frt.meta." + ended + ".tmp",
+			"/Project/Нова/.a.frt.meta.4x-40.tmp", "/Project/Нова/a.frt.meta." + ended + "-40.tmp",
+			"/Project/Нова/.a.frt.meta." + ended + "-40.tmp.txt"
+		};
+		for (const FString& file : stay)
+		{
+			tree.Write(file, "somebody's");
+		}
+
+		SAssetWriteReport report;
+		SOpJournalEntry left;
+		FString error;
+		const std::unique_ptr<CAssetWriter> next = tree.MakeWriter();
+		ASSERT_TRUE(bRetry ? next->RollForward(report, &error) : next->Abandon(left, report, &error)) << error.CStr();
+		for (const FString& file : gone)
+		{
+			EXPECT_FALSE(tree.Exists(file)) << file.CStr();
+		}
+		for (const FString& file : stay)
+		{
+			EXPECT_TRUE(tree.Exists(file)) << file.CStr();
+		}
+		EXPECT_EQ(platform::Stat(tree.Abs("/Project/Ззовні")).has_value(), bRetry) << "made for a file that never came";
+		EXPECT_TRUE(platform::Stat(tree.Abs("/Project/Порожня")).has_value()) << "asked for itself";
+		EXPECT_EQ(platform::Stat(tree.Abs("/Project/Стара")).has_value(), !bRetry);
+	}
+}
+
+// A folder that was there before the op is somebody's, though the op names it and it is empty.
+TEST(AssetWriterTest, AnAbandonedOpLeavesTheFoldersThatItHasFound)
+{
+	CWriterTree tree("Чужа тека");
+	std::error_code ec;
+	std::filesystem::create_directories(tree.Abs("/Project/Чужа"), ec);
+	ASSERT_FALSE(ec) << ec.message();
+	tree.Writer->SetStopAfterStepForTest(2u);
+	SAssetWriteReport first;
+	const SVcsResult stopped = tree.Writer->Run(
+		MakeOp({
+			PathStep(EAssetOpStep::MakeFolder, "/Project/Чужа"),
+			PathStep(EAssetOpStep::MakeFolder, "/Project/Чужа/Нова"),
+			PathStep(EAssetOpStep::MakeFolder, "/Project/Чужа/Нова/Далі"),
+			WriteStep("/Project/Чужа/Нова/Далі/a.txt", "a")
+		}),
+		first);
+	ASSERT_TRUE(first.bLeftUnfinished) << stopped.Message.CStr();
+	ASSERT_TRUE(platform::Stat(tree.Abs("/Project/Чужа/Нова")).has_value());
+	ASSERT_FALSE(tree.Exists("/Project/Чужа/Нова/Далі/a.txt"));
+	SAssetWriteReport report;
+	SOpJournalEntry left;
+	ASSERT_TRUE(tree.MakeWriter()->Abandon(left, report));
+	EXPECT_FALSE(platform::Stat(tree.Abs("/Project/Чужа/Нова")).has_value()) << "made for a file that never came";
+	EXPECT_TRUE(platform::Stat(tree.Abs("/Project/Чужа")).has_value());
+}
+
+// The number of a process is given again after it has ended.
+TEST(AssetWriterTest, WhatAnEarlierProcessOfTheSameNumberLeftHalfWrittenGoesToo)
+{
+	CWriterTree tree("Той самий номер");
+	tree.Writer->SetStopAfterStepForTest(2u);
+	SAssetWriteReport first;
+	const SVcsResult stopped = tree.Writer->Run(
+		MakeOp({
+			PathStep(EAssetOpStep::MakeFolder, "/Project/Нова"), WriteStep("/Project/b.txt", "b"),
+			WriteStep("/Project/Нова/a.frt", "a")
+		}),
+		first);
+	ASSERT_TRUE(first.bLeftUnfinished) << stopped.Message.CStr();
+	const FString file = FString::Format("/Project/Нова/.a.frt.{}-3.tmp", platform::GetCurrentProcessId());
+	tree.Write(file, "half");
+	std::filesystem::last_write_time(
+		tree.Abs(file), std::filesystem::file_time_type::clock::now() - std::chrono::hours(24 * 30));
+	SAssetWriteReport report;
+	SOpJournalEntry left;
+	ASSERT_TRUE(tree.MakeWriter()->Abandon(left, report));
+	EXPECT_FALSE(platform::Stat(tree.Abs("/Project/Нова")).has_value());
 }
 
 

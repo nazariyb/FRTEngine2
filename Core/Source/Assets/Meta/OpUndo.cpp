@@ -1,6 +1,7 @@
 #include "Assets/Meta/OpUndo.h"
 
 #include <algorithm>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -41,6 +42,16 @@ constexpr FStringLiteral kKeptPrefix = "Local/Assets/Undo/";   // GetUndoDir, fr
 {
 	return SGuid::Parse(FString::FromPath(Path.ToPath().parent_path().filename()));
 }
+
+
+struct IdentityHash_T
+{
+	[[nodiscard]] size_t operator() (const platform::SFileIdentity& Identity) const noexcept
+	{
+		return static_cast<size_t>(Identity.GetHash());
+	}
+};
+
 
 [[nodiscard]] bool IsWrite (const SAssetOpStep& Step) noexcept
 {
@@ -254,13 +265,19 @@ std::optional<SAssetOp> MakeInverseOp (
 	std::vector<SAssetOpStep> copiesBack;
 	std::vector<SAssetOpStep> trash;
 	std::vector<SAssetOpStep> emptied;
+	FStringSetIgnoreCase takenFolders;   // which somebody else was faster to remove
+	bool bDidSomething = false;
 	for (size_t index = 0u; index < Finished.Steps.size(); ++index)
 	{
 		const SAssetOpStep& step = Finished.Steps[index];
-		if (!ran(index))
+		// Somebody else took the emptied folder away first, as git does with one that it takes the last file out of.
+		const bool bFolderGone =
+			step.Kind == EAssetOpStep::RemoveEmptyFolder && Report.Results[index] == AssetStepResult_E::AlreadySo;
+		if (!ran(index) && !bFolderGone)
 		{
 			continue;
 		}
+		bDidSomething = bDidSomething || !bFolderGone;
 		SAssetOpStep back;
 		if (TakesBytesAway(step))
 		{
@@ -325,12 +342,42 @@ std::optional<SAssetOp> MakeInverseOp (
 				back.Kind = EAssetOpStep::MakeFolder;
 				back.Path = step.Path;
 				folders.push_back(std::move(back));
+				if (bFolderGone)
+				{
+					takenFolders.insert(step.Path);
+				}
 				break;
 		}
 	}
 	// The op made a folder before those in it, and removed it after them.
 	std::reverse(folders.begin(), folders.end());
 	std::reverse(emptied.begin(), emptied.end());
+	// Whoever takes an emptied folder away takes those above it too: each is made again unless it is there.
+	std::vector<SAssetOpStep> withParents;
+	FStringSetIgnoreCase made;
+	for (SAssetOpStep& folder : folders)
+	{
+		std::vector<FStringView> parents;
+		for (FStringView path = GetMountPathParent(folder.Path);
+			takenFolders.contains(folder.Path) && !GetMountPathParent(path).IsEmpty(); path = GetMountPathParent(path))
+		{
+			parents.push_back(path);
+		}
+		for (size_t i = parents.size(); i-- > 0u;)
+		{
+			if (made.insert(FString(parents[i])).second)
+			{
+				SAssetOpStep& parent = withParents.emplace_back();
+				parent.Kind = EAssetOpStep::MakeFolder;
+				parent.Path = FString(parents[i]);
+			}
+		}
+		if (made.insert(folder.Path).second)
+		{
+			withParents.push_back(std::move(folder));
+		}
+	}
+	folders = std::move(withParents);
 	// A source goes before its meta: a crash between them leaves a meta without its file, which nobody takes for a new asset.
 	std::stable_partition(
 		trash.begin(), trash.end(), [] (const SAssetOpStep& Step) { return !GetMetaSource(Step.Path).has_value(); });
@@ -347,7 +394,7 @@ std::optional<SAssetOp> MakeInverseOp (
 		inverse.Steps.insert(
 			inverse.Steps.end(), std::make_move_iterator(steps->begin()), std::make_move_iterator(steps->end()));
 	}
-	if (inverse.Steps.empty())
+	if (!bDidSomething || inverse.Steps.empty())
 	{
 		OutWhy = leftFile == nullptr
 			? FString::Format("the operation '{}' changed nothing", Finished.Verb)
@@ -362,18 +409,30 @@ std::optional<SAssetOp> MakeInverseOp (
 FString FindTakenIdentity (const SAssetOp& Op, const CMountTable& Mounts, const CRegistryView& View)
 {
 	FStringSetIgnoreCase leaving;   // files that the op itself takes away
+	FStringSetIgnoreCase coming;    // and those that it brings
 	for (const SAssetOpStep& step : Op.Steps)
 	{
 		if (step.Kind == EAssetOpStep::Move || step.Kind == EAssetOpStep::Trash)
 		{
 			leaving.insert(step.Path);
 		}
+		if (step.Kind == EAssetOpStep::Move || IsWrite(step))
+		{
+			coming.insert(step.Kind == EAssetOpStep::Move ? step.ToPath : GetTarget(step));
+		}
 	}
+	const auto isThere = [&Mounts] (FStringView MountPath)
+	{
+		const std::optional<std::filesystem::path> path = Mounts.FromMountPath(MountPath);
+		return path.has_value() && platform::Stat(*path).has_value();
+	};
 	for (const SAssetOpStep& step : Op.Steps)
 	{
 		const FString& target = GetTarget(step);
 		const std::optional<FStringView> source = IsWrite(step) ? GetMetaSource(target) : std::nullopt;
-		if (!source.has_value() || step.Prior != EAssetOpPrior::Absent)
+		// A meta that comes back without its file takes the identity from nobody.
+		if (!source.has_value() || step.Prior != EAssetOpPrior::Absent
+			|| (!coming.contains(FString(*source)) && !isThere(*source)))
 		{
 			continue;
 		}
@@ -414,6 +473,57 @@ FString FindTakenIdentity (const SAssetOp& Op, const CMountTable& Mounts, const 
 		}
 	}
 	return {};
+}
+
+bool IsTrashedInBin (const SAssetOp& Undo, const CMountTable& Mounts)
+{
+	constexpr size_t kMostAsked = 64u;
+	std::vector<const SAssetOpStep*> trashed;
+	for (const SAssetOpStep& step : Undo.Steps)
+	{
+		// What was replaced is copied back over a file, and never was in the Bin.
+		if (step.Kind == EAssetOpStep::CopyFile && step.Prior == EAssetOpPrior::Absent && IsKeptFile(step.Path))
+		{
+			trashed.push_back(&step);
+		}
+	}
+	const std::optional<std::filesystem::path> first =
+		!trashed.empty() ? GetKeptFilePath(*trashed.front(), Mounts) : std::nullopt;
+	if (!first.has_value())
+	{
+		return false;
+	}
+	std::unordered_map<platform::SFileIdentity, uintmax_t, IdentityHash_T> names;
+	const std::filesystem::path undoDir = first->parent_path().parent_path();
+	platform::EnumerateDirectory(undoDir, [&] (const platform::SDirectoryEntry& Folder)
+	{
+		if (!Folder.Stat.bDirectory || Folder.bNameSurrogate)
+		{
+			return;
+		}
+		platform::EnumerateDirectory(
+			undoDir / Folder.Name.ToPath(),
+			[&] (const platform::SDirectoryEntry& Entry) { ++names[Entry.Stat.Identity]; });
+	});
+	const size_t stride = (trashed.size() + kMostAsked - 1u) / kMostAsked;
+	for (size_t index = 0u; index < trashed.size(); index += stride)
+	{
+		const std::optional<std::filesystem::path> kept = GetKeptFilePath(*trashed[index], Mounts);
+		const std::optional<platform::SFileStat> stat = kept.has_value() ? platform::Stat(*kept) : std::nullopt;
+		const std::optional<std::filesystem::path> place = Mounts.FromMountPath(trashed[index]->ToPath);
+		if (!stat.has_value() || !place.has_value() || platform::GetFileIdentity(*place) == stat->Identity)
+		{
+			return false;
+		}
+		const auto known = names.find(stat->Identity);
+		std::error_code ec;
+		const uintmax_t all = std::filesystem::hard_link_count(*kept, ec);
+		if (ec || known == names.end() || all <= known->second)
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 void EmptyUndoFolders (const std::filesystem::path& OwnerRoot, const std::optional<SOpJournalEntry>& Unfinished)

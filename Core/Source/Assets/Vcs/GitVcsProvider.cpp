@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <map>
 #include <numeric>
 #include <optional>
 #include <utility>
@@ -21,9 +22,6 @@ namespace frt::assets
 {
 namespace
 {
-// Longer than any command here takes on a healthy repository; a hung git must not hold a worker for good.
-constexpr uint32 GitTimeoutMs = 120000u;
-
 // On the clock of a file's write time.
 [[nodiscard]] uint64 GetWallClockMs ()
 {
@@ -221,7 +219,7 @@ bool CGitVcsProvider::Detect (const FString& InMountRoot)
 		{
 			// Git's own words when it has any; a run that did not start says why in Stderr.
 			const FString reason = !run.bStarted ? FString(FirstLine(run.Stderr))
-				: run.bTimedOut ? FString::Format("git rev-parse did not finish within {} s", GitTimeoutMs / 1000u)
+				: run.bTimedOut ? FString::Format("git rev-parse did not finish within {} s", kTimeoutMs / 1000u)
 				: run.ExitCode != 0
 					? (run.Stderr.IsEmpty()
 						? FString::Format("git rev-parse failed with exit code {}", run.ExitCode)
@@ -723,8 +721,138 @@ SVcsResult CGitVcsProvider::DeleteWatched (std::span<const FString> Files, VcsWa
 	return TrashFiles(Files, &Watch);
 }
 
+/**
+ * Git names a blob by its bytes, so nothing of the stash is read: git tells the ids of the files, all of them first as they
+ * are. Those that differ it may have stored in another form, with other line ends or through a filter. What form that is
+ * depends on the attributes of a name and on the bytes (has_crlf_in_index of git's convert.c asks for a file of that name too,
+ * and then the bytes are stored as they are, which is what was compared first), so the files whose names have the same
+ * attributes go through git together, under the name of one of them. A filter that looks at the name for more than that gives
+ * another id, and then the file counts as not put away: it will be there twice.
+ */
+void CGitVcsProvider::CompareWithStash (
+	std::span<const VcsMissing_D> Files,
+	std::vector<Candidate_D> Candidates,
+	std::vector<bool>& Out) const
+{
+	constexpr uint32 kLongestLine = 24000u;   // of a command: Windows takes 32,767 characters
+	constexpr uint32 kIdLen = 40u;            // at least
+	const uint64 beganMs = GetWallClockMs();
+	// Runs git with as many of Arguments at a time as a command takes, each batch behind Before. Handle(first, output) for each.
+	const auto runAll = [&] (
+		const std::filesystem::path& WorkingDir,
+		const std::vector<FString>& Before,
+		const std::vector<FString>& Arguments,
+		const auto& Handle)
+	{
+		for (size_t first = 0u; first < Arguments.size();)
+		{
+			std::vector<FString> line = Before;
+			uint32 length = 0u;
+			size_t end = first;
+			for (; end < Arguments.size() && (end == first || length + Arguments[end].Len() < kLongestLine); ++end)
+			{
+				line.push_back(Arguments[end]);
+				length += Arguments[end].Len() + 3u;
+			}
+			const uint64 passedMs = GetElapsedMs(GetWallClockMs(), beganMs);
+			if (passedMs >= kCompareMs)
+			{
+				return;
+			}
+			const platform::SToolProcessResult run =
+				RunGitIn(WorkingDir, std::move(line), false, static_cast<uint32>(kCompareMs - passedMs));
+			Handle(first, AsText(run.Stdout));
+			first = end;
+		}
+	};
+	// The ids of a batch come in its order; behind a file that git could not read there are none.
+	const auto compare = [&] (const std::vector<size_t>& Asked)
+	{
+		return [&Asked, &Candidates, &Out] (size_t First, FStringView Ids)
+		{
+			for (const FStringView id : Ids.Split('\n', EStringSplit::SkipEmpty | EStringSplit::Trim))
+			{
+				if (First >= Asked.size() || id.Len() < kIdLen)
+				{
+					return;
+				}
+				const Candidate_D& candidate = Candidates[Asked[First++]];
+				if (std::ranges::any_of(candidate.Ids, [id] (const FString& One) { return One == id; }))
+				{
+					Out[candidate.File] = true;
+				}
+			}
+		};
+	};
+
+	// Run in the folder of the files, whose names are short there.
+	std::map<std::filesystem::path, std::vector<size_t>> byFolder;
+	for (size_t index = 0u; index < Candidates.size(); ++index)
+	{
+		byFolder[Files[Candidates[index].File].LastName.ToPath().parent_path()].push_back(index);
+	}
+	for (const auto& [folder, asked] : byFolder)
+	{
+		std::vector<FString> names;
+		for (const size_t index : asked)
+		{
+			names.push_back(FString::FromPath(Files[Candidates[index].File].LastName.ToPath().filename()));
+		}
+		runAll(
+			folder, { "--git-dir=" + FString::FromPath(GitDir), "hash-object", "--no-filters", "--" }, names,
+			compare(asked));
+	}
+
+	std::vector<size_t> others;
+	std::vector<FString> names;
+	for (size_t index = 0u; index < Candidates.size(); ++index)
+	{
+		if (!Out[Candidates[index].File])
+		{
+			others.push_back(index);
+			names.push_back(Candidates[index].Name);
+		}
+	}
+	if (others.empty())
+	{
+		return;
+	}
+	TStringMapIgnoreCase<FString> attributes;   // by name
+	runAll(
+		TopLevel, { "check-attr", "-z", "text", "crlf", "eol", "ident", "filter", "working-tree-encoding", "--" },
+		names, [&] (size_t, FStringView Listed)
+	{
+		// "<name>\0<attribute>\0<value>\0"
+		while (!Listed.IsEmpty())
+		{
+			const SStringSplit name = Listed.SplitFirst('\0');
+			const SStringSplit attribute = name.Right.SplitFirst('\0');
+			const SStringSplit value = attribute.Right.SplitFirst('\0');
+			attributes[FString(name.Left)].AppendFormat("{}={} ", attribute.Left, value.Left);
+			Listed = value.Right;
+		}
+	});
+	std::map<FString, std::vector<size_t>> alike;
+	for (const size_t index : others)
+	{
+		if (const auto found = attributes.find(Candidates[index].Name); found != attributes.end())
+		{
+			alike[found->second].push_back(index);
+		}
+	}
+	for (const auto& [same, asked] : alike)
+	{
+		std::vector<FString> files;
+		for (const size_t index : asked)
+		{
+			files.push_back(Files[Candidates[index].File].LastName);
+		}
+		runAll(TopLevel, { "hash-object", "--path=" + Candidates[asked.front()].Name, "--" }, files, compare(asked));
+	}
+}
+
 SVcsResult CGitVcsProvider::FindPutAway (
-	std::span<const FString> Files,
+	std::span<const VcsMissing_D> Files,
 	std::chrono::system_clock::time_point Since,
 	std::vector<bool>& Out)
 {
@@ -739,10 +867,15 @@ SVcsResult CGitVcsProvider::FindPutAway (
 	}
 	std::vector<size_t> own(Files.size());
 	std::iota(own.begin(), own.end(), size_t(0));
-	const SVcsResult nested = AskNested(
-		Files, ListIndexGitlinks(), own, [&] (CGitVcsProvider& Nested, std::span<const size_t> Below)
+	std::vector<FString> paths;
+	for (const VcsMissing_D& file : Files)
 	{
-		std::vector<FString> files;
+		paths.push_back(file.File);
+	}
+	const SVcsResult nested = AskNested(
+		paths, ListIndexGitlinks(), own, [&] (CGitVcsProvider& Nested, std::span<const size_t> Below)
+	{
+		std::vector<VcsMissing_D> files;
 		for (const size_t file : Below)
 		{
 			files.push_back(Files[file]);
@@ -773,7 +906,14 @@ SVcsResult CGitVcsProvider::FindPutAway (
 		return MakeFailure("log -g refs/stash", listed);
 	}
 	const int64 since = std::chrono::floor<std::chrono::seconds>(Since).time_since_epoch().count();
-	FStringSetIgnoreCase held;
+	TStringMapIgnoreCase<std::vector<FString>> unknown;   // by name, the ids of what git did not know: the third parent's
+	TStringMapIgnoreCase<std::vector<FString>> changed;   // and of what it knew in another state, or was only told of
+	for (const FString& path : paths)
+	{
+		const FString name = MakeGitName(path);
+		unknown.try_emplace(name);
+		changed.try_emplace(name);
+	}
 	for (const FStringView line : AsText(listed.Stdout).Split('\n', EStringSplit::SkipEmpty | EStringSplit::Trim))
 	{
 		std::vector<FStringView> words;
@@ -781,34 +921,70 @@ SVcsResult CGitVcsProvider::FindPutAway (
 		{
 			words.push_back(word);
 		}
-		if (words.size() < 2u || words[1].ToInt64().value_or(0) < since)
+		if (words.size() < 3u || words[1].ToInt64().value_or(0) < since)
 		{
 			continue;
 		}
-		std::vector<FStringView> trees = { words[0] };
-		if (words.size() > 4u)
+		// ":<mode> <mode> <id> <id> <status>\0<name>\0", names from the top level. The tree has every file that git knows.
+		const platform::SToolProcessResult known =
+			RunGit({ "diff-tree", "-r", "-z", FString(words[2]), FString(words[0]) });
+		if (!known.bStarted || known.bTimedOut || known.ExitCode != 0)
 		{
-			trees.push_back(words[4]);
+			return MakeFailure("diff-tree", known);
 		}
-		for (const FStringView tree : trees)
+		for (FStringView rest = AsText(known.Stdout); !rest.IsEmpty();)
 		{
-			const platform::SToolProcessResult files =
-				RunGit({ "ls-tree", "-r", "-z", "--name-only", "--full-tree", FString(tree) });
-			if (!files.bStarted || files.bTimedOut || files.ExitCode != 0)
+			const SStringSplit entry = rest.SplitFirst('\0');
+			const SStringSplit name = entry.Right.SplitFirst('\0');
+			const FStringView idAndStatus = SkipFields(entry.Left, 3u);
+			if (const auto found = changed.find(name.Left); found != changed.end() && !idAndStatus.EndsWith("D"))
 			{
-				return MakeFailure("ls-tree", files);
+				found->second.emplace_back(idAndStatus.SplitFirst(' ').Left);
 			}
-			for (const FStringView name : AsText(files.Stdout).Split('\0', EStringSplit::SkipEmpty))
+			rest = name.Right;
+		}
+		if (words.size() < 5u)
+		{
+			continue;
+		}
+		// "<mode> blob <id>\t<name>\0"
+		const platform::SToolProcessResult files = RunGit({ "ls-tree", "-r", "-z", "--full-tree", FString(words[4]) });
+		if (!files.bStarted || files.bTimedOut || files.ExitCode != 0)
+		{
+			return MakeFailure("ls-tree", files);
+		}
+		for (const FStringView entry : AsText(files.Stdout).Split('\0', EStringSplit::SkipEmpty))
+		{
+			const SStringSplit name = entry.SplitFirst('\t');
+			if (const auto found = unknown.find(name.Right); found != unknown.end())
 			{
-				held.emplace(name);
+				found->second.emplace_back(SkipFields(name.Left, 2u));
 			}
 		}
 	}
+	std::vector<Candidate_D> candidates;
 	for (const size_t file : own)
 	{
-		const FString name = MakeGitName(Files[file]);
-		Out[file] = !name.IsEmpty() && held.contains(name);
+		FString name = MakeGitName(paths[file]);
+		if (name.IsEmpty())
+		{
+			continue;
+		}
+		std::vector<FString> ids = unknown.find(name)->second;
+		if (const std::vector<FString>& more = changed.find(name)->second; !Files[file].bNew)
+		{
+			ids.insert(ids.end(), more.begin(), more.end());
+		}
+		if (Files[file].LastName.IsEmpty())
+		{
+			Out[file] = !ids.empty();
+		}
+		else if (!ids.empty())
+		{
+			candidates.push_back({ file, std::move(name), std::move(ids) });
+		}
 	}
+	CompareWithStash(Files, std::move(candidates), Out);
 	return {};
 }
 
@@ -1068,7 +1244,8 @@ platform::SToolProcessResult CGitVcsProvider::RunGit (std::vector<FString> Argum
 platform::SToolProcessResult CGitVcsProvider::RunGitIn (
 	const std::filesystem::path& WorkingDir,
 	std::vector<FString> Arguments,
-	bool bStopsWithTask) const
+	bool bStopsWithTask,
+	uint32 TimeoutMs) const
 {
 	// --no-optional-locks: a look at the tree never takes index.lock, so FRT never makes git, or its own IsBusy, see a lock.
 	// --literal-pathspecs: a name with [ or * in it is that name. core.fsmonitor off: the daemon it starts would be in this
@@ -1080,7 +1257,7 @@ platform::SToolProcessResult CGitVcsProvider::RunGitIn (
 	desc.Executable = Git;
 	desc.Arguments = std::move(arguments);
 	desc.WorkingDir = WorkingDir;
-	desc.TimeoutMs = GitTimeoutMs;
+	desc.TimeoutMs = TimeoutMs;
 	desc.UnsetEnvironment = UnsetEnvironment;
 	if (bStopsWithTask)
 	{

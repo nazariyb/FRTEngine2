@@ -16,7 +16,8 @@
  *	- Metas: orphans, broken metas, metas a batch dirtied. For every GUID that LiveGuids holds more than once, every member
  *	  in this mount: its meta in Metas, or its source in Sources with the meta on disk. A member of the group found in
  *	  neither is taken for another mount's, which that mount's run resolves.
- *	- Tombstones: this mount's. LiveGuids: every mount's metas on disk, so a GUID live in another mount is a duplicate too.
+ *	- Tombstones: this mount's. LiveGuids: every mount's metas on disk, so a GUID live in another mount is a duplicate too,
+ *	  each with whether its file is there.
  *	- Every time is on the lifecycle's clock (LifecycleTypes.h). A LastEventMs, MetaGoneMs or FirstSeenMs of 0 is a time
  *	  the caller does not track: its delay is over, and a new file's arrival is taken as NowMs.
  *	- Times.bWaitForVcs is not read: the caller folds it into bVcsHold, which also holds while providers are being
@@ -40,10 +41,14 @@
  *	  [AutoRepairMetas] with MakeCreateMetaGuid [DerivedAutoGuids]; a file that cannot get one has META001 (an error: §4.7's
  *	  ErrorMissingMeta) with the fix-it. A Git LFS pointer: PendingMeta and VCS004, never hashed, paired or created.
  * What a meta becomes: Paired beside its source; Broken when it does not parse; an orphan after RemoveGraceMs from its
- * tombstone (or from FirstSeenMs without one), META002, never deleted, unless a repair pairs it. While a new file still in
+ * tombstone (or from FirstSeenMs without one), META002, never deleted, unless a repair pairs it; where another meta with
+ * its GUID has its file, META002 names that file, which is where the asset is now. While a new file still in
  * its creation delay matches it by FileId (a move: the grace ends before the delay), it is not reported. A meta beside an
  * excluded file, or beside one of a class that gets no meta, is left alone (META007 is RunValidation's).
- * Duplicates: once every member here has been quiet for MetaCreationDelayMs, and the committed metas are known (asked
+ * Duplicates: the metas with one GUID whose files are there (HasFile: Sources for a meta here, SLiveGuid::bHasFile for
+ * another). An orphan is never one of them, committed or not: it takes no GUID from the asset, and nobody gives it another
+ * one; while its file has been gone for less than RemoveGraceMs, every duplicate waits. Once every member here has been
+ * quiet for MetaCreationDelayMs, and the committed metas are known (asked
  * through bNeedCommitted), the winner is a committed member, else the smallest folded source path, ties by bytes. Each
  * loser here gets ReGuid [AutoResolveDuplicates] with MakeDedupeGuid [DerivedAutoGuids]; a broken loser is never
  * rewritten; otherwise META003 with the fix-it. Before the winner is known (a hold, a member settling, the committed facts

@@ -12,6 +12,7 @@
 #include "Assets/Registry/RegistryTypes.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Functional/FunctionRef.h"
 
 
 /**
@@ -24,7 +25,8 @@
  *	  DATA006-009 and ROW001), Registry (REF001, REF005, REF006; from M5 REF002, REF003, REF004, REF009, DATA005 and NAME001,
  *	  derived again after a snapshot load, never stored in one) and Lifecycle (META001-004, 006, 008, 009, META010 of a
  *	  live owner's ledger, VCS001-004 as the lifecycle's run committed them: a caller wanting those runs
- *	  CAssetRepairs::RunNow first);
+ *	  CAssetRepairs::RunNow first); META002 of a meta whose asset lies somewhere else now says where, and whether the two
+ *	  metas have the same settings (FindMovedOrphan);
  *	- the rules only `validate` runs (§13.4 "V"), which read files the registry does not keep:
  *	  META005  a meta that parses but is not canonical (`resave --metas` rewrites it), plus a meta's unknown keys and a
  *	           FormatVersion newer than this engine's, as warnings with no code (§13.4 has none: they fail `--ci`);
@@ -77,6 +79,8 @@
  *	           documents.input: a version 1 input file left after `migrate documents`, a warning whose fix-it is its
  *	           message's "run FRT.bat assets migrate documents" (with --engine on /Engine), or, when the input document it
  *	           became is beside it, "delete it with its .meta"; per file in scope.
+ *	  REF001   a file that a glTF needs beside its own and that is not there (FindMissingCompanions), a warning on the model.
+ *	           What references name is the registry's REF001. Not before the first scan is complete.
  *	  META010  a repository root of the scope with mounts whose Safety.IdLedger is on, whose Schemas/Ids.lock.yml lacks
  *	           a live redirect of those mounts (FindIdLedgerGap; `fix` appends), or cannot be read (limited like MIG001);
  *	  a table's meta whose SubAssets.Renamed names a row without its `row:` prefix ("Gold": "GoldPile"): the row would
@@ -143,6 +147,8 @@ struct SValidateOptions
 	// Beside CodeUses, the files and folders that could not be read (CodeUses_T::GetStillUnread, or CodeScan_D::Unread): a
 	// warning for each (DescribeUnreadCode). Of a run limited to Paths the caller leaves out what is not its matter.
 	std::vector<FString> UnreadCode;
+	// The registry has seen every file. Before that nobody can say that a companion is missing (REF001).
+	bool bScanComplete = true;
 	// A project run without its game module's types: why, as the info line says it ("the game module Demo is not built").
 	// Empty: the module's types are registered, or the run has none to miss (--engine).
 	FString MissingGameModule;
@@ -160,6 +166,53 @@ FRT_CORE_API void RunValidation (
 	const CRegistryView& View,
 	const SValidateOptions& Options,
 	std::vector<SDiagnostic>& Out);
+
+
+// The asset of an orphan meta that lies where the asset was before (DescribeMovedOrphan).
+struct MovedOrphan_D
+{
+	SAssetId Asset;
+	FString Path;                        // the asset's
+	std::optional<bool> bSameSettings;   // HasSameSettings of its meta and the orphan; nullopt: one of them cannot be read
+};
+
+
+// nullopt: no asset of View has the GUID that the meta at MetaPath holds, or its file is beside it. Reads both metas.
+[[nodiscard]] FRT_CORE_API std::optional<MovedOrphan_D> FindMovedOrphan (
+	const CRegistryView& View,
+	const CMountTable& Mounts,
+	FStringView MetaPath);
+
+
+/**
+ * REF001 for what no reference names and a glTF needs all the same: a file that its importer reads beside its own and that is
+ * not there (ForEachCompanion: its buffers, and images that nothing claims), and an image that is an asset of its own. A warning
+ * on the model per file. One that is on the disk and not in View yet is there. A name that an exporter escaped stands for two
+ * files, of which one is enough. The companions of other assets are not looked at: a .blend is exported without what it lacks.
+ * Costs an asset without companions nothing; asks the disk for what is missing.
+ */
+FRT_CORE_API void FindMissingCompanions (
+	const CRegistryView& View,
+	const CMountTable& Mounts,
+	std::vector<SDiagnostic>& Out);
+
+// The mount path of the file that Problem, one of FindMissingCompanions, says is not there; empty: Problem is another. Views
+// Problem's message.
+[[nodiscard]] FRT_CORE_API FStringView GetMissingCompanion (const SDiagnostic& Problem);
+
+
+/**
+ * What nobody can say about who uses the files at Targets: "1 document cannot be read, so what it uses is not known:
+ * Chimney.frt" (of many the first three by name). Empty: every document that could refer to one of them has been read. An
+ * empty target may lie anywhere. IsLeftOut: the path of a document that does not matter, one that goes too.
+ */
+[[nodiscard]] FRT_CORE_API FString DescribeUnreadDocuments (
+	const CRegistryView& View,
+	std::span<const FString> Targets,
+	TFunctionRef<bool(FStringView Path)> IsLeftOut);
+
+// Whether Sentence is one of DescribeUnreadDocuments.
+[[nodiscard]] FRT_CORE_API bool IsAboutUnreadDocuments (FStringView Sentence);
 
 
 struct SValidationCounts

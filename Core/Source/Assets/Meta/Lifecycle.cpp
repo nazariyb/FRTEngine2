@@ -70,9 +70,11 @@ constexpr int32 NoIndex = -1;
 	return GetMetaSource(MetaPath).value_or(MetaPath);
 }
 
+// A run that writes and is about something else, or about some repairs alone, comes to this too.
 constexpr FStringLiteral NotWritableReason =
-	"this process does not write here (a read-only run, a guest, a mount it does not own, "
-	"or a read-only file)";
+	"this run does not write it (it is read-only, a guest or does other work, the mount is not its own, or the "
+	"file is read-only)";
+constexpr FStringLiteral kReadOnlyReason = "the file is read-only. Make it writable, or check it out, first";
 constexpr FStringLiteral AutoRepairOffReason = "Safety.AutoRepairMetas is off";
 constexpr FStringLiteral AutoResolveOffReason = "Safety.AutoResolveDuplicates is off";
 
@@ -94,6 +96,7 @@ public:
 	[[nodiscard]] SLifecycleResult Run ()
 	{
 		Index();
+		RunMembers = CollectRunMembers();
 		std::vector<uint32> newFiles;
 		EvaluateSources(newFiles);
 		EvaluateNewFiles(newFiles);
@@ -146,6 +149,7 @@ private:
 	std::vector<uint32> MetaOrder;                                    // Metas in folded path order
 	std::vector<int32> MetaOfSource;                                  // per source: its meta in Metas, or NoIndex
 	std::vector<SOrphan> Orphans;                                     // in folded path order
+	std::unordered_map<FString, SRunMember> RunMembers;               // folded meta path -> what this run knows of it
 	std::map<SGuid, std::vector<uint32>> LiveByGuid;                  // GUID -> indices in LiveGuids
 	std::map<SGuid, const SLifecycleTombstone*> TombstoneByGuid;
 	std::set<SGuid> Verified;
@@ -217,9 +221,14 @@ private:
 
 	[[nodiscard]] bool MayRepairMetas () const noexcept { return Facts.bCommand || Facts.Safety.bAutoRepairMetas; }
 
-	[[nodiscard]] static FStringView GetCreateRefusal (const SLifecycleSource& Source) noexcept
+	// Why a source stays without its meta, and what helps: a verb gives it one, and Does says what that one does; or no verb
+	// does, for a file that nobody can write.
+	[[nodiscard]] static FString DescribeCreateRefusal (const SLifecycleSource& Source, FStringView Does)
 	{
-		return Source.bWritable ? FStringView(AutoRepairOffReason) : FStringView(NotWritableReason);
+		const bool bEngine = Source.MountPath.StartsWith("/Engine/");
+		return Source.bWritable ? FString(AutoRepairOffReason)
+			: Source.bReadOnly ? FString(kReadOnlyReason)
+			: FString::Format("{}. FRT.bat assets fix{} {}", NotWritableReason, bEngine ? " --engine" : "", Does);
 	}
 
 	// ---- Indices ----
@@ -521,7 +530,9 @@ private:
 			}
 			AddProblem(
 				ESeverity::Error, Meta008, source.MountPath,
-				FString::Format("its meta is gone; a verified copy can restore it: {}", GetCreateRefusal(source)));
+				FString::Format(
+					"its meta is gone; a verified copy can restore it: {}",
+					DescribeCreateRefusal(source, "restores it")));
 			Result.FixIts.push_back(restore);
 			return;
 		}
@@ -694,7 +705,8 @@ private:
 			{
 				// Every outcome is an error here (META001, or META008 for a match): say so even to a caller that never hashes.
 				AddProblem(
-					ESeverity::Error, Meta001, source.MountPath, FString::Format("no meta: {}", NotWritableReason));
+					ESeverity::Error, Meta001, source.MountPath,
+					FString::Format("no meta: {}", DescribeCreateRefusal(source, "makes it")));
 			}
 			return;
 		}
@@ -767,7 +779,8 @@ private:
 			return;
 		}
 		AddProblem(
-			ESeverity::Error, Meta001, source.MountPath, FString::Format("no meta: {}", GetCreateRefusal(source)));
+			ESeverity::Error, Meta001, source.MountPath,
+			FString::Format("no meta: {}", DescribeCreateRefusal(source, "makes it")));
 		Result.FixIts.push_back(create);
 	}
 
@@ -821,23 +834,56 @@ private:
 				WakeAt(orphan.HeldUntilMs);
 				continue;
 			}
-			// A VCS sync may bring the source back: wait as for any removal.
-			if (IsWaiting(
-				orphan.Tombstone != nullptr ? orphan.Tombstone->RemovedMs : meta.FirstSeenMs,
-				Facts.Times.RemoveGraceMs))
+			if (MayComeBack(orphan))
 			{
 				continue;
 			}
 			AddState(meta.MountPath, EMetaState::Orphan);
 			const FStringView sourcePath =
 				meta.SourcePath.IsEmpty() ? GetSourceOf(meta.MountPath) : meta.SourcePath.View();
+			const FStringView asset = FindAssetWith(meta.Guid);
 			AddProblem(
 				ESeverity::Warning, Meta002, meta.MountPath,
-				FString::Format(
-					"orphan meta: {} is gone. The meta is kept, never "
-					"deleted automatically",
-					sourcePath));
+				asset.IsEmpty()
+					? FString::Format(
+						"orphan meta: {} is gone. The meta is kept, never "
+						"deleted automatically",
+						sourcePath)
+					: DescribeMovedOrphan(sourcePath, asset, std::nullopt));
 		}
+	}
+
+	// A VCS sync, or a program that saves it, may bring the file of the meta back: wait as for any removal.
+	[[nodiscard]] bool MayComeBack (const SOrphan& Orphan) noexcept
+	{
+		const uint64 goneMs =
+			Orphan.Tombstone != nullptr ? Orphan.Tombstone->RemovedMs : Facts.Metas[Orphan.Meta].FirstSeenMs;
+		return IsWaiting(goneMs, Facts.Times.RemoveGraceMs);
+	}
+
+	// Whether the file that LiveGuids[Live] is the meta of is there.
+	[[nodiscard]] bool HasFile (uint32 Live) const
+	{
+		const auto run = RunMembers.find(Fold(Facts.LiveGuids[Live].MetaPath));
+		return run != RunMembers.end() ? run->second.Source != NoIndex : Facts.LiveGuids[Live].bHasFile;
+	}
+
+	// The file whose meta has Guid, the smallest path of several; empty: there is none, only metas without their files.
+	[[nodiscard]] FStringView FindAssetWith (const SGuid& Guid) const
+	{
+		FStringView asset;
+		if (const auto live = LiveByGuid.find(Guid); live != LiveByGuid.end() && live->second.size() >= 2u)
+		{
+			for (const uint32 index : live->second)
+			{
+				const FStringView source = GetSourceOf(Facts.LiveGuids[index].MetaPath);
+				if ((asset.IsEmpty() || PathLess(source, asset)) && HasFile(index))
+				{
+					asset = source;
+				}
+			}
+		}
+		return asset;
 	}
 
 	// ---- Duplicates ----
@@ -902,9 +948,10 @@ private:
 		return members;
 	}
 
+	// Only a meta whose file is there is a member: one without it is an orphan, whatever is committed. A rename that is not
+	// committed yet leaves one behind when git writes the meta of the old place again, and the asset is the one at the new place.
 	[[nodiscard]] std::vector<SGroup> CollectGroups () const
 	{
-		const std::unordered_map<FString, SRunMember> runMembers = CollectRunMembers();
 		std::vector<SGroup> groups;
 		for (const auto& [guid, indices] : LiveByGuid)
 		{
@@ -924,15 +971,15 @@ private:
 			for (const uint32 index : sorted)
 			{
 				const FString folded = Fold(Facts.LiveGuids[index].MetaPath);
-				if (!seen.insert(folded).second)
+				if (!seen.insert(folded).second || !HasFile(index))
 				{
-					continue;   // one file, listed twice
+					continue;   // one file, listed twice; no file at all
 				}
 				SMember member;
 				member.Live = index;
 				member.SourcePath = FString(GetSourceOf(Facts.LiveGuids[index].MetaPath));
 				member.FoldedSource = Fold(member.SourcePath);
-				if (const auto run = runMembers.find(folded); run != runMembers.end())
+				if (const auto run = RunMembers.find(folded); run != RunMembers.end())
 				{
 					member.Run = run->second;
 					bTouchesRun = true;
@@ -1054,6 +1101,16 @@ private:
 				{
 					bWaiting = true;
 				}
+			}
+		}
+		// The file of an orphan may be gone for a moment only. Its copy gets a GUID with those of the same folder then: rewritten
+		// before it, they would go on naming the original.
+		for (const SOrphan& orphan : Orphans)
+		{
+			const SLifecycleMeta& meta = Facts.Metas[orphan.Meta];
+			if (meta.Parse == EMetaParseState::Ok && !FindAssetWith(meta.Guid).IsEmpty() && MayComeBack(orphan))
+			{
+				bWaiting = true;
 			}
 		}
 		if (bWaiting)

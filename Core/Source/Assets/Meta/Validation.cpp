@@ -37,6 +37,7 @@
 #include "Reflect/DataTree.h"
 #include "Reflect/DataTreeArchive.h"
 #include "Reflect/DataTreeYaml.h"
+#include "Text/Uri.h"
 
 
 namespace frt::assets
@@ -84,6 +85,29 @@ constexpr FStringLiteral ModelMaterialsStep = "model-materials";
 	return read == platform::EStableRead::Stable ? std::optional<FString>(std::move(bytes)) : std::nullopt;
 }
 
+// The meta at MountPath as its file says; nullopt when it cannot be read or is broken.
+[[nodiscard]] std::optional<SAssetMeta> ReadMetaAt (const CMountTable& Mounts, FStringView MountPath)
+{
+	const std::optional<std::filesystem::path> path = Mounts.FromMountPath(MountPath);
+	const std::optional<FString> bytes = path.has_value() ? ReadStable(*path) : std::nullopt;
+	if (!bytes.has_value())
+	{
+		return std::nullopt;
+	}
+	SMetaParseResult parsed;
+	ParseMeta(*bytes, parsed);
+	return parsed.State == EMetaParseState::Ok ? std::optional(std::move(parsed.Meta)) : std::nullopt;
+}
+
+// What the message of a missing companion says before the file's path and behind it.
+constexpr FStringLiteral kNeeds = "it needs ";
+constexpr FStringLiteral kWhichIsGone = ", which is not there";
+
+// What a sentence of DescribeUnreadDocuments has behind its number.
+constexpr FStringLiteral kUnreadDocument = " document cannot be read, so what ";
+constexpr FStringLiteral kUnreadDocuments = " documents cannot be read, so what ";
+constexpr size_t kMaxUnreadNamed = 3u;   // before "and 5 more"
+
 // A meta's source, any other path itself: a meta and its asset are one subject for the paths a run is limited to.
 [[nodiscard]] FStringView GetAssetOf (FStringView Path) noexcept
 {
@@ -123,6 +147,15 @@ public:
 			}
 			found.push_back(Diagnostic);
 			found.back().Subject = FString(subject);
+			if (Source == EProblemSource::Lifecycle && Diagnostic.Code == Meta002)
+			{
+				if (const std::optional<MovedOrphan_D> orphan = FindMovedOrphan(View, Mounts, subject);
+					orphan.has_value())
+				{
+					found.back().Message =
+						DescribeMovedOrphan(GetAssetOf(subject), orphan->Path, orphan->bSameSettings);
+				}
+			}
 		});
 		if (!Options.MissingGameModule.IsEmpty())
 		{
@@ -166,6 +199,7 @@ public:
 		CheckRuleFiles();
 		CheckTracking(pairs);
 		const std::vector<const SMount*> roots = GetRoots();
+		CheckCompanions();
 		CheckMigrations(roots);
 		CheckIdLedgers(roots);
 		CheckFormerNames();
@@ -183,8 +217,9 @@ public:
 		{
 			FString key = FString::Format("{:08x}\x1F{}\x1F{}", problem.Code, problem.Subject, problem.FieldPath);
 			// No code, or DATA010: what tells two problems apart is their message (two validators, or one reporting two things
-			// about one field, report on one subject).
-			if (problem.Code == 0u || problem.Code == Data010)
+			// about one field, report on one subject). So it is with the files that one asset misses, which no field names.
+			if (problem.Code == 0u || problem.Code == Data010
+				|| (problem.Code == kRef001 && problem.FieldPath.IsEmpty()))
 			{
 				key += '\x1F';
 				key += problem.Message;
@@ -520,6 +555,27 @@ private:
 					"a {} is expected in {} (PrimaryAssetTypes, {}): move the file there, or "
 					"add its folder to Directories",
 					GetTypeName(asset.Type), missed->Directories, missed->Source));
+		}
+	}
+
+	// ---- REF001: what an asset needs beside its own file ----
+
+	// In a run limited to paths also where the missing file is one of them: whoever deletes it names it, not the model.
+	void CheckCompanions ()
+	{
+		if (!Options.bScanComplete)
+		{
+			return;
+		}
+		std::vector<SDiagnostic> missing;
+		FindMissingCompanions(View, Mounts, missing);
+		for (SDiagnostic& problem : missing)
+		{
+			if (IsInMountScope(problem.Subject)
+				&& (IsInPaths(problem.Subject) || IsInPaths(GetMissingCompanion(problem))))
+			{
+				Add(problem.Severity, problem.Code, problem.Subject, std::move(problem.Message), problem.FieldPath);
+			}
 		}
 	}
 
@@ -1318,6 +1374,156 @@ void RunValidation (const CRegistryView& View, const SValidateOptions& Options, 
 		return;
 	}
 	CValidation(View, Options).Run(Out);
+}
+
+std::optional<MovedOrphan_D> FindMovedOrphan (
+	const CRegistryView& View,
+	const CMountTable& Mounts,
+	FStringView MetaPath)
+{
+	const std::optional<SAssetMeta> orphan = ReadMetaAt(Mounts, MetaPath);
+	bool bRedirected = false;
+	const std::optional<SRecordId> record =
+		orphan.has_value() ? View.Find(SAssetId { orphan->Guid, 0u }, &bRedirected) : std::nullopt;
+	SAssetData data;
+	if (!record.has_value() || bRedirected || !View.GetRecord(*record, data) || GetAssetOf(MetaPath) == data.MountPath)
+	{
+		return std::nullopt;
+	}
+	MovedOrphan_D out;
+	out.Asset = data.Id;
+	out.Path = FString(data.MountPath);
+	if (const std::optional<SAssetMeta> own = ReadMetaAt(Mounts, GetMetaPath(out.Path)); own.has_value())
+	{
+		out.bSameSettings = HasSameSettings(*orphan, *own);
+	}
+	return out;
+}
+
+void FindMissingCompanions (const CRegistryView& View, const CMountTable& Mounts, std::vector<SDiagnostic>& Out)
+{
+	const auto isThere = [&] (FStringView MountPath)
+	{
+		if (View.FindFile(MountPath).has_value())
+		{
+			return true;
+		}
+		const std::optional<std::filesystem::path> path = Mounts.FromMountPath(MountPath);
+		return !path.has_value() || platform::Stat(*path).has_value();
+	};
+	const auto add = [&] (SRecordId Record, FStringView MountPath, FStringView FieldPath)
+	{
+		SAssetData asset;
+		if (View.GetRecord(Record, asset))
+		{
+			SDiagnostic& problem = Out.emplace_back();
+			problem.Severity = ESeverity::Warning;
+			problem.Code = kRef001;
+			problem.Subject = asset.MountPath;
+			problem.FieldPath = FString(FieldPath);
+			problem.Message = FString::Format("{}{}{}", kNeeds, MountPath, kWhichIsGone);
+		}
+	};
+	std::map<FString, std::vector<FStringView>> spellings;   // by the name without its escapes
+	View.ForEachRecord([&] (SRecordId Record)
+	{
+		if (!View.GetImporterName(Record).Equals<ESearchCase::IgnoreCaseAscii>("Model.Gltf"))
+		{
+			// What others read by path they report themselves, and the files beside a .blend it does without: Blender exports it all
+			// the same, with a sound or a font missing.
+			return;
+		}
+		spellings.clear();
+		View.ForEachCompanion(Record, [&] (FStringView MountPath)
+		{
+			spellings[frt::text::DecodeUriEscapes(MountPath).value_or(FString(MountPath))].push_back(MountPath);
+		});
+		for (const auto& [name, files] : spellings)
+		{
+			if (std::ranges::none_of(files, isThere))
+			{
+				const auto plain = std::ranges::find(files, name.View());
+				add(Record, plain != files.end() ? *plain : files.front(), {});
+			}
+		}
+		constexpr EDepFlags kByPath = EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared;
+		View.ForEachDependency(Record, kByPath | EDepFlags::Unresolved, EDepFlags {}, [&] (const SDependencyView& Edge)
+		{
+			if (!Edge.bAmbiguous && !isThere(Edge.TargetPath))
+			{
+				add(Record, Edge.TargetPath, Edge.FieldPath);
+			}
+		});
+	});
+}
+
+FStringView GetMissingCompanion (const SDiagnostic& Problem)
+{
+	const FStringView message = Problem.Message;
+	return Problem.Code == kRef001 && message.StartsWith(kNeeds) && message.EndsWith(kWhichIsGone)
+		? message.RightChop(FStringView(kNeeds).Len()).LeftChop(FStringView(kWhichIsGone).Len())
+		: FStringView();
+}
+
+FString DescribeUnreadDocuments (
+	const CRegistryView& View,
+	std::span<const FString> Targets,
+	TFunctionRef<bool(FStringView Path)> IsLeftOut)
+{
+	// What the project's files use the engine's do not know.
+	const bool bEngineToo = std::ranges::any_of(
+		Targets, [] (const FString& Target) { return Target.IsEmpty() || Target.StartsWith("/Engine/"); });
+	constexpr FStringLiteral kUsers[] = {
+		"Document", "DataTable.Csv", "Material.Legacy", "Input.Legacy", "Model.Gltf"
+	};
+	const SRegistryTables& tables = GetTables(View);
+	std::vector<FString> paths;
+	View.ForEachRecord([&] (SRecordId Record)
+	{
+		const uint32 file = tables.Assets.File[Record.Value];
+		const bool bBrokenMeta = tables.Files.MetaState[file] == EMetaState::Broken;
+		const bool bBrokenFile = tables.Assets.ImportStatus[Record.Value] == EImportStatus::AnalyzeFailed;
+		if (!bBrokenMeta && !bBrokenFile)
+		{
+			return;
+		}
+		const FStringView path = tables.Paths.Get(tables.Files.Path[file]);
+		if ((!bEngineToo && path.StartsWith("/Engine/")) || IsLeftOut(path))
+		{
+			return;
+		}
+		const FStringView importer = View.GetImporterName(Record);
+		if (bBrokenFile && std::ranges::any_of(kUsers, [importer] (FStringLiteral User) { return importer == User; }))
+		{
+			paths.emplace_back(path);
+		}
+		else if (bBrokenMeta && importer.StartsWith("Model."))
+		{
+			paths.push_back(GetMetaPath(path));   // it says which materials the model takes
+		}
+	});
+	if (paths.empty())
+	{
+		return {};
+	}
+	std::ranges::sort(paths, LessPortableThenBytes);
+	FString names;
+	for (size_t i = 0u; i < std::min(paths.size(), kMaxUnreadNamed); ++i)
+	{
+		names.Append(i == 0u ? "" : ", ").Append(ToDisplayText(GetMountPathLeaf(paths[i])));
+	}
+	if (paths.size() > kMaxUnreadNamed)
+	{
+		names.AppendFormat(" and {} more", paths.size() - kMaxUnreadNamed);
+	}
+	return paths.size() == 1u
+		? FString::Format("1{}it uses is not known: {}", kUnreadDocument, names)
+		: FString::Format("{}{}they use is not known: {}", paths.size(), kUnreadDocuments, names);
+}
+
+bool IsAboutUnreadDocuments (FStringView Sentence)
+{
+	return Sentence.Contains(kUnreadDocument) || Sentence.Contains(kUnreadDocuments);
 }
 
 SValidationCounts CountValidation (std::span<const SDiagnostic> Problems) noexcept

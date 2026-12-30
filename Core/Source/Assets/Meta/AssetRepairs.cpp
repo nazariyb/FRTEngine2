@@ -1873,12 +1873,25 @@ struct QueuedRun_D
 				out.Op.Op = known->Op;   // it was this process's own
 			}
 		}
+		const FStringSetIgnoreCase putAway(out.Op.Report.PutAway.begin(), out.Op.Report.PutAway.end());
+		const FStringSetIgnoreCase gone(out.Op.Report.Gone.begin(), out.Op.Report.Gone.end());
 		for (size_t index = 0u; index < out.Op.Op.Steps.size() && index < out.Op.Report.Results.size(); ++index)
 		{
-			if (out.Op.Report.Results[index] == AssetStepResult_E::NotRun)
+			if (out.Op.Report.Results[index] != AssetStepResult_E::NotRun)
 			{
-				out.Problems.push_back(DescribeStepNotDone(out.Op.Op.Steps[index]));
+				continue;
 			}
+			const SAssetOpStep& step = out.Op.Op.Steps[index];
+			const FString& path = putAway.contains(step.ToPath) || gone.contains(step.ToPath) ? step.ToPath : step.Path;
+			const bool bPutAway = putAway.contains(path);
+			out.Problems.push_back(
+				bPutAway || gone.contains(path)
+					? MakeOpProblem(
+						ESeverity::Warning,
+						FString::Format(
+							"'{}' is {}", unicode::ToDisplayText(path), bPutAway ? "in the stash" : "gone"),
+						path)
+					: DescribeStepNotDone(step));
 		}
 		// Its files are not as a finished op leaves them, whoever changed them.
 		SAssetWriteReport changed;
