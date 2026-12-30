@@ -3590,7 +3590,9 @@ a crash the next start finishes the operation; each step can run twice without h
   one. Only the metas that new files get are not waited for: each is an operation of its own, and one that git takes is made
   again. A file that another program saves during the operation, in place or anew, is no reason to stop.
   When a move fails and goes back, it is looked after in the same way. What this cannot cover: a disk without second names
-  (FAT, some network shares), and a tree so large that git needs longer than a second to list it.
+  (FAT, some network shares), and a tree so large that git needs longer than a second to list it. Nor `git clean -x` and
+  `git stash -a`: they take ignored files as well, and so the folder with the second names. And a git that runs in WSL on this
+  drive is seen only by its lock files, so the last files that it takes may go after the operation has ended.
 - **While the stash holds files of an operation**, "Retry" is refused, since it would finish without them: "150 of 400
   files are in Git's stash: take them out first (git stash pop), then retry". Once the stash was popped or dropped,
   "Retry" goes on with what is there. When nobody was there to see it, because the editor had been closed beside that
