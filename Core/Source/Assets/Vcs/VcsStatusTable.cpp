@@ -124,8 +124,9 @@ std::optional<SDiagnostic> CheckPairTracking (
 #if FRT_WITH_DEV_TOOLS
 namespace
 {
-// A question on its way. The worker writes Answer, Failure and bRan; bFinished is set when its work is gone, run or dropped (a
-// module barrier's drain), by the guard that the work holds. bRan: there is an answer or a refusal, and not only an end.
+// A question on its way. The worker writes Answer, Failure, EndedAt and bRan; bFinished is set when its work is gone, run or
+// dropped (a module barrier's drain), by the guard that the work holds. bRan: there is an answer or a refusal, and not only
+// an end.
 struct VcsQuestion_T
 {
 	const CMountTable* Mounts = nullptr;
@@ -138,6 +139,7 @@ struct VcsQuestion_T
 	std::shared_ptr<const VcsMountStatus_D> Answer;   // Before itself when nothing changed; null when the provider could not say
 	FString Failure;
 	double Milliseconds = 0.0;
+	VcsMoment_T EndedAt;
 	std::atomic<bool> bRan = false;
 	std::atomic<bool> bFinished = false;
 	bool bOvertaken = false;   // main thread: something was requested since it was put
@@ -364,14 +366,17 @@ struct VcsStatusTable_T::Impl_T
 
 	// A checkout or a step of a rebase is under way. Not IsBusy: an open merge is that for hours, and writes nothing.
 	// nullopt: it is not known yet, and asked again with the next pump.
-	[[nodiscard]] static std::optional<bool> IsRewritingTree (MountState_T& State, uint64 NowMs)
+	[[nodiscard]] static std::optional<bool> IsRewritingTree (
+		MountState_T& State,
+		uint64 NowMs,
+		VcsMoment_T NotBefore = {})
 	{
 		if (!HasPassed(State.RewritingAtMs, NowMs, kRewritingPollMs))
 		{
 			return true;
 		}
 		State.RewritingAtMs.reset();
-		const std::optional<bool> rewriting = State.Provider->PeekRewritingTree();
+		const std::optional<bool> rewriting = State.Provider->PeekRewritingTree(NotBefore);
 		if (rewriting.value_or(false))
 		{
 			State.RewritingAtMs = NowMs;
@@ -425,6 +430,7 @@ struct VcsStatusTable_T::Impl_T
 			const uint64 start = platform::ReadTimestamp();
 			Answer(question);
 			question.Milliseconds = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
+			question.EndedAt = VcsMoment_T::clock::now();
 			// A drain that began meanwhile spoils no answer; what failed then may have been ended by it.
 			question.bRan.store(
 				question.Answer != nullptr || !jobs::CWorkerPool::IsCancelled(), std::memory_order_release);
@@ -445,8 +451,8 @@ struct VcsStatusTable_T::Impl_T
 			return;
 		}
 		// It may be of a tree half written, and nobody says so when no file here changed. None is asked until that is over,
-		// and none is taken until it is known.
-		const std::optional<bool> rewriting = IsRewritingTree(State, NowMs);
+		// and none is taken until it is known. What was seen before the question ended was seen for the question itself (Pump).
+		const std::optional<bool> rewriting = IsRewritingTree(State, NowMs, question->EndedAt);
 		if (!rewriting.has_value())
 		{
 			return;

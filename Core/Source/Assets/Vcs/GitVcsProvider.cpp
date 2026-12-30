@@ -428,15 +428,15 @@ bool CGitVcsProvider::IsBusy () const
 	return false;
 }
 
-std::optional<bool> CGitVcsProvider::PeekBusy () const
+std::optional<bool> CGitVcsProvider::PeekBusy (VcsMoment_T NotBefore) const
 {
-	const std::optional<Seen_D> seen = Peek();
+	const std::optional<Seen_D> seen = Peek(NotBefore);
 	return seen.has_value() ? std::optional(seen->bBusy) : std::nullopt;
 }
 
-std::optional<bool> CGitVcsProvider::PeekRewritingTree () const
+std::optional<bool> CGitVcsProvider::PeekRewritingTree (VcsMoment_T NotBefore) const
 {
-	const std::optional<Seen_D> seen = Peek();
+	const std::optional<Seen_D> seen = Peek(NotBefore);
 	return seen.has_value() ? std::optional(seen->bRewriting) : std::nullopt;
 }
 
@@ -446,9 +446,8 @@ void CGitVcsProvider::SetBeforePeekForTest (std::function<void()> Before)
 	Peeks.BeforeForTest = std::move(Before);
 }
 
-std::optional<CGitVcsProvider::Seen_D> CGitVcsProvider::Peek () const
+std::optional<CGitVcsProvider::Seen_D> CGitVcsProvider::Peek (VcsMoment_T NotBefore) const
 {
-	using Clock_T = std::chrono::steady_clock;
 	constexpr std::chrono::milliseconds kGood { kPeekGoodMs };
 	// Whoever asks every 100 ms always finds an answer: the one that was asked for the time before.
 	constexpr std::chrono::milliseconds kAskAgain { 50 };
@@ -462,8 +461,8 @@ std::optional<CGitVcsProvider::Seen_D> CGitVcsProvider::Peek () const
 	{
 		Peeks.Thread = std::jthread([this] (const std::stop_token& Stop) { RunPeeks(Stop); });
 	}
-	const Clock_T::time_point now = Clock_T::now();
-	bool bGood = Peeks.Last.has_value() && now - Peeks.CameAt < kGood;
+	const VcsMoment_T now = VcsMoment_T::clock::now();
+	bool bGood = Peeks.Last.has_value() && Peeks.BeganAt >= NotBefore && now - Peeks.CameAt < kGood;
 	if (!Peeks.bWanted && (!bGood || now - Peeks.CameAt >= kAskAgain))
 	{
 		Peeks.bWanted = true;
@@ -472,7 +471,8 @@ std::optional<CGitVcsProvider::Seen_D> CGitVcsProvider::Peek () const
 	// Who comes back later than an answer is good for would never get one. His frames are longer than this wait.
 	if (!bGood && Peeks.OwedSince.has_value() && now - *Peeks.OwedSince >= kGood)
 	{
-		bGood = Peeks.Changed.wait_for(lock, kSlowAskerWait, [this] { return !Peeks.bWanted; });
+		bGood = Peeks.Changed.wait_for(lock, kSlowAskerWait, [this] { return !Peeks.bWanted; })
+			&& Peeks.BeganAt >= NotBefore;
 	}
 	Peeks.OwedSince = bGood ? std::nullopt : std::optional(now);
 	return bGood ? Peeks.Last : std::nullopt;
@@ -485,6 +485,7 @@ void CGitVcsProvider::RunPeeks (const std::stop_token& Stop) const
 	while (Peeks.Changed.wait(lock, Stop, [this] { return Peeks.bWanted; }))
 	{
 		const std::function<void()> before = Peeks.BeforeForTest;
+		const VcsMoment_T began = VcsMoment_T::clock::now();
 		lock.unlock();
 		if (before)
 		{
@@ -495,7 +496,8 @@ void CGitVcsProvider::RunPeeks (const std::stop_token& Stop) const
 		seen.bBusy = seen.bRewriting || IsBusy();
 		lock.lock();
 		Peeks.Last = seen;
-		Peeks.CameAt = std::chrono::steady_clock::now();
+		Peeks.BeganAt = began;
+		Peeks.CameAt = VcsMoment_T::clock::now();
 		Peeks.bWanted = false;
 		Peeks.Changed.notify_all();
 	}

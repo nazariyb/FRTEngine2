@@ -432,6 +432,19 @@ TEST_F(VcsProviderTest, APeekWaitsForNoDriveAndKnowsOnlyWhatALookSawJustNow)
 	}
 	EXPECT_EQ(late, false);
 
+	// Whoever asks what has happened since then gets nothing that was seen before, however young it is.
+	EXPECT_TRUE(isKnown(false, false));
+	ASSERT_TRUE(platform::WriteFileText(merge, ""));
+	const VcsMoment_T since = VcsMoment_T::clock::now();
+	std::optional<bool> first;
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		first = Git.PeekBusy(since);
+		return first.has_value();
+	}));
+	EXPECT_EQ(first, true);
+	std::filesystem::remove(merge);
+
 	{
 		const std::scoped_lock guard(mutex);
 		EXPECT_EQ(threads.size(), 1u);

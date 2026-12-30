@@ -51,8 +51,8 @@ public:
 	virtual bool Detect (const FString& MountRoot) override;
 	virtual bool IsBusy () const override;
 	virtual bool IsRewritingTree () const override;
-	[[nodiscard]] virtual std::optional<bool> PeekBusy () const override;
-	[[nodiscard]] virtual std::optional<bool> PeekRewritingTree () const override;
+	[[nodiscard]] virtual std::optional<bool> PeekBusy (VcsMoment_T NotBefore = {}) const override;
+	[[nodiscard]] virtual std::optional<bool> PeekRewritingTree (VcsMoment_T NotBefore = {}) const override;
 	virtual SVcsResult CheckOut (std::span<const FString> Files) override;
 
 	virtual SVcsResult Add (std::span<const FString> Files) override
@@ -210,14 +210,15 @@ private:
 		std::condition_variable_any Changed;
 		bool bWanted = false;   // until the look that was asked for has ended
 		std::optional<Seen_D> Last;
-		std::chrono::steady_clock::time_point CameAt;
-		std::optional<std::chrono::steady_clock::time_point> OwedSince;   // the last peek got no answer
+		VcsMoment_T BeganAt;   // the look that Last is of
+		VcsMoment_T CameAt;
+		std::optional<VcsMoment_T> OwedSince;   // the last peek got no answer
 		std::function<void()> BeforeForTest;
 		std::jthread Thread;
 	};
 
 
-	[[nodiscard]] std::optional<Seen_D> Peek () const;
+	[[nodiscard]] std::optional<Seen_D> Peek (VcsMoment_T NotBefore) const;
 	void RunPeeks (const std::stop_token& Stop) const;
 
 	mutable Peeks_T Peeks;   // the last member: its thread ends before what it reads goes

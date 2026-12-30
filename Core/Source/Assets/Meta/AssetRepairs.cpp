@@ -2120,8 +2120,8 @@ struct CAssetRepairs::SImpl
 
 	// The provider of a mount this process repairs is busy (edit [56]: a repair waits for its own mount's VCS). Another
 	// mount's never holds it: a read-only /Engine whose checkout is mid-rebase is no reason to leave a project's new file
-	// without its meta. nullopt: it is not known yet (never where bWaitsForVcs).
-	[[nodiscard]] std::optional<bool> IsAnyBusy () const
+	// without its meta. nullopt: it is not known yet (never where bWaitsForVcs). NotBefore: IVcsProvider::PeekBusy's.
+	[[nodiscard]] std::optional<bool> IsAnyBusy (VcsMoment_T NotBefore = {}) const
 	{
 		bool bKnown = true;
 		for (size_t i = 0u; i < Providers.size(); ++i)
@@ -2130,7 +2130,7 @@ struct CAssetRepairs::SImpl
 			{
 				continue;
 			}
-			const std::optional<bool> busy = bWaitsForVcs ? Providers[i]->IsBusy() : Providers[i]->PeekBusy();
+			const std::optional<bool> busy = bWaitsForVcs ? Providers[i]->IsBusy() : Providers[i]->PeekBusy(NotBefore);
 			if (busy.value_or(false))
 			{
 				return true;
@@ -2585,6 +2585,7 @@ struct CAssetRepairs::SImpl
 			ApplyCycle(*output, output->RunMounts, {});
 			if (!output->Ops.empty() && !output->bHeld)
 			{
+				OpsPlannedAt = VcsMoment_T::clock::now();
 				StartOps(std::move(output->Ops));
 			}
 		});
@@ -2601,8 +2602,9 @@ struct CAssetRepairs::SImpl
 		{
 			return;
 		}
-		// Asked once more right before the writes start (edit [30]): the proposals wait, and are made again once it ends.
-		const std::optional<bool> busy = Lifecycle.Settings.bWaitForVcs ? IsAnyBusy() : false;
+		// Asked once more right before the writes start (edit [30]): the proposals wait, and are made again once it ends. What
+		// was seen for the plan does not answer that: a merge that stopped at a conflict may have come since.
+		const std::optional<bool> busy = Lifecycle.Settings.bWaitForVcs ? IsAnyBusy(OpsPlannedAt) : false;
 		const bool bBusy = busy.value_or(false);
 		if (bBusy || IsWatcherHolding())
 		{
@@ -3461,6 +3463,7 @@ struct CAssetRepairs::SImpl
 	uint64 Changes = 0u;
 
 	std::vector<SPlannedOp> OpsToStart;   // repairs that wait only for an answer of the VCS
+	VcsMoment_T OpsPlannedAt;             // when their plan was ready
 
 	std::vector<FString> PendingEvents;
 	TStringMap<uint64> Events;
