@@ -2364,6 +2364,48 @@ TEST_F(OpWatchTest_T, NewMetasThatACommandTakesLeaveNothingToDecide)
 	}
 }
 
+// Nor when the process had ended before the command, or a person, took them. The rest is made as it was planned.
+TEST_F(OpWatchTest_T, NewMetasThatAreGoneAfterACrashAskNobody)
+{
+	for (const uint32 stop : { 1u, 2u })
+	{
+		for (const bool bFileToo : { false, true })
+		{
+			SCOPED_TRACE(FString::Format("stop {}, file too {}", stop, bFileToo).CStr());
+			SetBack();
+			const SGuid guids[] = { SGuid::NewRandom(), SGuid::NewRandom() };
+			const FString metas[] = { GetPath("Bulk", 0u) + ".meta", GetPath("Bulk", 1u) + ".meta" };
+			platform::RemoveFile(Tree->Abs(metas[0]));
+			platform::RemoveFile(Tree->Abs(metas[1]));
+			Tree->Writer = Tree->MakeWriter(true, &Provider);
+			Tree->Writer->SetStopAfterStepForTest(stop);
+			EXPECT_NE(
+				Run(MakeOp({
+					WriteStep(metas[0], test::meta::MakeMetaText(guids[0])),
+					WriteStep(metas[1], test::meta::MakeMetaText(guids[1]))
+				})).Error,
+				EVcsError::None);
+			Tree->Writer = Tree->MakeWriter(true, &Provider);
+			EXPECT_TRUE(platform::RemoveFile(Tree->Abs(metas[0])));
+			if (bFileToo)
+			{
+				EXPECT_TRUE(platform::RemoveFile(Tree->Abs(GetPath("Bulk", 0u))));
+			}
+			EXPECT_EQ(Tree->Writer->GetWhyItWaits(), "");
+			SAssetWriteReport started;
+			FString error;
+			EXPECT_TRUE(Tree->Writer->FinishByItself(started, &error)) << error.CStr();
+			EXPECT_FALSE(started.bAsksPerson);
+			EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
+			const std::optional<SAssetMeta> first = Tree->ReadMeta(metas[0]);
+			const std::optional<SAssetMeta> second = Tree->ReadMeta(metas[1]);
+			EXPECT_EQ(first.has_value(), !bFileToo) << "a meta without its file is nobody's";
+			EXPECT_TRUE(bFileToo || (first.has_value() && first->Guid == guids[0]));
+			EXPECT_TRUE(second.has_value() && second->Guid == guids[1]);
+		}
+	}
+}
+
 // Nobody saw what the command did: the editor was closed, or its process had ended. The start is the first to look.
 TEST_F(OpWatchTest_T, AStartSaysThatFilesAreInTheStash)
 {

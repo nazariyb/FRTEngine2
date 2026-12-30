@@ -3543,6 +3543,8 @@ a crash the next start finishes the operation; each step can run twice without h
   is in the journal. No start and no later operation puts such a file back, since you may have deleted it yourself; "Retry"
   and "Abandon" both do, with the folder that it was in, unless git has it in a stash. A file that somebody else has put in
   its place stays.
+  An operation that only writes the metas of new files asks nobody: what is gone of it is made again where its file is still
+  there.
   A file that was only saved since is no such sign. The notes are not flushed, so a power cut may lose the last ones: then
   the operation is finished, as is one of an engine that notes nothing.
 - **What a step expects.** A write or a copy says what its target holds (nothing, or bytes of a hash), a move or a

@@ -72,13 +72,6 @@ constexpr uint32 kQuietMs = 1000u;   // of rest: git shows nothing for some 30 m
 	return Step.Kind == EAssetOpStep::Move || Step.Kind == EAssetOpStep::CopyFile
 		|| Step.Kind == EAssetOpStep::WriteFile;
 }
-
-// Whether the step only writes a new meta: the lifecycle makes one that gets lost again, or its source went with it.
-[[nodiscard]] bool MakesMetaOnly (const SAssetOpStep& Step)
-{
-	return Step.Kind == EAssetOpStep::WriteFile && Step.Prior == EAssetOpPrior::Absent
-		&& GetMetaSource(Step.Path).has_value();
-}
 }
 
 
@@ -133,6 +126,12 @@ bool HaveSameBytes (const std::filesystem::path& One, const std::filesystem::pat
 	return hash.has_value() && hash == HashFileStable(Other);
 }
 
+bool MakesNewMeta (const SAssetOpStep& Step)
+{
+	return Step.Kind == EAssetOpStep::WriteFile && Step.Prior == EAssetOpPrior::Absent
+		&& GetMetaSource(Step.Path).has_value();
+}
+
 std::filesystem::path GetSecondNamePath (const std::filesystem::path& UndoFolder, size_t Step)
 {
 	return UndoFolder / FString::Format("second-{}", Step).ToPath();
@@ -165,7 +164,7 @@ OpWatch_T::OpWatch_T (
 				std::chrono::milliseconds(FileTimeToLifecycleMs(made->CreationTime))));
 	}
 	Since -= std::chrono::seconds(2);
-	bMetasOnly = std::ranges::all_of(Steps, [] (const WatchedStep_D& Step) { return MakesMetaOnly(*Step.Step); });
+	bMetasOnly = std::ranges::all_of(Steps, [] (const WatchedStep_D& Step) { return MakesNewMeta(*Step.Step); });
 	for (size_t index = 0u; index < Steps.size(); ++index)
 	{
 		WatchedStep_D& step = Steps[index];

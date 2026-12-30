@@ -90,6 +90,9 @@ private:
 // False as well when one of them cannot be read.
 [[nodiscard]] bool HaveSameBytes (const std::filesystem::path& One, const std::filesystem::path& Other);
 
+// Whether the step only writes a new meta: the lifecycle makes one that gets lost again, or its source went with it.
+[[nodiscard]] bool MakesNewMeta (const SAssetOpStep& Step);
+
 // The second name of the file of the operation's step Step.
 [[nodiscard]] std::filesystem::path GetSecondNamePath (const std::filesystem::path& UndoFolder, size_t Step);
 

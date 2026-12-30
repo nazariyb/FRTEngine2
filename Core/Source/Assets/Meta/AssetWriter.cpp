@@ -2300,10 +2300,15 @@ constexpr FStringView kBothBringBack = ", and \"Retry\" and \"Abandon\" both bri
  * Of the steps of Op that were done, by Done, one that is undone now, in words: what it took away is back, or what it made is
  * gone. Before all others one whose file is nowhere but in the undo folder, also where nothing was noted: whoever ends the op
  * has to know that; an older state of it may be at its old place. Empty for none. A file that somebody has written into since,
- * or made under a name that the op has left, is neither: the op's work is still there.
+ * or made under a name that the op has left, is neither: the op's work is still there. Nor is anything of an op of new metas
+ * alone: nobody has to decide about those, and what is gone is made again where its file is still there.
  */
 FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool>& Done) const
 {
+	if (std::ranges::all_of(Op.Steps, MakesNewMeta))
+	{
+		return {};
+	}
 	FileHashes_T hashes;
 	const auto holds = [&hashes] (const std::filesystem::path& Path, const hash::SContentHash& Hash)
 	{
