@@ -801,6 +801,9 @@ SMOKE_TEXTURES = ('Demo',)
 # assets (StreamableHeldChange) and new settings of the build service's tools (BuildServiceReconfigureTest). The end of the editor
 # and its scripted runs: the question before it closes (EditorClosingTest), the smoke test's waiting steps (SmokeSequence), what
 # a window is told, a request to close and dropped files (WindowEventsTest), and that a scripted run opens no file dialog (FileDialogTest).
+# An operation beside a Git command: with a git of its own (OpBesideGitTest_T) and with one that is played (OpWatchTest_T), one that
+# was interrupted (OpLeftUnfinishedTest_T), and what is said of both (OpMessagesTest, OpSummaryTest). Where the editor's windows
+# stand at its first start, and which of them has the keyboard (EditorLayoutTest).
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',
@@ -952,6 +955,8 @@ REGISTRY_GATE_TESTS = (
     'Streaming/UnlabelledReferenceWait_T.*', 'RenamedMaterialTest.*', 'SubAssetRenameOrderTest.*',
     'StreamableHeldChange.*', 'BuildServiceReconfigureTest.*',
     'EditorClosingTest.*', 'SmokeSequence.*', 'WindowEventsTest.*', 'FileDialogTest.*',
+    'OpBesideGitTest_T.*', 'OpWatchTest_T.*', 'OpLeftUnfinishedTest_T.*', 'OpMessagesTest.*', 'OpSummaryTest.*',
+    'EditorLayoutTest.*',
 )
 # --nightly: the registry's benchmark suites in Release, the DISABLED_ ones included. Each pattern must name at least
 # one test of Release's Core-Test.exe (Gate.missing_nightly_patterns), and since M9a one of Debug's and of Development's
