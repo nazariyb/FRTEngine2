@@ -1111,6 +1111,119 @@ TEST_F(OpWatchTest_T, WhatWentBackIsLookedForOnceMore)
 	}
 }
 
+// The command goes on for longer than anybody waits: the move is not given up with its undo folder.
+TEST_F(OpWatchTest_T, WhatWentBackHasItsSecondNameForAsLongAsACommandIsAtWork)
+{
+	bool bMoved = false;
+	Provider.WrittenAt = PlayedProvider_T::Clock_T::now();
+	Provider.OnLook = [&]
+	{
+		bMoved = bMoved || Where() == "NNNNNNOO";
+		if (bMoved && Where() == "OOOOOOOO" && Provider.Activity == VcsActivity_E::Quiet)
+		{
+			Provider.PatienceMs = 60u;
+			Provider.Write(VcsActivity_E::Rewriting);
+		}
+	};
+	EXPECT_NE(RunWithTheSeventhHeld().Error, EVcsError::None);
+	EXPECT_STREQ(Where().CStr(), "OOOOOOOO");
+	EXPECT_TRUE(Report.bAsksPerson);
+	Take("Bulk", 3u, false);
+	Provider.OnLook = nullptr;
+	Provider.PatienceMs = 20000u;
+	Provider.Write(VcsActivity_E::Quiet);
+	SOpJournalEntry left;
+	SAssetWriteReport ended;
+	FString error;
+	EXPECT_TRUE(Tree->Writer->Abandon(left, ended, &error)) << error.CStr();
+	EXPECT_STREQ(Where().CStr(), "OOOOOOOO");
+}
+
+// A stash takes the files away when nothing is seen of it any more, and it may have been at work for long before.
+TEST_F(OpWatchTest_T, WhatACommandTakesBehindItsLastWriteIsPutBack)
+{
+	for (const bool bWhilePuttingBack : { false, true })
+	{
+		SCOPED_TRACE(bWhilePuttingBack);
+		SetBack();
+		enum class Phase_E : uint8
+		{
+			Moves,
+			Lost,
+			Works,
+			Ended,
+			Taken
+		};
+		Phase_E phase = Phase_E::Moves;
+		PlayedProvider_T::Clock_T::time_point since;
+		const auto go = [&] (Phase_E Next)
+		{
+			phase = Next;
+			since = PlayedProvider_T::Clock_T::now();
+		};
+		const auto isAfter = [&] (uint32 Ms)
+		{
+			return PlayedProvider_T::Clock_T::now() - since >= std::chrono::milliseconds(Ms);
+		};
+		Provider.OnLook = [&]
+		{
+			if (phase == Phase_E::Moves && bWhilePuttingBack && Where() == "NNNNNNNN")
+			{
+				go(Phase_E::Lost);
+				Take("BulkA", 1u, false);
+				Provider.Write(VcsActivity_E::Quiet);
+			}
+			else if ((phase == Phase_E::Moves || phase == Phase_E::Lost) && Where() == "NNNNNNNN")
+			{
+				go(Phase_E::Works);
+				Provider.Write(VcsActivity_E::Rewriting);
+			}
+			else if (phase == Phase_E::Works && isAfter(1200u))
+			{
+				go(Phase_E::Ended);
+				Provider.Write(VcsActivity_E::Quiet);
+			}
+			else if (phase == Phase_E::Ended && isAfter(300u))
+			{
+				go(Phase_E::Taken);
+				Take("BulkA", 2u, false);
+			}
+		};
+		const SVcsResult result = Run(MakeMoves());
+		EXPECT_EQ(phase, Phase_E::Taken) << "it was waited for";
+		EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
+		EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+	}
+}
+
+// Beside a lock that stays nobody knows whether the command is over: what it takes later is looked for all the same.
+TEST_F(OpWatchTest_T, WhatIsTakenBesideALockThatStaysIsLookedForWhenAPersonDecides)
+{
+	Provider.PatienceMs = 1500u;
+	bool bLocked = false;
+	Provider.OnLook = [&]
+	{
+		if (!bLocked && Where() == "NNNNNNNN")
+		{
+			bLocked = true;
+			Provider.Write(VcsActivity_E::Locked);
+			Take("BulkA", 2u, false);
+			Tree->Write(GetPath("Bulk", 2u), GetText(2u));
+		}
+	};
+	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+	EXPECT_STREQ(Where().CStr(), "NNONNNNN");
+	EXPECT_TRUE(Report.bAsksPerson);
+	Take("BulkA", 5u, false);
+	Provider.OnLook = nullptr;
+	Provider.Write(VcsActivity_E::Quiet);
+	SOpJournalEntry left;
+	SAssetWriteReport ended;
+	FString error;
+	EXPECT_TRUE(Tree->Writer->Abandon(left, ended, &error)) << error.CStr();
+	EXPECT_STREQ(Where().CStr(), "NNONNNNN");
+}
+
 TEST_F(OpWatchTest_T, AFileThatStaysHeldEndsTheMoveWhateverIsWrittenMeanwhile)
 {
 	uint32 tries = 0u;

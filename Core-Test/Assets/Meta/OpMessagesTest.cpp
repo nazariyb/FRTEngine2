@@ -379,9 +379,10 @@ TEST(OpMessagesTest, AStartWaitsForGitOnceAndNotTwice)
 	world.Close();
 
 	// The next start of a registry in this process has its time again.
-	world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 6u, 60000u });
+	world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 6u, 500u });
 	world.Open();
 	EXPECT_EQ(CountFilesIn(world, kTo), 6u);
+	EXPECT_TRUE(world.Commands->GetStatus().bOfStart) << "it waits for the rest of a second and finishes the rename";
 }
 
 // Then nothing waits for anybody, and what stopped it is all that there is to say.
