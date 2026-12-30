@@ -300,6 +300,32 @@ TEST(OpMessagesTest, ARefusalGoesByItselfWhenTheFileThatItNamesIsFree)
 	CloseHandle(other);
 }
 
+// Whoever writes a file and lets others delete it, as many programs do by default, does not stand in the way of a move itself, but
+// nobody can read what the file holds meanwhile. (Fails when the file counts for free as soon as it could be deleted.)
+TEST(OpMessagesTest, ARefusalStaysWhileTheFileThatItNamesIsBeingWritten)
+{
+	FileWorld_T world("Пише");
+	world.WriteProject();
+	world.Open();
+	const auto isSaid = [&world]
+	{
+		world.Commands->Pump();
+		return world.Commands->GetStatus().bRefused;
+	};
+	const HANDLE other = CreateFileW(
+		world.Tree.Abs("/Project/Дерево.png").c_str(), GENERIC_READ | GENERIC_WRITE,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(other, INVALID_HANDLE_VALUE);
+	OVERLAPPED begin = {};
+	EXPECT_TRUE(LockFileEx(other, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0u, MAXDWORD, 0u, &begin));
+	const AssetCommandOutcome_D outcome =
+		world.Run(MakeCommand(AssetCommandKind_E::Move, { OfAsset(1u, "/Project/Кора.png") }));
+	EXPECT_EQ(outcome.Text, "Not renamed: another program has '/Project/Дерево.png' open");
+	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(5))) << "it is true still";
+	CloseHandle(other);
+	EXPECT_TRUE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(15)));
+}
+
 // Before its first file an operation looks at all of them, and that takes a while for thousands: the line says so, and does not
 // begin with what the operation before it had done.
 TEST(OpMessagesTest, UntilTheFirstStepTheLineSaysThatTheFilesAreChecked)

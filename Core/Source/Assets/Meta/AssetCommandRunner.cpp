@@ -236,11 +236,14 @@ struct HeldJob_T : Job_T
 };
 
 
+// As a command asks for them: whoever writes a file may let others delete it, but what it holds cannot be known meanwhile.
 [[nodiscard]] bool AreFree (const std::vector<std::filesystem::path>& Files)
 {
 	return std::ranges::all_of(Files, [] (const std::filesystem::path& File)
 	{
-		return platform::CanOpenForDelete(File) || !platform::Stat(File).has_value();
+		return !platform::Stat(File).has_value()
+			|| (platform::CanOpenForDelete(File)
+				&& platform::ProbeOpenSharingReadOnly(File) != platform::EFileFailure::InUse);
 	});
 }
 
