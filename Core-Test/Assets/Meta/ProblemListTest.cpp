@@ -1280,6 +1280,45 @@ TEST(ProblemList, AFileThatAModelNeedsAndThatIsGoneIsAProblemOfTheModel)
 	EXPECT_EQ(Find(back, kRef001, P("Models/Качка/Качка.gltf")), nullptr) << Describe(back).CStr();
 }
 
+// A document with the lines of both sides of a merge has one row, which says where they are. A build that read it says the same
+// without the line, and "Retry build" beside it would be of no use before the merge is done.
+TEST(ProblemList, ADocumentInTheMiddleOfAMergeHasOneRow)
+{
+	CProblemTree tree("Злиття");
+	constexpr FStringLiteral kHead = "$type: frt.Material\n$version: 4\n";
+	tree.WriteProjectContent(
+		"Materials/Мох.frt",
+		FString::Format("{}<<<<<<< HEAD\nroughness: 0.25\n=======\nroughness: 0.5\n>>>>>>> гілка\n", kHead));
+	tree.WriteMeta("Materials/Мох.frt", MetaText(GuidA));
+	tree.WriteProjectContent("Materials/Глина.frt", FString::Format("{}roughness: 0.5\n", kHead));
+	tree.WriteMeta("Materials/Глина.frt", MetaText(GuidB));
+	CRecordingVcsProvider vcs;
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+	const std::vector<SProblemEntry> entries = rig.List();
+	const auto isOfMoss = [] (const SProblemEntry& Entry) { return Entry.Asset == P("Materials/Мох.frt"); };
+	ASSERT_EQ(std::ranges::count_if(entries, isOfMoss), 1) << Describe(entries).CStr();
+	const SProblemEntry& row = *std::ranges::find_if(entries, isOfMoss);
+	EXPECT_EQ(row.Problem.Message, "has merge conflicts (line 3)");
+	EXPECT_EQ(row.Problem.Line, 3u);
+
+	std::vector<SDiagnostic> failed(2u);
+	failed[0].Subject = P("Materials/Мох.frt");
+	failed[0].Message = "the document has merge conflicts";
+	failed[1].Subject = P("Materials/Глина.frt");
+	failed[1].Message = "не збирається";
+	for (SDiagnostic& problem : failed)
+	{
+		problem.Severity = ESeverity::Error;
+		problem.Code = Build001;
+	}
+	const std::vector<SProblemEntry> built = ListBuildProblems(rig.Registry->Live(), failed, entries);
+	ASSERT_EQ(built.size(), 1u) << Describe(built).CStr();
+	EXPECT_EQ(built[0].Asset, P("Materials/Глина.frt"));
+	EXPECT_EQ(ListBuildProblems(rig.Registry->Live(), failed, {}).size(), 2u) << "nothing else says it there";
+}
+
 // A `_mat<N>` document the Remap block does not name but whose own base: names a material of that model (a migrated
 // override that is not the model's Remap target, or one a person wrote) is no MIG002.
 TEST(ProblemList, AModelMaterialDocumentWhoseBaseNamesTheModelsMaterialIsNoMig002)

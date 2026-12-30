@@ -298,8 +298,10 @@ struct SProblemFixContext
 #if FRT_WITH_DEV_TOOLS
 // ---------------- The lines that validate does not know ----------------
 
-// What fails to build now (CBuildService::GetBuildProblems), but for what Listed has already: the same problem, or that a file is
-// gone which the asset needs (GetMissingCompanion), for that line names the whole path and is there without a build. Any thread.
+// What fails to build now (CBuildService::GetBuildProblems), but for what Listed has already: the same problem; that a file is
+// gone which the asset needs (GetMissingCompanion), for that line names the whole path and is there without a build; or that the
+// document has merge conflicts, for that line has their place, and no second build is of any use before they are resolved. Any
+// thread.
 [[nodiscard]] FRT_CORE_API std::vector<SProblemEntry> ListBuildProblems (
 	const CRegistryView& View,
 	std::span<const SDiagnostic> Problems,

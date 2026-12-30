@@ -129,6 +129,38 @@ TEST(AssetTileTest, EveryBadgeComesFromItsOwnFact)
 	EXPECT_EQ(BadgesOf(world.MakeTile({}, sources)), (Badges_T { Building }));
 }
 
+// Of the two things that can be wrong with a .meta the badge says which, and why: "No .meta" is untrue of one that is there with
+// the lines of both sides of a merge.
+TEST(AssetTileTest, AMetaThatCannotBeReadIsNotSaidToBeMissing)
+{
+	FRT_TEST_MEMORY_POOL();
+	BadgeWorld_T world;
+	const AssetTile_D missing = world.MakeTile({ .Meta = EMetaState::MissingMeta });
+	ASSERT_EQ(missing.Badges.size(), 1u);
+	EXPECT_TRUE(missing.Badges[0].Tooltip.Contains("No .meta")) << missing.Badges[0].Tooltip.CStr();
+
+	const AssetTile_D broken = world.MakeTile({ .Meta = EMetaState::Broken });
+	ASSERT_EQ(broken.Badges.size(), 1u);
+	EXPECT_EQ(broken.Badges[0].Tooltip, "Its .meta cannot be read") << "before anything says why";
+	SRegistryDelta delta;
+	SProblemsSet problems;
+	problems.Subject = GetMetaPath(kPath);
+	problems.Diagnostics = {
+		MakeProblem(
+			ESeverity::Error, "has merge conflicts (line 3). A broken meta is never overwritten: resolve them by hand")
+	};
+	problems.Diagnostics[0].Code = Meta004;
+	problems.Diagnostics[0].Subject = problems.Subject;
+	delta.Problems.push_back(std::move(problems));
+	world.Store.Commit(std::move(delta));
+	const AssetTile_D merged = world.MakeTile({ .Meta = EMetaState::Broken });
+	const auto badge = std::ranges::find(merged.Badges, AssetBadge_E::MetaMissing, &AssetTileBadge_D::Badge);
+	ASSERT_NE(badge, merged.Badges.end());
+	EXPECT_EQ(
+		badge->Tooltip,
+		"Its .meta cannot be read: has merge conflicts (line 3). A broken meta is never overwritten: resolve them by hand");
+}
+
 TEST(AssetTileTest, ProblemsAreAnErrorWhenOneOfThemIsAndSayWhatHelps)
 {
 	FRT_TEST_MEMORY_POOL();

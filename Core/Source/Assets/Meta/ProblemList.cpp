@@ -23,6 +23,7 @@
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/DocumentWriters.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/Migrations.h"
 #include "Assets/Pipeline/ImporterTable.h"
@@ -1663,9 +1664,14 @@ std::vector<SProblemEntry> ListBuildProblems (
 	}
 	std::multimap<FStringView, const SDiagnostic*> listed;   // by subject
 	std::multimap<FStringView, FStringView> missing;         // by asset: the names of the files that it needs and that are gone
+	std::set<FStringView> conflicted;                        // the documents with the lines of both sides of a merge
 	for (const SProblemEntry& entry : Listed)
 	{
 		listed.emplace(entry.Problem.Subject, &entry.Problem);
+		if (entry.Problem.Line != 0u && entry.Problem.Message == DescribeConflict(entry.Problem.Line))
+		{
+			conflicted.insert(entry.Asset);   // nothing can be made of it, whatever a build says of what it read
+		}
 		if (const FStringView file = GetMissingCompanion(entry.Problem); !file.IsEmpty())
 		{
 			missing.emplace(entry.Asset, GetMountPathLeaf(file));
@@ -1689,7 +1695,7 @@ std::vector<SProblemEntry> ListBuildProblems (
 		{
 			return Known.second->Code == problem.Code && Known.second->Message == problem.Message;
 		});
-		if (!bListed && !isAboutMissing(problem))
+		if (!bListed && !isAboutMissing(problem) && !conflicted.contains(FindAsset(View, problem.Subject)))
 		{
 			entries.push_back(MakeEntry(View, problem));
 			entries.back().Origin = ProblemOrigin_E::Build;

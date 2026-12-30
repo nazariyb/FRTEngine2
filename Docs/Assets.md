@@ -3659,7 +3659,8 @@ Known limits of the registry:
   them, each at the asset that it is about: an asset that fails on an input says which, and the input says why. They end
   when the source, an input or an input's output changes, and are never stored on their own; `validate` does not list
   them. An unsaved edit that does not build is one too while the last good output is used; it is built again when
-  something else is mended. No rule changes the severity of `IMP012`.
+  something else is mended. No rule changes the severity of `IMP012`. A document in the middle of a merge has the one row that
+  names the line of the conflict, and no "Retry build": nothing can be built of it before the merge is done.
 - **"Retry build"** builds what failed or crashed once more; a step that crashed is not tried again by itself.
 - **Another Blender.** "Set Blender location..." checks the program first (its name, a version that the bridge takes, the
   glTF exporter), then saves it in `Local/UserSettings.ini`, and it is used without a restart. Exports that wait or have
