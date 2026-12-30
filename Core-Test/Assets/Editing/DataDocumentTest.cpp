@@ -1216,6 +1216,66 @@ TEST(DataDocumentTest, AnOpenDocumentWhoseFileChangedOnDiskIsReadAgainWhenCleanA
 	EXPECT_EQ(set.ReconcileWithDisk(lookup), 0u);
 }
 
+// Somebody breaks the file of an open document in another program and mends it again, to the very bytes that the document has:
+// then nothing is wrong any more, and nothing is read again that would say so.
+TEST(DataDocumentTest, WhatAFileThatCouldNotBeReadLeftInTheStatusGoesWhenTheFileIsTheDocumentsAgain)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SItem>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SFixture fixture("Документ - зламаний і виправлений");
+	CDocumentSet set(&fixture.Host);
+	const SAssetId item { Guid(ItemGuid), 0u };
+	CDataDocument* const document = set.Open(item, ItemPath);
+	ASSERT_NE(document, nullptr);
+	const FString whole = fixture.Tree.Read(ItemPath);
+	const hash::SContentHash own = document->GetDiskHash();
+	hash::SContentHash registry = own;
+	const auto lookup = [&registry] (FStringView) { return registry; };
+	const auto writeAndReconcile = [&] (FStringView Text)
+	{
+		fixture.Tree.Write(ItemPath, Text);
+		registry = hash::HashContent(Text.AsBytes());
+		(void)set.ReconcileWithDisk(lookup);
+		(void)set.ApplyPending();
+	};
+	for (const char* const broken : { "$type: EditTest.Item\nCount: [\n", "Count: {\n" })
+	{
+		writeAndReconcile(broken);
+		ASSERT_TRUE(document->IsStatusError()) << broken;
+		ASSERT_FALSE(document->GetStatus().IsEmpty());
+		ASSERT_EQ(document->GetDiskHash(), own) << "it stays as it was read";
+	}
+	writeAndReconcile(whole);
+	EXPECT_EQ(document->GetStatus(), "");
+	EXPECT_FALSE(document->IsStatusError());
+
+	// What another request has said since then stays, whatever becomes of the file.
+	FString error;
+	const auto refuseAnEdit = [&]
+	{
+		set.RequestEdit({ item, Edit(reflect::EReflectedEditOp::AddKey, "Modes.Burst") });
+		(void)set.ApplyPending();
+		return document->GetStatus();
+	};
+	writeAndReconcile("Count: [\n");
+	ASSERT_TRUE(document->IsStatusError());
+	const FString refused = refuseAnEdit();
+	ASSERT_TRUE(document->IsStatusError());
+	writeAndReconcile(whole);
+	EXPECT_EQ(document->GetStatus(), refused);
+
+	// And so does the flag of one with edits of its own: Revert and the undo of the edits have their own rules.
+	ASSERT_TRUE(document->Execute(SAssetCommand { item, Edit(reflect::EReflectedEditOp::Set, "Count", "41") }, &error))
+		<< error.CStr();
+	writeAndReconcile("$type: EditTest.Item\nCount: 40\n");
+	const FString flagged = document->GetStatus();
+	ASSERT_TRUE(flagged.Contains("changed on disk")) << flagged.CStr();
+	writeAndReconcile(whole);
+	EXPECT_EQ(document->GetStatus(), flagged);
+	EXPECT_TRUE(document->IsDirty());
+}
+
 TEST(DataDocumentTest, WithAPoolTheFirstCheckOutRunsOnAWorkerWhileItsEditWaitsInTheQueue)
 {
 	FRT_TEST_MEMORY_POOL();

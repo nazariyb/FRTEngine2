@@ -97,7 +97,8 @@ public:
 	 * once per document, so a registry that has not yet seen a save of ours (the hash it had before, seen already) changes
 	 * nothing. Does nothing while requests wait
 	 * (a queued Revert is about to change what a document last read), and leaves out a document that is being saved: the
-	 * registry may see its new bytes before it knows that they are its own. Returns how many documents it found changed.
+	 * registry may see its new bytes before it knows that they are its own. What a revert that failed left in the status goes
+	 * when the file has the document's own bytes again. Returns how many documents it found changed.
 	 * The editor calls it at each registry revision.
 	 */
 	uint32 ReconcileWithDisk (TFunctionRef<hash::SContentHash(FStringView MountPath)> RegistryHash);
@@ -216,6 +217,7 @@ private:
 	std::map<SGuid, uint64> LastEdits;   // by document
 	uint64 EditCount = 0u;               // of all documents
 	std::map<SGuid, SReconciled> ReconciledHashes;
+	std::map<SGuid, FString> FailedReverts;                     // by document: what the last revert, which failed, left in the status
 	std::map<SGuid, std::shared_ptr<SCheckOutJob>> CheckOuts;   // by document
 	jobs::CWorkerPool* CheckOutPool = nullptr;                  // the pool CheckOutGroup belongs to
 	uint64 CheckOutGroup = 0u;
