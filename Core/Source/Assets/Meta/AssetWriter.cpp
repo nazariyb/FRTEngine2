@@ -26,6 +26,7 @@
 #include "Assets/Vcs/VcsFileOps.h"
 #include "Containers/StringMap.h"
 #include "Log/Log.h"
+#include "Platform/BlockingFileReader.h"
 #include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Module.h"
@@ -435,13 +436,6 @@ void AddToBatch (std::vector<SProviderBatch<T>>& Batches, IVcsProvider* Provider
 		: Failure(FString::Format(
 			"cannot {} '{}': {}", Step.Kind == EAssetOpStep::Move ? "move" : "delete", ToDisplayText(Step.Path),
 			DescribeUnreadable(File)));
-}
-
-// Whether Error, of platform::CanOpenForDelete, is that another handle does not share the file. A reader that shares reading
-// only is no obstacle to platform::ProbeOpenSharingReadOnly, so the system's number at the end of the words tells it.
-[[nodiscard]] bool IsHeldElsewhere (const FString& Error)
-{
-	return Error.EndsWith("(32)") || Error.EndsWith("(33)");
 }
 
 // Of a file that is to be written over and that nobody can read just now. It has not changed: whoever is told so would take
@@ -1046,10 +1040,11 @@ SVcsResult CAssetWriter::CheckNothingStops (const SPlan& Plan, FStringView Verb)
 			}
 		}
 		FString error;
-		if (!held.empty() && Exists(held) && !platform::CanOpenForDelete(held, &error))
+		platform::EFileFailure failure = platform::EFileFailure::None;
+		if (!held.empty() && Exists(held) && !platform::CanOpenForDelete(held, &error, &failure))
 		{
 			const FString& path = bMove || bTrash ? step.Path : GetWriteTarget(step);
-			if (IsHeldElsewhere(error))
+			if (failure == platform::EFileFailure::InUse)
 			{
 				return MakeHeldFile(path);
 			}

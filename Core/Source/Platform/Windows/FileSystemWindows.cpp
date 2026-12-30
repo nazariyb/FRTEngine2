@@ -10,6 +10,7 @@
 #include "Containers/StringMap.h"
 #include "Containers/WideString.h"
 #include "Log/Log.h"
+#include "Platform/BlockingFileReader.h"
 #include "Platform/FileMove.h"
 #include "Platform/Windows/WindowsCommon.h"
 
@@ -1519,7 +1520,7 @@ bool RemoveFileIfSame (const std::filesystem::path& Path, const SFileIdentity& I
 	return true;
 }
 
-bool CanOpenForDelete (const std::filesystem::path& Path, FString* OutError)
+bool CanOpenForDelete (const std::filesystem::path& Path, FString* OutError, EFileFailure* OutFailure)
 {
 	DWORD sleepMs = 1u;
 	for (DWORD sleptMs = 0u;;)
@@ -1533,6 +1534,11 @@ bool CanOpenForDelete (const std::filesystem::path& Path, FString* OutError)
 		if ((error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION) || sleptMs >= ReplaceRetryBudgetMs)
 		{
 			windows::SetError(OutError, "Cannot move or delete", Path, error);
+			if (OutFailure != nullptr)
+			{
+				const bool bHeld = error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION;
+				*OutFailure = bHeld ? EFileFailure::InUse : EFileFailure::Other;
+			}
 			return false;
 		}
 		Sleep(sleepMs);

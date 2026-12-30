@@ -37,6 +37,7 @@
 
 #include "Containers/String.h"
 #include "Containers/WideString.h"
+#include "Platform/BlockingFileReader.h"
 #include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -2069,14 +2070,17 @@ TEST_F(FileSystemTest, CanOpenForDeleteWaitsForAHolderAndNamesOneThatStays)
 	ASSERT_TRUE(platform::WriteFileBytes(file, AsBytes("x")));
 	FString error;
 	EXPECT_TRUE(platform::CanOpenForDelete(file, &error)) << error.CStr();
-	EXPECT_FALSE(platform::CanOpenForDelete(File("Немає.txt"), &error));
+	platform::EFileFailure failure = platform::EFileFailure::None;
+	EXPECT_FALSE(platform::CanOpenForDelete(File("Немає.txt"), &error, &failure));
+	EXPECT_EQ(failure, platform::EFileFailure::Other) << "nobody holds what is not there";
 
 	HANDLE held = CreateFileW(
 		file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0u, nullptr);
 	ASSERT_NE(held, INVALID_HANDLE_VALUE);
 	error.Clear();
-	EXPECT_FALSE(platform::CanOpenForDelete(file, &error));
+	EXPECT_FALSE(platform::CanOpenForDelete(file, &error, &failure));
 	EXPECT_FALSE(error.IsEmpty());
+	EXPECT_EQ(failure, platform::EFileFailure::InUse);
 	std::thread release([held]
 	{
 		std::this_thread::sleep_for(std::chrono::milliseconds(150));

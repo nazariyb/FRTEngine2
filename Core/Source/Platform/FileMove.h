@@ -134,10 +134,14 @@ bool RemoveEmptyFolder (const T&, FString* = nullptr) = delete;
 
 // Whether the file at Path could be moved away, replaced or deleted now: nobody holds it without sharing that, and this
 // process may. A holder is waited for as the renames wait for one, about a second (a scanner lets go within that).
-[[nodiscard]] FRT_CORE_API bool CanOpenForDelete (const std::filesystem::path& Path, FString* OutError = nullptr);
+// *OutFailure is EFileFailure::InUse where such a holder is the reason, and EFileFailure::Other for any other.
+[[nodiscard]] FRT_CORE_API bool CanOpenForDelete (
+	const std::filesystem::path& Path,
+	FString* OutError = nullptr,
+	EFileFailure* OutFailure = nullptr);
 
 template <NarrowText T>
-bool CanOpenForDelete (const T&, FString* = nullptr) = delete;
+bool CanOpenForDelete (const T&, FString* = nullptr, EFileFailure* = nullptr) = delete;
 
 // The longest absolute path MoveToTrash takes on every drive, counted as std::filesystem::path counts (Windows: 259 UTF-16
 // units, which is all the shell knows; the file layer itself writes longer ones). A drive that keeps short names beside the

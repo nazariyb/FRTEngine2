@@ -5,6 +5,7 @@
 #include <system_error>
 
 #include "Log/Log.h"
+#include "Platform/BlockingFileReader.h"
 #include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
 #include "Unicode/DisplayText.h"
@@ -74,10 +75,12 @@ SVcsResult TrashFiles (std::span<const FString> Files, VcsWatch_I* Watch)
 			continue;
 		}
 		FString problem = GetTrashProblem(path);
-		if (FString error; problem.IsEmpty() && !platform::CanOpenForDelete(path, &error))
+		platform::EFileFailure failure = platform::EFileFailure::None;
+		if (FString error; problem.IsEmpty() && !platform::CanOpenForDelete(path, &error, &failure))
 		{
-			problem = FString::Format(
-				"another program holds it, or it may not be deleted ({})", unicode::ToDisplayText(error));
+			problem = failure == platform::EFileFailure::InUse
+				? FString("another program has it open")
+				: FString::Format("it may not be deleted ({})", unicode::ToDisplayText(error));
 		}
 		if (!problem.IsEmpty())
 		{
