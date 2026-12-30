@@ -1528,6 +1528,34 @@ TEST(LifecycleTest, ACallerThatNeverHashesStillSeesErrors)
 	EXPECT_TRUE(result.FixIts.empty()) << "the fix-it's GUID needs the hash";
 }
 
+// `new-meta` is another command than the one that makes the metas of what is there already, and a person has to be told which:
+// a run that writes and leaves a file without its .meta says what gives it one.
+TEST(LifecycleTest, WhatARunLeavesWithoutItsMetaSaysWhichCommandHelps)
+{
+	constexpr FStringLiteral kWhy =
+		"this run does not write it (it is read-only, a guest or does other work, the mount is not its own, or the file is "
+		"read-only)";
+	const auto getMessage = [] (SWorld& World)
+	{
+		const SLifecycleResult result = RunAnswering(World);
+		EXPECT_EQ(result.Problems.size(), 1u) << DescribeExactly(result).CStr();
+		return result.Problems.empty() ? FString() : result.Problems[0].Message;
+	};
+	SWorld project;
+	project.AddNewFile("/Project/A.png", "a").bWritable = false;
+	EXPECT_EQ(getMessage(project), FString::Format("no meta: {}. FRT.bat assets fix makes it", kWhy));
+	SWorld engine;
+	engine.AddNewFile("/Engine/A.png", "a").bWritable = false;
+	EXPECT_EQ(getMessage(engine), FString::Format("no meta: {}. FRT.bat assets fix --engine makes it", kWhy));
+	SWorld lost;
+	lost.AddPaired("/Project/A.png", G1, "a").bWritable = false;
+	lost.LoseMeta("/Project/A.png", Settled);
+	lost.Verified.push_back(G1);
+	EXPECT_EQ(
+		getMessage(lost),
+		FString::Format("its meta is gone; a verified copy can restore it: {}. FRT.bat assets fix restores it", kWhy));
+}
+
 TEST(LifecycleTest, DuplicatesWaitForTheCommittedFacts)
 {
 	const auto build = [] (SWorld& W)

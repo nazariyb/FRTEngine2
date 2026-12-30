@@ -112,7 +112,7 @@ TEST(CommandHistoryTest, EditsOfTwoDocumentsAndAMoveAreUndoneInTheOrderTheyWereM
 	EXPECT_EQ(world.GetDamage(0u), "24");
 	undo("Set Damage in Меч.frt");
 	EXPECT_EQ(world.GetDamage(1u), "10");
-	undo("Move Лук.frt to Нове");
+	undo("Move Лук.frt to Нове as Арбалет.frt");
 	EXPECT_EQ(world.Get(0u).GetMountPath(), kBow);
 	EXPECT_EQ(world.GetDamageOnDisk(0u), "24") << "the save is no step";
 	undo("Set Damage in Лук.frt");

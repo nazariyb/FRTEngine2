@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
 #include "Engine/GameModule.h"
@@ -127,14 +128,16 @@ namespace frt::assettool::type_verbs
  * project lock check): the lock at Root/GetSchemaLockPath(Module) read (CRs dropped) and checked (CheckSchemaLock), a
  * lock of another module, a module with named types and no lock, and - with no lock to check against, when
  * bWithLiveProblems - what the code breaks by itself (CheckLiveLock). Every problem TYPE002 (a lock that does not parse:
- * its parse error) with Subject and File (relative to Root) set.
+ * its parse error, or the line where git left two versions) with Subject and File (relative to Root) set. Without
+ * bWithLiveProblems nothing advises to run --update: that is what runs.
  */
 struct SCommittedLockCheck
 {
 	reflect::SSchemaLock Live;
 	std::optional<FString> Current;   // the committed file's text; nullopt when there is none
 	std::vector<SDiagnostic> Problems;
-	bool bReadable = true;   // the committed file parsed (or there is none)
+	bool bReadable = true;      // the committed file parsed (or there is none)
+	uint32 ConflictLine = 0u;   // the first line that git left in it in a merge (FindConflictLine); 0: none
 };
 
 
@@ -166,6 +169,13 @@ struct SCommittedLockCheck
 		SDiagnostic error;
 		if (!reflect::ParseSchemaLock(*out.Current, locked, &error))
 		{
+			out.ConflictLine = assets::FindConflictLine(*out.Current);
+			if (out.ConflictLine != 0u)
+			{
+				error = make(assets::DescribeConflict(out.ConflictLine));
+				error.Line = out.ConflictLine;
+				error.Column = 1u;
+			}
 			error.Subject = FString(Subject);
 			out.Problems.push_back(std::move(error));
 			out.bReadable = false;
@@ -175,13 +185,14 @@ struct SCommittedLockCheck
 			if (locked.Module != Module)
 			{
 				out.Problems.push_back(make(FString::Format(
-					"the lock is {}'s, not {}'s: run FRT.bat assets schema-lock --update{}", locked.Module, Module,
-					bEngine ? " --engine" : "")));
+					"the lock is {}'s, not {}'s{}{}", locked.Module, Module,
+					bWithLiveProblems ? ": run FRT.bat assets schema-lock --update" : "",
+					bWithLiveProblems && bEngine ? " --engine" : "")));
 			}
 			reflect::CheckSchemaLock(locked, out.Live, Subject, out.Problems);
 		}
 	}
-	else if (typeCount != 0u)
+	else if (typeCount != 0u && bWithLiveProblems)
 	{
 		out.Problems.push_back(make(FString::Format(
 			"{} registers {} reflected type{} and has no schema lock: FRT.bat assets schema-lock --update{} "

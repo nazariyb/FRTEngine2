@@ -223,10 +223,12 @@ void CheckProjectLock (
  * fix's id ledgers (decision 16): each owner root of the run whose mounts have Safety.IdLedger on gets the live redirects
  * its Schemas/Ids.lock.yml lacks (UpdateIdLedger, through the root mount's provider). The ledger is a root's, so a run
  * limited to paths appends what the whole root lacks; a limited run that names nothing appends nothing (Validate). Never
- * in a read-only or guest run (fix refuses those before it opens anything).
+ * in a read-only or guest run (fix refuses those before it opens anything). False: one of them could not be written, and
+ * that is said.
  */
-void AppendIdLedgers (const CCommandletContext& Context, const SRegistryRun& Run)
+bool AppendIdLedgers (const CCommandletContext& Context, const SRegistryRun& Run)
 {
+	bool bWritten = true;
 	std::vector<std::filesystem::path> roots;
 	for (const assets::MountId id : Run.OwnMounts)
 	{
@@ -258,6 +260,7 @@ void AppendIdLedgers (const CCommandletContext& Context, const SRegistryRun& Run
 		const FString file = FString::FromPath(assets::GetIdLedgerPath(root));
 		if (!update.Error.IsEmpty())
 		{
+			bWritten = false;
 			Context.PrintError(
 				FString::Format("fix: the id ledger {} was not written: {}", ToDisplayText(file), update.Error));
 		}
@@ -274,6 +277,7 @@ void AppendIdLedgers (const CCommandletContext& Context, const SRegistryRun& Run
 			.AddBool("written", update.bWritten)
 			.AddString("error", update.Error));
 	}
+	return bWritten;
 }
 
 /**
@@ -560,6 +564,7 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 
 	assets::CAssetRepairs& repairs = *run.Registry->GetRepairs();
 	assets::SRepairReport report;
+	bool bLedgersWritten = true;
 	if (!bLimited || !paths.empty())
 	{
 		assets::SRepairOptions options;
@@ -606,7 +611,7 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 		{
 			(void)ApplyRowPins(
 				Context, run, bLimited ? std::optional<std::span<const FString>>(paths) : std::nullopt, report);
-			AppendIdLedgers(Context, run);
+			bLedgersWritten = AppendIdLedgers(Context, run);
 		}
 		Context.Print(FString::Format("Repaired {}, refused {}", report.Applied, report.Refused));
 	}
@@ -688,11 +693,13 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 		PrintProblem(Context, problem);
 	}
 	const assets::SValidationCounts counts = assets::CountValidation(problems);
-	const bool bClean = assets::IsValidationClean(counts, Context.bCi);
+	const bool bAllowed = assets::IsValidationClean(counts, Context.bCi);
+	const bool bClean = bAllowed && bLedgersWritten;
 	Context.Print(FString::Format(
-		"{}: {} error(s), {} warning(s), {} info{}", DescribeMounts(*run.Mounts), counts.Errors, counts.Warnings,
+		"{}: {} error(s), {} warning(s), {} info{}{}", DescribeMounts(*run.Mounts), counts.Errors, counts.Warnings,
 		counts.Infos,
-		bClean ? "" : (Context.bCi && counts.Errors == 0u ? ": not clean (--ci allows no warning)" : "")));
+		bAllowed ? "" : (Context.bCi && counts.Errors == 0u ? ": not clean (--ci allows no warning)" : ""),
+		bLedgersWritten ? "" : ": the id ledger was not written"));
 	// M9c decision 41: "translated" (validate builds nothing) and the "tools" counters, last.
 	CJsonObject summary;
 	summary.AddString("kind", "summary")

@@ -70,9 +70,10 @@ constexpr int32 NoIndex = -1;
 	return GetMetaSource(MetaPath).value_or(MetaPath);
 }
 
+// A run that writes and is about something else, or about some repairs alone, comes to this too.
 constexpr FStringLiteral NotWritableReason =
-	"this process does not write here (a read-only run, a guest, a mount it does not own, "
-	"or a read-only file)";
+	"this run does not write it (it is read-only, a guest or does other work, the mount is not its own, or the "
+	"file is read-only)";
 constexpr FStringLiteral AutoRepairOffReason = "Safety.AutoRepairMetas is off";
 constexpr FStringLiteral AutoResolveOffReason = "Safety.AutoResolveDuplicates is off";
 
@@ -219,9 +220,13 @@ private:
 
 	[[nodiscard]] bool MayRepairMetas () const noexcept { return Facts.bCommand || Facts.Safety.bAutoRepairMetas; }
 
-	[[nodiscard]] static FStringView GetCreateRefusal (const SLifecycleSource& Source) noexcept
+	// Why a source stays without its meta, and which verb gives it one: Does says what that one does.
+	[[nodiscard]] static FString DescribeCreateRefusal (const SLifecycleSource& Source, FStringView Does)
 	{
-		return Source.bWritable ? FStringView(AutoRepairOffReason) : FStringView(NotWritableReason);
+		const bool bEngine = Source.MountPath.StartsWith("/Engine/");
+		return Source.bWritable
+			? FString(AutoRepairOffReason)
+			: FString::Format("{}. FRT.bat assets fix{} {}", NotWritableReason, bEngine ? " --engine" : "", Does);
 	}
 
 	// ---- Indices ----
@@ -523,7 +528,9 @@ private:
 			}
 			AddProblem(
 				ESeverity::Error, Meta008, source.MountPath,
-				FString::Format("its meta is gone; a verified copy can restore it: {}", GetCreateRefusal(source)));
+				FString::Format(
+					"its meta is gone; a verified copy can restore it: {}",
+					DescribeCreateRefusal(source, "restores it")));
 			Result.FixIts.push_back(restore);
 			return;
 		}
@@ -696,7 +703,8 @@ private:
 			{
 				// Every outcome is an error here (META001, or META008 for a match): say so even to a caller that never hashes.
 				AddProblem(
-					ESeverity::Error, Meta001, source.MountPath, FString::Format("no meta: {}", NotWritableReason));
+					ESeverity::Error, Meta001, source.MountPath,
+					FString::Format("no meta: {}", DescribeCreateRefusal(source, "makes it")));
 			}
 			return;
 		}
@@ -769,7 +777,8 @@ private:
 			return;
 		}
 		AddProblem(
-			ESeverity::Error, Meta001, source.MountPath, FString::Format("no meta: {}", GetCreateRefusal(source)));
+			ESeverity::Error, Meta001, source.MountPath,
+			FString::Format("no meta: {}", DescribeCreateRefusal(source, "makes it")));
 		Result.FixIts.push_back(create);
 	}
 

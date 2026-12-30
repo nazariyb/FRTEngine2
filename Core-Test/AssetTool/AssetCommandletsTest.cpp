@@ -484,6 +484,46 @@ TEST_F(AssetCommandletsTest_T, WhoAsksWhatUsesAnAssetHearsWhatCannotBeRead)
 	EXPECT_TRUE(own.Output.Contains("Комин.frt cannot be read, so what it uses is not known")) << own.Output.CStr();
 }
 
+// Whoever moves a folder to another place under another name reads both in the last line. (Fails when it has the place alone.)
+TEST_F(AssetCommandletsTest_T, TheLastLineOfAMoveHasTheNewNameToo)
+{
+	const auto expect = [this] (std::vector<FString> Arguments, FStringView Line)
+	{
+		const test::SProcessResult moved = Run(Arguments);
+		EXPECT_EQ(moved.ExitCode, 0) << moved.Output.CStr() << moved.Errors.CStr();
+		EXPECT_TRUE(moved.Output.Contains(Line)) << FString(Line).CStr() << '\n' << moved.Output.CStr();
+	};
+	expect({ "move", "/Project/Дані", "/Project/Склад/" }, "Moved Дані to Склад.");
+	expect({ "move", "/Project/Склад/Дані", "/Project/Скрині" }, "Moved Дані to Project as Скрині.");
+	expect({ "move", "/Project/Скрині", "/Project/Ящики" }, "Renamed Скрині to Ящики.");
+	expect(
+		{ "move", "/Project/Ящики/Камінь.bin", "/Project/Склад/Скеля.bin" }, "Moved Камінь.bin to Склад as Скеля.bin.");
+}
+
+// fix writes the ledger of ids too, and what it could not write is not done. (Fails when the exit code says that all is well.)
+TEST_F(AssetCommandletsTest_T, FixSaysWhenTheIdLedgerWasNotWritten)
+{
+	const std::filesystem::path project = Tree->Tree.ProjectDir();
+	Tree->WriteProjectRules("FormatVersion: 1\nScan:\n  Raw: [ \"/Project/**/*.bin\" ]\nSafety:\n  IdLedger: true\n");
+	Tree->WriteProjectContent(
+		"Дані/Пісок.bin.meta",
+		FString::Format("FormatVersion: 1\nGuid: {}\nAliases:\n  - 7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061\n", kSand));
+	const FString broken = "FormatVersion: 1\nEntries:\n<<<<<<< HEAD\n  []\n=======\n  - {}\n>>>>>>> гілка\n";
+	test::rules::WriteFile(project / "Schemas" / "Ids.lock.yml", broken);
+	const test::SProcessResult refused = Run({ "fix" });
+	EXPECT_EQ(refused.ExitCode, 1) << refused.Output.CStr() << refused.Errors.CStr();
+	EXPECT_TRUE(refused.Errors.Contains("fix: the id ledger ") && refused.Errors.Contains("(line 3)"))
+		<< refused.Errors.CStr();
+	EXPECT_TRUE(refused.Output.Contains(": the id ledger was not written")) << refused.Output.CStr();
+	EXPECT_EQ(platform::ReadFileText(project / "Schemas" / "Ids.lock.yml").value_or(FString()), broken);
+
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(project / "Schemas" / "Ids.lock.yml", ec));
+	const test::SProcessResult written = Run({ "fix" });
+	EXPECT_EQ(written.ExitCode, 0) << written.Output.CStr() << written.Errors.CStr();
+	EXPECT_TRUE(std::filesystem::exists(project / "Schemas" / "Ids.lock.yml"));
+}
+
 // What the source code names in FRT_ASSET is found; a path that it has as mere text is not, which whoever moves or deletes a
 // file has to know. A project without code hears nothing of it. (Fails when only the editor's dialogs say it.)
 TEST_F(AssetCommandletsTest_T, WhereThereIsCodeTheVerbsSayThatPathsInPlainTextAreNotFound)

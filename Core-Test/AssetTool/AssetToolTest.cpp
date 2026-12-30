@@ -2951,6 +2951,35 @@ TEST_F(AssetToolTypesTest, TypesListsTheGamesTypesAndTheSchemaLockCatchesAFieldT
 	EXPECT_EQ(JsonInt(checkLines[1], "problems"), 1);
 }
 
+// Git left both sides of a merge in the lock: the check says at which line, and --update writes nothing over what nobody has
+// looked at. A lock of another module is written over, and the note about it does not tell anybody to run what runs. (Fails when
+// --update takes a lock that does not parse for one that the person gives up.)
+TEST_F(AssetToolTypesTest, ASchemaLockWithMergeConflictsIsNotWrittenOver)
+{
+	const FString conflict = FString::Format(
+		"FormatVersion: 1\nModule: {}\n<<<<<<< HEAD\nTypes: {{}}\n=======\nTypes:\n>>>>>>> гілка\n", GameModule);
+	std::error_code ec;
+	std::filesystem::create_directories(LockFile().parent_path(), ec);
+	ASSERT_TRUE(platform::WriteFileText(LockFile(), conflict));
+	const test::SProcessResult check = RunOnProject({ "schema-lock" });
+	EXPECT_EQ(check.ExitCode, 1) << check.Output.CStr() << check.Errors.CStr();
+	EXPECT_TRUE(check.Output.Contains("TYPE002") && check.Output.Contains("has merge conflicts (line 3)"))
+		<< check.Output.CStr();
+	EXPECT_TRUE(check.Output.Contains("the code is not checked against it")) << check.Output.CStr();
+
+	const test::SProcessResult update = RunOnProject({ "schema-lock", "--update" });
+	EXPECT_EQ(update.ExitCode, 1) << update.Output.CStr() << update.Errors.CStr();
+	EXPECT_TRUE(update.Errors.Contains("has merge conflicts (line 3): resolve them first; nothing is written"))
+		<< update.Errors.CStr();
+	EXPECT_EQ(platform::ReadFileText(LockFile()).value_or(FString()), conflict);
+
+	ASSERT_TRUE(platform::WriteFileText(LockFile(), "FormatVersion: 1\nModule: Other\nTypes: {}\n"));
+	const test::SProcessResult other = RunOnProject({ "schema-lock", "--update" });
+	EXPECT_EQ(other.ExitCode, 0) << other.Output.CStr() << other.Errors.CStr();
+	EXPECT_TRUE(other.Errors.Contains("the lock is Other's, not ")) << other.Errors.CStr();
+	EXPECT_FALSE((other.Output + other.Errors).Contains("schema-lock --update")) << other.Errors.CStr();
+}
+
 // The text and the Markdown that types prints show a type's own flags as its JSON does (the test above): a row type whose
 // CookTag columns ship says so, a type without flags ends its line where it did. Two launches.
 TEST_F(AssetToolTypesTest, TypesShowsATypesFlagsInTextAndInMarkdown)
