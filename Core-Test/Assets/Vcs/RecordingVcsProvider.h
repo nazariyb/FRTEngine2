@@ -188,7 +188,8 @@ public:
 	virtual assets::SVcsResult FindPutAway (
 		std::span<const assets::VcsMissing_D> Files,
 		std::chrono::system_clock::time_point,
-		std::vector<bool>& Out) override
+		std::vector<bool>& Out,
+		const std::function<bool()>&) override
 	{
 		const std::lock_guard lock(Mutex);
 		Out.clear();

@@ -146,6 +146,9 @@ public:
 
 
 	[[nodiscard]] WatchStop_E GetStop () const noexcept { return Stopped; }
+	// This process ends, and the VCS has not said yet which of the missing files it has: nothing was put back, and the lists of
+	// steps say nothing.
+	[[nodiscard]] bool WasCutShort () const noexcept { return bCutShort; }
 	// The lifecycle makes what gets lost again.
 	[[nodiscard]] bool IsOfNewMetasOnly () const noexcept { return bMetasOnly; }
 	[[nodiscard]] uint32 GetWaitedMs () const noexcept { return static_cast<uint32>(WaitedMs); }
@@ -169,7 +172,7 @@ public:
 	// The steps whose work is there now.
 	[[nodiscard]] std::vector<bool> FindDone () const;
 	// Adds to the two the steps that were not done yet and whose file is not there any more.
-	void AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<size_t>& InOutGone) const;
+	void AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<size_t>& InOutGone);
 
 private:
 	// Of the file at the old place of a Move, whether it has the last bytes of the one that went: asked again and again.
@@ -256,7 +259,12 @@ private:
 	[[nodiscard]] std::filesystem::path FindLastName (size_t Step) const;
 	[[nodiscard]] std::filesystem::path FindKeptFile (const hash::SContentHash& Hash) const;
 	// Those of Lost, which are in order, whose file the VCS has put away.
-	[[nodiscard]] std::vector<size_t> FindPutAway (const std::vector<size_t>& Lost) const;
+	[[nodiscard]] std::vector<size_t> FindPutAway (const std::vector<size_t>& Lost);
+	// Sets bCutShort when this process ends meanwhile.
+	[[nodiscard]] SVcsResult AskPutAway (
+		IVcsProvider& Provider,
+		const std::vector<VcsMissing_D>& Files,
+		std::vector<bool>& Out);
 	// How many of them have their place again.
 	[[nodiscard]] size_t BringBack (const std::vector<size_t>& Lost);
 	[[nodiscard]] bool GiveBack (size_t Step);
@@ -294,6 +302,7 @@ private:
 	FString WhyNotBack;         // of the first file that BringBack could not give its place
 	bool bCameToRest = false;   // when what was lost was put back: nothing takes it again
 	bool bLooked = false;
+	bool bCutShort = false;
 	std::vector<size_t> PutBack;
 	std::vector<size_t> PutAway;
 	std::vector<size_t> Gone;

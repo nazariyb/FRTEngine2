@@ -621,11 +621,12 @@ CGitVcsProvider* CGitVcsProvider::FindNested (const FString& Gitlink)
 	return Nested.back().Provider.get();
 }
 
-std::vector<FString> CGitVcsProvider::ListIndexGitlinks () const
+std::vector<FString> CGitVcsProvider::ListIndexGitlinks (const std::function<bool()>& ShouldStop) const
 {
 	// "<mode> <object> <stage>\t<name>", names from the top level.
 	std::vector<FString> gitlinks;
-	const platform::SToolProcessResult listed = RunGit({ "ls-files", "-s", "-z", "--full-name", "--", "." });
+	const platform::SToolProcessResult listed =
+		RunGit({ "ls-files", "-s", "-z", "--full-name", "--", "." }, ShouldStop);
 	if (!listed.bStarted || listed.bTimedOut || listed.ExitCode != 0)
 	{
 		return gitlinks;
@@ -773,7 +774,8 @@ SVcsResult CGitVcsProvider::DeleteWatched (std::span<const FString> Files, VcsWa
 void CGitVcsProvider::CompareWithStash (
 	std::span<const VcsMissing_D> Files,
 	std::vector<Candidate_D> Candidates,
-	std::vector<bool>& Out) const
+	std::vector<bool>& Out,
+	const std::function<bool()>& ShouldStop) const
 {
 	constexpr uint32 kLongestLine = 24000u;   // of a command: Windows takes 32,767 characters
 	constexpr uint32 kIdLen = 40u;            // at least
@@ -796,12 +798,12 @@ void CGitVcsProvider::CompareWithStash (
 				length += Arguments[end].Len() + 3u;
 			}
 			const uint64 passedMs = GetElapsedMs(GetWallClockMs(), beganMs);
-			if (passedMs >= kCompareMs)
+			if (passedMs >= kCompareMs || (ShouldStop && ShouldStop()))
 			{
 				return;
 			}
 			const platform::SToolProcessResult run =
-				RunGitIn(WorkingDir, std::move(line), false, static_cast<uint32>(kCompareMs - passedMs));
+				RunGitIn(WorkingDir, std::move(line), ShouldStop, static_cast<uint32>(kCompareMs - passedMs));
 			Handle(first, AsText(run.Stdout));
 			first = end;
 		}
@@ -895,7 +897,23 @@ void CGitVcsProvider::CompareWithStash (
 SVcsResult CGitVcsProvider::FindPutAway (
 	std::span<const VcsMissing_D> Files,
 	std::chrono::system_clock::time_point Since,
-	std::vector<bool>& Out)
+	std::vector<bool>& Out,
+	const std::function<bool()>& ShouldStop)
+{
+	SVcsResult result = FindInStashes(Files, Since, Out, ShouldStop);
+	if (ShouldStop && ShouldStop())
+	{
+		Out.assign(Files.size(), false);
+		return { EVcsError::Failed, "nobody waits for the answer any more" };
+	}
+	return result;
+}
+
+SVcsResult CGitVcsProvider::FindInStashes (
+	std::span<const VcsMissing_D> Files,
+	std::chrono::system_clock::time_point Since,
+	std::vector<bool>& Out,
+	const std::function<bool()>& ShouldStop)
 {
 	Out.assign(Files.size(), false);
 	if (Files.empty())
@@ -914,7 +932,7 @@ SVcsResult CGitVcsProvider::FindPutAway (
 		paths.push_back(file.File);
 	}
 	const SVcsResult nested = AskNested(
-		paths, ListIndexGitlinks(), own, [&] (CGitVcsProvider& Nested, std::span<const size_t> Below)
+		paths, ListIndexGitlinks(ShouldStop), own, [&] (CGitVcsProvider& Nested, std::span<const size_t> Below)
 	{
 		std::vector<VcsMissing_D> files;
 		for (const size_t file : Below)
@@ -922,7 +940,7 @@ SVcsResult CGitVcsProvider::FindPutAway (
 			files.push_back(Files[file]);
 		}
 		std::vector<bool> found;
-		const SVcsResult result = Nested.FindPutAway(files, Since, found);
+		const SVcsResult result = Nested.FindPutAway(files, Since, found, ShouldStop);
 		for (size_t one = 0u; one < Below.size() && one < found.size(); ++one)
 		{
 			Out[Below[one]] = found[one];
@@ -934,14 +952,14 @@ SVcsResult CGitVcsProvider::FindPutAway (
 		return nested;
 	}
 
-	const platform::SToolProcessResult any = RunGit({ "rev-parse", "--verify", "-q", "refs/stash" });
+	const platform::SToolProcessResult any = RunGit({ "rev-parse", "--verify", "-q", "refs/stash" }, ShouldStop);
 	if (any.bStarted && !any.bTimedOut && any.ExitCode == 1)
 	{
 		return {};
 	}
 	// "<commit> <time> <HEAD> <index> [<untracked files>]", the newest first.
 	const platform::SToolProcessResult listed =
-		RunGit({ "log", "-g", "-n", "20", "--format=%H %ct %P", "refs/stash", "--" });
+		RunGit({ "log", "-g", "-n", "20", "--format=%H %ct %P", "refs/stash", "--" }, ShouldStop);
 	if (!listed.bStarted || listed.bTimedOut || listed.ExitCode != 0)
 	{
 		return MakeFailure("log -g refs/stash", listed);
@@ -968,7 +986,7 @@ SVcsResult CGitVcsProvider::FindPutAway (
 		}
 		// ":<mode> <mode> <id> <id> <status>\0<name>\0", names from the top level. The tree has every file that git knows.
 		const platform::SToolProcessResult known =
-			RunGit({ "diff-tree", "-r", "-z", FString(words[2]), FString(words[0]) });
+			RunGit({ "diff-tree", "-r", "-z", FString(words[2]), FString(words[0]) }, ShouldStop);
 		if (!known.bStarted || known.bTimedOut || known.ExitCode != 0)
 		{
 			return MakeFailure("diff-tree", known);
@@ -989,7 +1007,8 @@ SVcsResult CGitVcsProvider::FindPutAway (
 			continue;
 		}
 		// "<mode> blob <id>\t<name>\0"
-		const platform::SToolProcessResult files = RunGit({ "ls-tree", "-r", "-z", "--full-tree", FString(words[4]) });
+		const platform::SToolProcessResult files =
+			RunGit({ "ls-tree", "-r", "-z", "--full-tree", FString(words[4]) }, ShouldStop);
 		if (!files.bStarted || files.bTimedOut || files.ExitCode != 0)
 		{
 			return MakeFailure("ls-tree", files);
@@ -1025,7 +1044,7 @@ SVcsResult CGitVcsProvider::FindPutAway (
 			candidates.push_back({ file, std::move(name), std::move(ids) });
 		}
 	}
-	CompareWithStash(Files, std::move(candidates), Out);
+	CompareWithStash(Files, std::move(candidates), Out, ShouldStop);
 	return {};
 }
 
@@ -1119,7 +1138,7 @@ SVcsResult CGitVcsProvider::StatusOf (std::span<const FString> Files, std::vecto
 			"status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignored",
 			"--ignore-submodules=none", "--", "."
 		},
-		true);
+		&jobs::CWorkerPool::IsCancelled);
 	if (!run.bStarted || run.bTimedOut || run.ExitCode != 0)
 	{
 		return MakeFailure("status", run);
@@ -1277,15 +1296,17 @@ std::filesystem::path CGitVcsProvider::GetWorkingDir () const
 	return WorkingDirWhileMissing.empty() || IsDirectory(MountRoot) ? MountRoot : WorkingDirWhileMissing;
 }
 
-platform::SToolProcessResult CGitVcsProvider::RunGit (std::vector<FString> Arguments, bool bStopsWithTask) const
+platform::SToolProcessResult CGitVcsProvider::RunGit (
+	std::vector<FString> Arguments,
+	const std::function<bool()>& ShouldStop) const
 {
-	return RunGitIn(GetWorkingDir(), std::move(Arguments), bStopsWithTask);
+	return RunGitIn(GetWorkingDir(), std::move(Arguments), ShouldStop);
 }
 
 platform::SToolProcessResult CGitVcsProvider::RunGitIn (
 	const std::filesystem::path& WorkingDir,
 	std::vector<FString> Arguments,
-	bool bStopsWithTask,
+	const std::function<bool()>& ShouldStop,
 	uint32 TimeoutMs) const
 {
 	// --no-optional-locks: a look at the tree never takes index.lock, so FRT never makes git, or its own IsBusy, see a lock.
@@ -1300,10 +1321,7 @@ platform::SToolProcessResult CGitVcsProvider::RunGitIn (
 	desc.WorkingDir = WorkingDir;
 	desc.TimeoutMs = TimeoutMs;
 	desc.UnsetEnvironment = UnsetEnvironment;
-	if (bStopsWithTask)
-	{
-		desc.ShouldStop = &jobs::CWorkerPool::IsCancelled;
-	}
+	desc.ShouldStop = ShouldStop;
 	return platform::RunToolProcess(desc);
 }
 

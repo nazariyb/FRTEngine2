@@ -1159,6 +1159,7 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 	};
 	if (FString why = bReplay && !Plan.bLooked ? watch.PutBackOfEarlierRun(Plan.Done) : FString(); !why.IsEmpty())
 	{
+		Report.bStoppedByVcs = watch.WasCutShort();
 		return Failure(std::move(why));
 	}
 	watch.Begin(bReplay);
@@ -1284,7 +1285,7 @@ namespace
  */
 SVcsResult CAssetWriter::StopForVcs (SPlan& Plan, bool bReplay, bool bMayWait, SAssetWriteReport& Report)
 {
-	const OpWatch_T& watch = *Plan.Watch;
+	OpWatch_T& watch = *Plan.Watch;
 	const IVcsProvider* const provider = watch.GetStoppedBy();
 	const FStringView name = provider != nullptr ? provider->GetName() : FStringView("The version control system");
 	Report.WaitedMs = watch.GetWaitedMs();
@@ -1304,6 +1305,10 @@ SVcsResult CAssetWriter::StopForVcs (SPlan& Plan, bool bReplay, bool bMayWait, S
 		std::vector<size_t> putAway = watch.GetPutAway();
 		std::vector<size_t> gone = watch.GetGone();
 		watch.AddTakenSources(putAway, gone);
+		if (watch.WasCutShort())
+		{
+			return Failure("this process ends");
+		}
 		Report.PutBack = ListFiles(Plan.Entry.Op, watch, watch.GetPutBack());
 		Report.PutAway = ListFiles(Plan.Entry.Op, watch, putAway);
 		Report.Gone = ListFiles(Plan.Entry.Op, watch, gone);
@@ -1338,6 +1343,11 @@ void CAssetWriter::HoldAgain (const SAssetOp& Op, const FString& Reason, bool bL
 	(void)ReadOpJournal(Journal.GetPath(), contents);   // with what that run has done
 	OpWatch_T watch(ListWatched(Op), GetUndoFolder(Desc.OwnerRoot, Op.Id), Desc.bEndsWaits);
 	watch.FindLost(contents.Done);
+	OutReport.bAsksPerson = true;
+	if (watch.WasCutShort())
+	{
+		return;   // the journal keeps the reason that it has
+	}
 	VcsStop_D stop;
 	stop.Reason = Reason;
 	stop.Done = watch.FindDone();
@@ -2379,6 +2389,10 @@ bool CAssetWriter::FinishLogged (
 	{
 		OpWatch_T watch(ListWatched(entry.Op), GetUndoFolder(Desc.OwnerRoot, entry.Op.Id), Desc.bEndsWaits);
 		watch.FindLost(contents.Done);
+		if (watch.WasCutShort())
+		{
+			return wait("this process ends");
+		}
 		if (const std::vector<size_t>& stashed = watch.GetPutAway(); !stashed.empty())
 		{
 			OutReport.PutAway = ListFiles(entry.Op, watch, stashed);

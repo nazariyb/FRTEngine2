@@ -184,8 +184,13 @@ public:
 	virtual SVcsResult FindPutAway (
 		std::span<const VcsMissing_D> Files,
 		std::chrono::system_clock::time_point,
-		std::vector<bool>& Out) override
+		std::vector<bool>& Out,
+		const std::function<bool()>& ShouldStop) override
 	{
+		if (OnAsk)
+		{
+			OnAsk(ShouldStop);
+		}
 		Out.clear();
 		for (const VcsMissing_D& file : Files)
 		{
@@ -218,10 +223,11 @@ public:
 	using Clock_T = std::chrono::steady_clock;
 
 	std::filesystem::path Bin;
-	std::function<void(size_t)> OnFile;    // before the file with this number in its batch
-	std::function<void(size_t)> OnReady;   // the same, once the writer has looked and lets it go
-	std::set<FString> PutAway;             // absolute
-	std::set<FString> Committed;           // the same, of files that are as the last commit has them
+	std::function<void(size_t)> OnFile;                                   // before the file with this number in its batch
+	std::function<void(size_t)> OnReady;                                  // the same, once the writer has looked and lets it go
+	std::function<void(const std::function<bool()>& ShouldStop)> OnAsk;   // when somebody asks what was put away
+	std::set<FString> PutAway;                                            // absolute
+	std::set<FString> Committed;                                          // the same, of files that are as the last commit has them
 	uint32 PatienceMs = 20000u;
 	// Not 0: beside all that a program asks the system for its status again and again, so often after the last answer.
 	uint32 PollEveryMs = 0u;
@@ -356,6 +362,7 @@ protected:
 		Provider.OnFile = nullptr;
 		Provider.OnReady = nullptr;
 		Provider.OnLook = nullptr;
+		Provider.OnAsk = nullptr;
 		Provider.PutAway.clear();
 		Provider.Committed.clear();
 		Provider.Write(VcsActivity_E::Quiet);
@@ -1734,6 +1741,84 @@ TEST_F(OpWatchTest_T, AProcessThatEndsKeepsTheLastNameOfAFileOnItsWayBack)
 	FString error;
 	EXPECT_TRUE(Tree->Writer->RollForward(&error)) << error.CStr();
 	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+}
+
+// To compare files with a stash takes a while. Nobody waits for that who closes the editor, and what was not compared is
+// neither put back, since the stash may have it, nor told as gone: the next start looks again.
+TEST_F(OpWatchTest_T, WhoClosesTheEditorDoesNotWaitForTheStashToBeCompared)
+{
+	enum class Asked_E : uint8
+	{
+		ByTheRun,
+		ByAbandon,
+		ByRetry,
+		Count
+	};
+	for (uint8 asked = 0u; asked < static_cast<uint8>(Asked_E::Count); ++asked)
+	{
+		SCOPED_TRACE(asked);
+		SetBack();
+		std::atomic<bool> bCloses = false;
+		Tree->Writer = Tree->MakeWriter(true, &Provider, nullptr, &bCloses);
+		std::chrono::milliseconds waited(0);
+		uint32 questions = 0u;
+		const auto compare = [&] (const std::function<bool()>& ShouldStop)
+		{
+			++questions;
+			bCloses = true;
+			const auto began = PlayedProvider_T::Clock_T::now();
+			(void)test::WaitUntil([&] { return ShouldStop && ShouldStop(); }, std::chrono::seconds(3));
+			waited += std::chrono::duration_cast<std::chrono::milliseconds>(PlayedProvider_T::Clock_T::now() - began);
+		};
+		const auto take = [&]
+		{
+			Take("BulkA", 1u, false);
+			Take("BulkA", 2u, false);
+		};
+		SOpJournalEntry left;
+		FString error;
+		if (static_cast<Asked_E>(asked) == Asked_E::ByTheRun)
+		{
+			Provider.OnAsk = compare;
+			Provider.OnFile = [&] (size_t File)
+			{
+				if (File == 4u)
+				{
+					Provider.Play(VcsActivity_E::Rewriting, 5u, take);
+				}
+			};
+			EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+			EXPECT_TRUE(Report.bLeftUnfinished);
+			EXPECT_FALSE(Report.bAsksPerson) << "nobody knows yet what there is to decide";
+		}
+		else
+		{
+			Tree->Writer->SetStopAfterStepForTest(4u);
+			EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+			Tree->Writer = Tree->MakeWriter(true, &Provider, nullptr, &bCloses);
+			take();
+			Provider.OnAsk = compare;
+			EXPECT_FALSE(
+				static_cast<Asked_E>(asked) == Asked_E::ByRetry
+					? Tree->Writer->RollForward(Report, &error)
+					: Tree->Writer->Abandon(left, Report, &error));
+			EXPECT_EQ(error, "this process ends");
+		}
+		EXPECT_EQ(questions, 1u);
+		EXPECT_LT(waited, std::chrono::milliseconds(500));
+		EXPECT_STREQ(Where().CStr(), "N--NOOOO");
+		ASSERT_TRUE(Tree->Writer->GetUnfinished().has_value());
+
+		Provider.OnAsk = nullptr;
+		Provider.OnFile = nullptr;
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+		EXPECT_EQ(
+			Tree->Writer->GetWhyItWaits(),
+			"files that it had moved are gone, and \"Retry\" and \"Abandon\" both bring back those that are nowhere else");
+		SAssetWriteReport ended;
+		EXPECT_TRUE(Tree->Writer->Abandon(left, ended, &error)) << error.CStr();
+		EXPECT_STREQ(Where().CStr(), "NNNNOOOO");
+	}
 }
 
 // A command that is at work when a person ends the operation has listed the files already, and takes them away later.

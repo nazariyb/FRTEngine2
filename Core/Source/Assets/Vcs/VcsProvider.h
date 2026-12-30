@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -165,13 +166,16 @@ public:
 	[[nodiscard]] virtual uint32 GetPatienceMs () const { return 30000u; }
 
 	// Which of Files the VCS has put away since then and can bring back (Git: into a stash). One that has a LastName counts
-	// only when the VCS has the very bytes that are there. On a worker: it asks the VCS.
+	// only when the VCS has the very bytes that are there. On a worker: it asks the VCS. Once ShouldStop says so, which is
+	// asked on this thread, it comes back at once with an error, and Out has none of them.
 	virtual SVcsResult FindPutAway (
 		std::span<const VcsMissing_D> Files,
 		std::chrono::system_clock::time_point Since,
-		std::vector<bool>& Out)
+		std::vector<bool>& Out,
+		const std::function<bool()>& ShouldStop = {})
 	{
 		(void)Since;
+		(void)ShouldStop;
 		Out.assign(Files.size(), false);
 		return {};
 	}

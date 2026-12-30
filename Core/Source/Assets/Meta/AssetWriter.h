@@ -124,8 +124,8 @@ struct SAssetWriterDesc
 	std::filesystem::path OwnerRoot;
 	std::vector<std::pair<MountId, IVcsProvider*>> Providers;   // as SLifecycleDesc's; absent or null: None
 	bool bHoldsLock = false;                                    // false: every op is refused
-	// Set: once it is true, no op waits for a command of its VCS any more. One that would have to stays in the journal as it
-	// is, for the next start to go on with.
+	// Set: once it is true, no op waits for a command of its VCS any more, nor for the VCS to tell what it has put away. One
+	// that would have to stays in the journal as it is, for the next start to go on with.
 	const std::atomic<bool>* bEndsWaits = nullptr;
 };
 

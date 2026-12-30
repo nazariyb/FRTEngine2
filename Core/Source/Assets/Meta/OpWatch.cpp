@@ -364,14 +364,14 @@ FString OpWatch_T::BringBackAtRest (bool bEnds)
 			{
 				continue;
 			}
-			if (!bEnds)
-			{
-				return DescribeStillChanging(
-					seen.Provider->GetName(), stop == WatchStop_E::Waited ? FindLeftLock(seen) : FString());
-			}
 			if (stop == WatchStop_E::Cancelled)
 			{
+				bCutShort = true;
 				return "this process ends";
+			}
+			if (!bEnds)
+			{
+				return DescribeStillChanging(seen.Provider->GetName(), FindLeftLock(seen));
 			}
 			if (seen.Provider->Look().Activity == VcsActivity_E::Rewriting)
 			{
@@ -393,6 +393,10 @@ FString OpWatch_T::BringBackAtRest (bool bEnds)
 			}
 		}
 		const size_t count = BringBack(missing);
+		if (bCutShort)
+		{
+			return "this process ends";
+		}
 		if (!WhyNotBack.IsEmpty())
 		{
 			return WhyNotBack;
@@ -988,6 +992,11 @@ void OpWatch_T::PutBackLost (Seen_D& Seen, uint64 BeganMs, bool bAtRest)
 			lost.push_back(index);
 		}
 		const size_t count = BringBack(lost);
+		if (bCutShort)
+		{
+			Stopped = WatchStop_E::Cancelled;
+			return;
+		}
 		Seen.Rest.Restart();
 		const VcsLook_D look = Seen.Rest.Look();
 		bCameToRest = bAtRest && look.Activity != VcsActivity_E::Rewriting
@@ -1002,7 +1011,18 @@ void OpWatch_T::PutBackLost (Seen_D& Seen, uint64 BeganMs, bool bAtRest)
 	}
 }
 
-std::vector<size_t> OpWatch_T::FindPutAway (const std::vector<size_t>& Lost) const
+SVcsResult OpWatch_T::AskPutAway (
+	IVcsProvider& Provider,
+	const std::vector<VcsMissing_D>& Files,
+	std::vector<bool>& Out)
+{
+	SVcsResult result = Provider.FindPutAway(Files, Since, Out, [this] { return IsEnding(); });
+	bCutShort = bCutShort || (!Files.empty() && IsEnding());
+	Out.resize(Files.size(), false);
+	return result;
+}
+
+std::vector<size_t> OpWatch_T::FindPutAway (const std::vector<size_t>& Lost)
 {
 	std::vector<size_t> putAway;
 	for (size_t begin = 0u; begin < Lost.size();)
@@ -1024,14 +1044,17 @@ std::vector<size_t> OpWatch_T::FindPutAway (const std::vector<size_t>& Lost) con
 			files.push_back(std::move(file));
 		}
 		std::vector<bool> held;
-		const SVcsResult asked = provider->FindPutAway(files, Since, held);
+		const SVcsResult asked = AskPutAway(*provider, files, held);
+		if (bCutShort)
+		{
+			return {};
+		}
 		if (asked.Error != EVcsError::None)
 		{
 			// All of them then: one that is there twice is in the way of getting it from the VCS, and one that is nowhere is lost.
 			log::Warning(
 				log::Assets, "{} does not say which files it has put away: {}", provider->GetName(), asked.Message);
 		}
-		held.resize(files.size(), false);
 		for (size_t at = begin; at < end; ++at)
 		{
 			const size_t file = 2u * (at - begin);
@@ -1051,6 +1074,10 @@ size_t OpWatch_T::BringBack (const std::vector<size_t>& Lost)
 	PutAway = FindPutAway(Lost);
 	Gone.clear();
 	WhyNotBack = FString();
+	if (bCutShort)
+	{
+		return 0u;
+	}
 	for (const size_t lost : Lost)
 	{
 		// In the order of the steps: an asset has its place by now when the turn of its meta comes.
@@ -1109,7 +1136,7 @@ std::vector<bool> OpWatch_T::FindDone () const
 	return done;
 }
 
-void OpWatch_T::AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<size_t>& InOutGone) const
+void OpWatch_T::AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<size_t>& InOutGone)
 {
 	for (const Seen_D& seen : Providers)
 	{
@@ -1126,8 +1153,7 @@ void OpWatch_T::AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<
 			}
 		}
 		std::vector<bool> held;
-		(void)seen.Provider->FindPutAway(files, Since, held);   // that it does not say was told of with those that were moved
-		held.resize(files.size(), false);
+		(void)AskPutAway(*seen.Provider, files, held);   // that it does not say was told of with those that were moved
 		for (size_t at = 0u; at < taken.size(); ++at)
 		{
 			(held[at] ? InOutPutAway : InOutGone).push_back(taken[at]);
