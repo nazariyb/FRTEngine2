@@ -570,9 +570,9 @@ bool DrawMenus (std::vector<DialogMenu_D>& Menus)
 	return first;
 }
 
-// From the right edge. bFocusAnew: into a window that is there already, whose focus was nowhere. The place of the one that was
-// pressed, or Buttons.size().
-uint32 DrawButtons (const EditorDialog_D& Dialog, bool bFocusFirst, bool bFocusAnew)
+// From the right edge. bFocus: the one that is pressed first gets the keyboard now. The place of the one that was pressed, or
+// Buttons.size().
+uint32 DrawButtons (const EditorDialog_D& Dialog, bool bFocus)
 {
 	const uint32 count = static_cast<uint32>(Dialog.Buttons.size());
 	uint32 pressed = count;
@@ -592,7 +592,6 @@ uint32 DrawButtons (const EditorDialog_D& Dialog, bool bFocusFirst, bool bFocusA
 		ImGui::SameLine();
 	}
 	ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), right - width));
-	ImGui::PushItemFlag(ImGuiItemFlags_NoNav | ImGuiItemFlags_NoTabStop, Dialog.bWaits);
 	for (uint32 i = 0u; i < count; ++i)
 	{
 		const DialogButton_D& button = Dialog.Buttons[i];
@@ -612,20 +611,19 @@ uint32 DrawButtons (const EditorDialog_D& Dialog, bool bFocusFirst, bool bFocusA
 		{
 			ImGui::SetTooltip("%s", refusal.CStr());
 		}
-		if (i == focused && !Dialog.bWaits && (bFocusFirst || bFocusAnew))
+		if (i == focused && bFocus)
 		{
-			if (bFocusAnew)
+			if (ImGui::IsWindowAppearing())
 			{
-				ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+				ImGui::SetItemDefaultFocus();
 			}
 			else
 			{
-				ImGui::SetItemDefaultFocus();
+				ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
 			}
 			ImGui::SetNavCursorVisible(true);   // Enter presses it: it has to be seen which one that is
 		}
 	}
-	ImGui::PopItemFlag();
 	return pressed;
 }
 }
@@ -755,6 +753,13 @@ uint32 DialogQueue_T::DrawDialog (Question_D& Question, const ui::AssetPickerHos
 	// Esc is the field's first that is being edited, and the one's that is open over the dialog.
 	const bool bEscapes =
 		!Question.bCovered && !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+	// A key that is pressed before anything can be answered was meant for the question: nothing in the dialog has the keyboard
+	// until then. What somebody does in it with the mouse meanwhile is not taken out of his hands.
+	Question.bAwaitsReady = Question.bAwaitsReady || ImGui::IsWindowAppearing();
+	const bool bFocuses = Question.bAwaitsReady && !dialog.bWaits && !dialog.bBusy
+		&& (ImGui::IsWindowAppearing() || (!Question.bCovered && !ImGui::IsAnyItemActive()));
+	Question.bAwaitsReady = Question.bAwaitsReady && !bFocuses;
+	ImGui::PushItemFlag(ImGuiItemFlags_NoNav | ImGuiItemFlags_NoTabStop, Question.bAwaitsReady);
 	std::vector<float> heights;
 	if (!dialog.Lines.empty())
 	{
@@ -824,8 +829,8 @@ uint32 DialogQueue_T::DrawDialog (Question_D& Question, const ui::AssetPickerHos
 		DrawRefusal(refusal);
 	}
 	ImGui::Separator();
-	const bool bWaited = std::exchange(Question.bWaited, dialog.bWaits);
-	uint32 pressed = DrawButtons(dialog, ImGui::IsWindowAppearing(), bWaited && !dialog.bWaits);
+	uint32 pressed = DrawButtons(dialog, bFocuses);
+	ImGui::PopItemFlag();
 	if (pressed == none && (named & 2u) != 0u && !bChanged && GetFirstButton(dialog) + 1u < none)
 	{
 		pressed = GetFirstButton(dialog);

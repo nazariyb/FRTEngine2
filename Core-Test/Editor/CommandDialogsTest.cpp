@@ -1563,6 +1563,56 @@ TEST(CommandDialogsTest, WhatIsPressedBeforeThePlanIsThereAnswersNothing)
 	EXPECT_EQ(world.Submitted.size(), 1u);
 }
 
+// The registry moves on while a plan is made, most of all where one takes long: then the question is there, and is planned once
+// more before anybody can answer it. The keyboard waits for that plan too, and does not go to Cancel, the one button that can be
+// pressed meanwhile. (Fails when the question that comes gets the keyboard at once.)
+TEST(CommandDialogsTest, AQuestionThatIsPlannedOnceMoreGetsTheKeyboardAfterThat)
+{
+	FRT_TEST_MEMORY_POOL();
+	// Whether a dialog said before that the plan is being made.
+	for (const bool bWaits : { true, false })
+	{
+		SCOPED_TRACE(bWaits);
+		CommandWorld_T world;
+		world.Plan = [&world] (const SAssetCommand&)
+		{
+			AssetCommandPlan_D plan;
+			plan.Uses = { world.MakeUse("/Project/Models/Crate.gltf", "images[1]", AssetUseKind_E::Path) };
+			return plan;
+		};
+		world.bHoldPlans = true;
+		SAssetCommand rename = world.Make(Move, { kBrick });
+		rename.Items[0].To = "/Project/Images/Стіна.png";
+		world.Dialogs.Open(rename);
+		world.Step(bWaits ? 65u : 5u);
+		EXPECT_EQ(world.GetShown() != nullptr, bWaits);
+		SRegistryDelta delta;
+		registry_test::AddTexture(delta, "/Project/Images/Новий.png");
+		world.Store.Commit(std::move(delta));
+		world.bHoldPlans = false;
+		world.Step();
+		world.bHoldPlans = true;
+		world.Step(3u);
+		ASSERT_NE(world.GetShown(), nullptr);
+		EXPECT_FALSE(world.GetShown()->bWaits);
+		EXPECT_TRUE(world.GetShown()->bBusy);
+		EXPECT_EQ(world.Requested.size(), 2u);
+		for (const ImGuiKey key : { ImGuiKey_Enter, ImGuiKey_Space })
+		{
+			world.PressKey(key);
+			ASSERT_TRUE(world.Dialogs.IsWorking()) << ImGui::GetKeyName(key);
+		}
+		world.bHoldPlans = false;
+		world.Step(3u);
+		ASSERT_NE(world.GetShown(), nullptr);
+		EXPECT_EQ(ButtonsOf(*world.GetShown()), (Names_T { "Rename anyway", "Cancel" }));
+		EXPECT_TRUE(world.Submitted.empty());
+		world.PressKey(ImGuiKey_Enter);
+		ASSERT_EQ(world.Submitted.size(), 1u) << "its usual button has the keyboard";
+		EXPECT_EQ(world.Submitted[0], rename);
+	}
+}
+
 // What the plan goes on without is not done, so nothing counts or names it: the note alone says why.
 TEST(CommandDialogsTest, WhatIsLeftOutIsNotCounted)
 {
