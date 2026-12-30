@@ -104,6 +104,25 @@ int32 ResolveOwnFiles (
 	return ExitSuccess;
 }
 
+// Whether Path names something: a file or a folder that is on the disk or that the registry knows, a file that is gone and
+// whose meta is there still, a part of an asset. An asset that was at Path once and is somewhere else is not there.
+bool IsAnythingAt (const SRegistryRun& Run, const FString& Path)
+{
+	const assets::CRegistryView& view = Run.View();
+	const auto isFile = [&] (const FString& MountPath)
+	{
+		const std::optional<std::filesystem::path> path = Run.Mounts->FromMountPath(MountPath);
+		return view.FindFile(MountPath).has_value() || (path.has_value() && platform::Stat(*path).has_value());
+	};
+	if (isFile(Path) || view.FindFolder(Path).has_value() || isFile(assets::GetMetaPath(Path)))
+	{
+		return true;
+	}
+	const std::optional<assets::SRecordId> record = view.FindByPath(Path);
+	assets::SAssetData data;
+	return record.has_value() && view.GetRecord(*record, data) && data.MountPath.FoldCase() == Path.FoldCase();
+}
+
 /**
  * validate --staged: what a commit stages outside every mount's content, which the mounts' providers (rooted at the content
  * directories) never list - each own mount's rule file (Config/Assets.yml, the engine's Core/Config/Assets.yml) and its
@@ -492,6 +511,14 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 	if (const int32 result = ResolveOwnFiles(Context, Verb, run, paths); result != ExitSuccess)
 	{
 		return result;
+	}
+	// A run that is limited to nothing finds nothing, and a mistyped path would pass every check for ever.
+	for (const FString& path : paths)
+	{
+		if (!IsAnythingAt(run, path))
+		{
+			return Context.Fail(ExitUsage, FString::Format("{}: there is no {}", Verb, ToDisplayText(path)));
+		}
 	}
 	std::vector<FString> stagedRuleMounts;
 	std::vector<FString> stagedMigrationRoots;

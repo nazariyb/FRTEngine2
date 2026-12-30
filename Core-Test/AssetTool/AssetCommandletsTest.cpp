@@ -395,6 +395,42 @@ TEST_F(AssetCommandletsTest_T, WhatIsLeftOutIsNotReportedAsDone)
 	EXPECT_FALSE(whole.Output.Contains("leftOut")) << whole.Output.CStr();
 }
 
+// A path that leads to nothing is a mistake of whoever typed it, not a clean project: a job that checks one folder would be green
+// for ever after that folder is renamed. A file that is gone and whose meta is there still is something, and so is what is typed
+// in another case. (Fails when the run is limited to nothing and finds nothing.)
+TEST_F(AssetCommandletsTest_T, APathThatLeadsToNothingIsRefused)
+{
+	const std::map<FString, FString> before = ReadContent();
+	for (const char* const verb : { "validate", "fix", "new-meta", "refs", "referencers", "explain" })
+	{
+		SCOPED_TRACE(verb);
+		const test::SProcessResult nowhere = Run({ verb, "/Project/Нема" });
+		EXPECT_NE(nowhere.ExitCode, 0) << nowhere.Output.CStr() << nowhere.Errors.CStr();
+		EXPECT_FALSE(nowhere.Output.Contains("0 error(s)")) << nowhere.Output.CStr();
+	}
+	for (const char* const verb : { "validate", "fix" })
+	{
+		SCOPED_TRACE(verb);
+		const test::SProcessResult nowhere = Run({ verb, "/Project/Дані/Камінь.bin", "/Project/Дані/Нема.bin" });
+		EXPECT_EQ(nowhere.ExitCode, 2) << nowhere.Output.CStr() << nowhere.Errors.CStr();
+		EXPECT_TRUE(
+			nowhere.Errors.Contains(FString::Format("{}: there is no /Project/Дані/Нема.bin", FStringView(verb))))
+			<< nowhere.Errors.CStr();
+		const test::SProcessResult there = Run({ verb, "/project/ДАНІ/камінь.BIN", "Content/дані" });
+		EXPECT_EQ(there.ExitCode, 0) << there.Output.CStr() << there.Errors.CStr();
+	}
+	EXPECT_EQ(ReadContent(), before);
+
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(GetContent() / FStringView("Дані/Пісок.bin").ToPath(), ec));
+	for (const char* const path : { "/Project/Дані/Пісок.bin", "/Project/Дані/Пісок.bin.meta" })
+	{
+		const test::SProcessResult gone = Run({ "validate", path });
+		EXPECT_EQ(gone.ExitCode, 0) << gone.Output.CStr() << gone.Errors.CStr();
+		EXPECT_TRUE(gone.Output.Contains("META002")) << path << ": " << gone.Output.CStr();
+	}
+}
+
 // A model whose buffer is gone does not build: validate says so on the model, with the file's path, and status counts it.
 TEST_F(AssetCommandletsTest_T, ValidateNamesTheFileThatAModelNeedsAndThatIsGone)
 {
