@@ -541,6 +541,7 @@ void AssetBrowser_T::TryFor (
 	constexpr FStringView kDots = "...";
 	const FStringView label = GetActionLabel(Action);
 	Say(FString::Format("{}: {}", label.EndsWith(kDots) ? label.Left(label.Len() - kDots.Len()) : label, reason), true);
+	Notice.Selected = !verdict.bShown ? std::optional(Host.Selection.GetRevision()) : std::nullopt;
 	if (!For.Touched.IsEmpty() && reason == For.Touched)
 	{
 		const auto touched = std::ranges::find_if(For.Entries, [&Host] (const assets::SelectionEntry_D& Entry)
@@ -1148,6 +1149,10 @@ void AssetBrowser_T::Draw (const AssetBrowserHost_H& Host)
 		ImGui::SameLine();
 	}
 	DrawAssetPane(Host, height, bOnlyList);
+	if (Notice.Selected.has_value() && Notice.Selected != Host.Selection.GetRevision())
+	{
+		Notice = {};   // it was about what was selected, or that nothing was
+	}
 	DrawStatus(Host, bOnlyList);
 	bButtonPressed = WasItemPressedByKey() && !Tree.IsPaneFocused() && !Pane.IsItemFocused();
 	NameField.EndFrame();

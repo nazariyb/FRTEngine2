@@ -31,6 +31,22 @@ namespace
 	const std::optional<FStringView> source = GetMetaSource(Path);
 	return source.has_value() ? *source : Path;
 }
+
+// The asset that Message, why Op failed, names a file of; one that names none is about the first.
+[[nodiscard]] FStringView FindSubject (const SAssetOp& Op, FStringView Message)
+{
+	for (const SAssetOpStep& step : Op.Steps)
+	{
+		for (const FString* path : { &step.Path, &step.ToPath })
+		{
+			if (!path->IsEmpty() && Message.Contains(FString::Format("'{}'", ToDisplayText(*path))))
+			{
+				return GetSubjectAsset(*path);
+			}
+		}
+	}
+	return Op.Steps.empty() ? FStringView() : GetSubjectAsset(Op.Steps.front().Path);
+}
 }
 
 
@@ -205,12 +221,8 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op, bool bKeepsUn
 	}
 	else
 	{
-		// What the version control system did, and that an earlier operation waits, is said in full there.
-		const bool bWaits = !result.Report.bLeftUnfinished && !result.Report.WhyUnfinished.IsEmpty();
-		FString message = result.Report.bStoppedByVcs || bWaits
-			? result.Vcs.Message
-			: FString::Format("'{}' failed: {}", result.Op.Verb, result.Vcs.Message);
-		result.Problems.push_back(MakeProblem(Writer, ESeverity::Error, 0u, subject, message + left));
+		result.Problems.push_back(MakeProblem(
+			Writer, ESeverity::Error, 0u, FindSubject(result.Op, result.Vcs.Message), result.Vcs.Message + left));
 	}
 	return result;
 }

@@ -1960,11 +1960,15 @@ TEST(AssetBrowserTest, AKeyThatDoesNothingSaysWhy)
 	world.MoveTo(ImVec2(900.0f, 600.0f));
 	world.Do(BrowserAction_E::Delete);
 	EXPECT_EQ(world.Browser.GetNotice(), "Delete: nothing is selected here");
+	world.Run(1000u);
+	EXPECT_EQ(world.Browser.GetNotice(), "Delete: nothing is selected here") << "it is true still";
 	world.Selection.Select({ world.At(kRock2) });
 	world.Run(3u);
+	EXPECT_EQ(world.Browser.GetNotice(), "") << "something is selected";
 	world.Do(BrowserAction_E::Rename);
 	EXPECT_EQ(world.Browser.GetNotice(), "Rename: what is selected is not shown here");
 	world.ClickOn(world.TileAt("/Project/Models/Old"));
+	EXPECT_EQ(world.Browser.GetNotice(), "") << "and it is shown";
 	world.Do(BrowserAction_E::CopyCppReference);
 	EXPECT_EQ(world.Browser.GetNotice(), "Copy C++ reference (with GUID): not for what is selected");
 	EXPECT_TRUE(world.Commands.empty());

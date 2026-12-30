@@ -151,6 +151,7 @@ private:
 		uint64 After = 0u;         // of a refusal: the last ticket that was given before it
 		// Of a refusal because a command was at work on this entry: when none is any more, the notice goes.
 		std::optional<assets::SelectionEntry_D> Waits;
+		std::optional<uint64> Selected;   // of a refusal because of what was selected: the selection's revision then
 	};
 
 

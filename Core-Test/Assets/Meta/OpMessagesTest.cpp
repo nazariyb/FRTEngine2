@@ -5,6 +5,7 @@
 #include "BuildConfig.h"
 
 #if FRT_WITH_DEV_TOOLS
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -22,6 +23,7 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Platform/FileSystem.h"
+#include "Platform/Timestamp.h"
 
 #include <Windows.h>
 
@@ -133,12 +135,14 @@ TEST(OpMessagesTest, WhatTheVersionControlSystemStoppedSaysWhereTheFilesAreAndWh
 	EXPECT_TRUE(ListUnfinishedOperations(*world.Registry->GetRepairs()).empty());
 }
 
-// "Cannot be read" sends a person to look for a fault of the file or of the drive. Windows knows that it is open elsewhere.
+// "Cannot be read" sends a person to look for a fault of the file or of the drive. Windows knows that it is open elsewhere,
+// also of one that everybody may read (as most programs open a picture), and the reason is said once, without its number.
 TEST(OpMessagesTest, AFileThatAnotherProgramHoldsIsNotOneThatCannotBeRead)
 {
-	for (const bool bSaved : { true, false })
+	for (const auto& [bSaved, shares] : { std::pair(true, 0u), std::pair(false, 0u), std::pair(false, 1u) })
 	{
 		SCOPED_TRACE(bSaved ? "saved since the registry read it" : "as the registry read it");
+		SCOPED_TRACE(shares != 0u ? "others may read it" : "nobody may read it");
 		FileWorld_T world("Тримає");
 		world.WriteProject();
 		world.Open();
@@ -149,22 +153,14 @@ TEST(OpMessagesTest, AFileThatAnotherProgramHoldsIsNotOneThatCannotBeRead)
 			std::filesystem::last_write_time(held, std::filesystem::last_write_time(held) + std::chrono::seconds(2));
 		}
 		const HANDLE other =
-			CreateFileW(held.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+			CreateFileW(held.c_str(), GENERIC_READ, shares, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 		ASSERT_NE(other, INVALID_HANDLE_VALUE);
 		const AssetCommandOutcome_D moved =
 			world.Run(MakeCommand(AssetCommandKind_E::Move, { OfAsset(3u, "/Project/Зброя/Лук-2.frt") }));
 		const AssetCommandOutcome_D deleted = world.Run(MakeCommand(AssetCommandKind_E::Delete, { OfAsset(3u) }));
 		CloseHandle(other);
-		EXPECT_EQ(
-			moved.Text,
-			bSaved
-				? "Not renamed: another program has '/Project/Зброя/Bow.frt' open"
-				: "Not renamed: 'move' failed: cannot move '/Project/Зброя/Bow.frt': another program has it open");
-		EXPECT_EQ(
-			deleted.Text,
-			bSaved
-				? "Not deleted: another program has '/Project/Зброя/Bow.frt' open"
-				: "Not deleted: 'delete' failed: cannot delete '/Project/Зброя/Bow.frt': another program has it open");
+		EXPECT_EQ(moved.Text, "Not renamed: another program has '/Project/Зброя/Bow.frt' open");
+		EXPECT_EQ(deleted.Text, "Not deleted: another program has '/Project/Зброя/Bow.frt' open");
 		EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
 	}
 }
@@ -243,6 +239,65 @@ TEST(OpMessagesTest, ARefusalGoesByItselfWhenGitHasDoneWhatItNames)
 		world.Run(MakeCommand(AssetCommandKind_E::Move, { OfAsset(3u, "/Project/Зброя/Rifle.frt") }));
 	EXPECT_NE(taken.State, AssetCommandState_E::Applied);
 	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(3))) << taken.Text.CStr();
+}
+
+// A file that another program has open is free again when that one closes it: nobody has to dismiss what was said of it. It is
+// asked for by a worker, since a drive may take its time to say so.
+TEST(OpMessagesTest, ARefusalGoesByItselfWhenTheFileThatItNamesIsFree)
+{
+	FileWorld_T world("Тримає, доки не закриє");
+	world.WriteProject();
+	world.Open();
+	double longest = 0.0;
+	const auto isSaid = [&]
+	{
+		const uint64 before = platform::ReadTimestamp();
+		world.Commands->Pump();
+		longest = std::max(longest, platform::TimestampToSeconds(platform::ReadTimestamp() - before));
+		return world.Commands->GetStatus().bRefused;
+	};
+	const auto hold = [&world] (FStringView Path)
+	{
+		const HANDLE other = CreateFileW(
+			world.Tree.Abs(Path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+			nullptr);
+		EXPECT_NE(other, INVALID_HANDLE_VALUE);
+		return other;
+	};
+	const SAssetCommand rename = MakeCommand(AssetCommandKind_E::Move, { OfAsset(1u, "/Project/Кора.png") });
+	HANDLE other = hold("/Project/Дерево.png");
+	EXPECT_EQ(world.Run(rename).Text, "Not renamed: another program has '/Project/Дерево.png' open");
+	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(4))) << "it is true still";
+	CloseHandle(other);
+	EXPECT_TRUE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(15)));
+	EXPECT_EQ(world.Commands->GetStatus(), AssetCommandStatus_D {});
+	EXPECT_LT(longest, 0.5) << "no frame waits for the file";
+
+	// Free before anybody can have read it.
+	other = hold("/Project/Дерево.png");
+	(void)world.Run(rename);
+	CloseHandle(other);
+	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(1)));
+	EXPECT_TRUE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::seconds(15)));
+
+	// Of two files the operation names the first, and the other is no matter to what was said.
+	other = hold("/Project/Зброя/Лук.frt");
+	const AssetCommandOutcome_D folder = world.Run(MakeCommand(AssetCommandKind_E::Delete, { OfPath(kFrom) }));
+	EXPECT_EQ(folder.Text, "Not deleted: another program has '/Project/Зброя/Лук.frt' open");
+	// The next command that ends has the line, whoever still holds the first one's file.
+	(void)world.Do(MakeCommand(AssetCommandKind_E::NewFolder, { { .To = "/Project/Нова" } }));
+	EXPECT_FALSE(world.Commands->GetStatus().bRefused);
+	CloseHandle(other);
+	EXPECT_FALSE(test::WaitUntil(
+		[&] { return world.Commands->GetStatus().Text.IsEmpty() || isSaid(); }, std::chrono::seconds(4)))
+		<< world.Commands->GetStatus().Text.CStr();
+
+	// The process ends while it is being asked.
+	other = hold("/Project/Дерево.png");
+	(void)world.Run(rename);
+	EXPECT_FALSE(test::WaitUntil([&] { return !isSaid(); }, std::chrono::milliseconds(2500)));
+	world.Close();
+	CloseHandle(other);
 }
 
 // Before its first file an operation looks at all of them, and that takes a while for thousands: the line says so, and does not

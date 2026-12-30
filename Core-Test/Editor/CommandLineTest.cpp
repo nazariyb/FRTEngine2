@@ -8,6 +8,7 @@
 #include "BuildConfig.h"
 
 #if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -271,5 +272,41 @@ TEST(CommandLineTest, ItKeepsToItsWidth)
 	world.Frames.Run([&world] { world.Draw(); }, 2u);
 	EXPECT_LE(world.Drawn, 250.5f);
 	EXPECT_GT(world.Drawn, 200.0f) << "it uses the room that it has";
+}
+
+// The file is named in the text already. A second line that says the same looks like a second reason.
+TEST(CommandLineTest, TheDetailsOfARefusalSayNothingTwice)
+{
+	test::files::FileWorld_T world("Двічі");
+	world.WriteProject();
+	world.Open();
+	std::optional<editor::EditorDialog_D> asked;
+	editor::CommandLine_T line(
+		[&asked] (editor::EditorDialog_D Dialog, editor::DialogQueue_T::Answer_T) { asked = std::move(Dialog); },
+		[] {});
+	{
+		const std::ifstream holder(world.Tree.Abs("/Project/Дерево.png"), std::ios::binary);
+		ASSERT_TRUE(holder.is_open());
+		(void)world.Run(
+			test::files::MakeCommand(AssetCommandKind_E::Move, { test::files::OfAsset(1u, "/Project/Кора.png") }));
+	}
+	line.Update(world.Commands.get(), false, 1.0);
+	EXPECT_EQ(line.GetText(), "Not renamed: another program has '/Project/Дерево.png' open");
+	test::ImGuiFrames_T frames;
+	ImGuiID details = 0u;
+	const auto draw = [&]
+	{
+		ImGui::Begin("Панель");
+		ImGui::PushID("##CommandLine");
+		details = ImGui::GetID("Details");
+		ImGui::PopID();
+		line.Draw(world.Commands.get(), 800.0f);
+		ImGui::End();
+	};
+	frames.Run(draw, 2u);
+	frames.Activate(details, draw);
+	ASSERT_TRUE(asked.has_value());
+	EXPECT_EQ(asked->Text, line.GetText());
+	EXPECT_TRUE(asked->Lines.empty());
 }
 #endif

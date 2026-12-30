@@ -1493,7 +1493,7 @@ TEST(AssetWriterTest, AFileHeldOpenElsewhereRefusesTheOpBeforeItsFirstWrite)
 		SAssetWriteReport report;
 		const SVcsResult result = tree.Writer->Run(ops[index], report);
 		EXPECT_NE(result.Error, EVcsError::None) << index;
-		EXPECT_TRUE(result.Message.Contains("held.png")) << index << ": " << result.Message.CStr();
+		EXPECT_EQ(result.Message, "another program has '/Project/held.png' open") << index;
 		EXPECT_FALSE(report.bStale) << index;
 		EXPECT_FALSE(report.bChangedDisk) << index;
 	}

@@ -2337,7 +2337,8 @@ TEST_F(AssetToolRegistryTest, FixSaysOfARefusedRepairThatItsOperationFailed)
 	const std::vector<FStringView> lines = SplitLines(text.Output);
 	EXPECT_NE(std::find(lines.begin(), lines.end(), "Repaired 0, refused 2"), lines.end()) << text.Output.CStr();
 	EXPECT_FALSE(text.Output.Contains("VCS002")) << text.Output.CStr();
-	EXPECT_TRUE(text.Output.Contains("cannot write '/Project/Textures2/Камінь.png.meta'")) << "what stopped it";
+	EXPECT_TRUE(text.Output.Contains("another program has '/Project/Textures2/Камінь.png.meta' open"))
+		<< text.Output.CStr();
 	uint32 repairs = 0u;
 	for (const reflect::CDataTree& line : ParseJsonLines(json.Output))
 	{

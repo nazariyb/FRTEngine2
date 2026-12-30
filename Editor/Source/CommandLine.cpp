@@ -9,6 +9,7 @@
 
 #include "UI/Assets/AssetStyle.h"
 #include "UI/ImGuiString.h"
+#include "Unicode/DisplayText.h"
 
 
 namespace frt::editor
@@ -145,11 +146,17 @@ void CommandLine_T::ShowDetails (const assets::AssetCommands_T& Commands) const
 	EditorDialog_D dialog;
 	dialog.Title = "What was refused";
 	dialog.Text = Status.Text;
-	for (const SDiagnostic& problem : Commands.GetOutcome(Status.Ticket).Problems)
+	const std::vector<SDiagnostic> problems = Commands.GetOutcome(Status.Ticket).Problems;
+	for (const SDiagnostic& problem : problems)
 	{
-		if (problem.Subject.IsEmpty() && Status.Text.View().StartsWith(problem.Message))
+		// It is about no file, or names its file itself, and the text has it.
+		const bool bNamesIt =
+			problems.size() == 1u && problem.Message.Contains(unicode::ToDisplayText(problem.Subject));
+		if (problem.Subject.IsEmpty()
+			? Status.Text.View().StartsWith(problem.Message)
+			: bNamesIt && Status.Text.Contains(problem.Message))
 		{
-			continue;   // it is about no file, and the text has it
+			continue;
 		}
 		assets::PlanChoice_D& line = dialog.Lines.emplace_back();
 		line.Subject = problem.Subject;
