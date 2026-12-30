@@ -1975,6 +1975,33 @@ TEST(AssetWriterTest, WhatAnEndedProcessLeftHalfWrittenGoesWithItsOperation)
 	}
 }
 
+// A folder that was there before the op is somebody's, though the op names it and it is empty.
+TEST(AssetWriterTest, AnAbandonedOpLeavesTheFoldersThatItHasFound)
+{
+	CWriterTree tree("Чужа тека");
+	std::error_code ec;
+	std::filesystem::create_directories(tree.Abs("/Project/Чужа"), ec);
+	ASSERT_FALSE(ec) << ec.message();
+	tree.Writer->SetStopAfterStepForTest(2u);
+	SAssetWriteReport first;
+	const SVcsResult stopped = tree.Writer->Run(
+		MakeOp({
+			PathStep(EAssetOpStep::MakeFolder, "/Project/Чужа"),
+			PathStep(EAssetOpStep::MakeFolder, "/Project/Чужа/Нова"),
+			PathStep(EAssetOpStep::MakeFolder, "/Project/Чужа/Нова/Далі"),
+			WriteStep("/Project/Чужа/Нова/Далі/a.txt", "a")
+		}),
+		first);
+	ASSERT_TRUE(first.bLeftUnfinished) << stopped.Message.CStr();
+	ASSERT_TRUE(platform::Stat(tree.Abs("/Project/Чужа/Нова")).has_value());
+	ASSERT_FALSE(tree.Exists("/Project/Чужа/Нова/Далі/a.txt"));
+	SAssetWriteReport report;
+	SOpJournalEntry left;
+	ASSERT_TRUE(tree.MakeWriter()->Abandon(left, report));
+	EXPECT_FALSE(platform::Stat(tree.Abs("/Project/Чужа/Нова")).has_value()) << "made for a file that never came";
+	EXPECT_TRUE(platform::Stat(tree.Abs("/Project/Чужа")).has_value());
+}
+
 // The number of a process is given again after it has ended.
 TEST(AssetWriterTest, WhatAnEarlierProcessOfTheSameNumberLeftHalfWrittenGoesToo)
 {
