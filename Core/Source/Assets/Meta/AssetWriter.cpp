@@ -1225,6 +1225,7 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 	{
 		return stopForVcs();
 	}
+	Report.WaitedMs = watch.GetWaitedMs();
 	if (!watch.GetPutBack().empty())
 	{
 		log::Info(
@@ -1255,6 +1256,7 @@ SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayW
 	const OpWatch_T& watch = *Plan.Watch;
 	const IVcsProvider* const provider = watch.GetStoppedBy();
 	const FStringView name = provider != nullptr ? provider->GetName() : FStringView("The version control system");
+	Report.WaitedMs = watch.GetWaitedMs();
 	if (watch.GetStop() == WatchStop_E::Cancelled)
 	{
 		return Failure("this process ends");   // nobody has touched its files: the next one goes on

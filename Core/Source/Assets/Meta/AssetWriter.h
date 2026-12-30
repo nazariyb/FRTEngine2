@@ -146,6 +146,7 @@ struct SAssetWriteReport
 	// Nothing finishes the op that the journal holds by itself: a person has to say whether it goes on or ends.
 	bool bAsksPerson = false;
 	bool bStoppedByVcs = false;   // its VCS got in its way: the message of the result says that, and where the files are
+	uint32 WaitedMs = 0u;         // for commands of the VCS
 	// Planned against files that have changed since: plan it again from what is there now. bChangedDisk says whether other
 	// steps wrote; a step that was skipped, on a first run or a replay, left its file as it was.
 	bool bStale = false;
@@ -206,7 +207,7 @@ public:
 	 * undone that the log has as done, since then somebody has put the tree back, by `git reset --hard` for one, and to go on
 	 * would undo what he did. The log of an engine that notes no steps says nothing of that, and neither does one that lost its
 	 * last notes in a power cut: such an op is finished. OnBegin: called right before the first step.
-	 * LongestWaitMs: how long a command of the VCS is waited for at most.
+	 * LongestWaitMs: how long commands of the VCS are waited for at most, all in all.
 	 */
 	bool FinishByItself (
 		SAssetWriteReport& OutReport,

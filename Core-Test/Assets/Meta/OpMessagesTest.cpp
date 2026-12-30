@@ -359,6 +359,31 @@ TEST(OpMessagesTest, WhatAStartFinishedIsSaidUntilTheNextCommandEnds)
 	}
 }
 
+// The host's claim and the start of the repairs both try, one after the other, and nothing is on the screen until then.
+TEST(OpMessagesTest, AStartWaitsForGitOnceAndNotTwice)
+{
+	FileWorld_T world("Чекає");
+	world.WriteProject();
+	LeaveARenameUnfinished(world);
+	world.Tree.Vcs.SetLook({ VcsActivity_E::Locked, 5u, 0u });
+	{
+		const std::pair<MountId, IVcsProvider*> provider { ProjectMountId, &world.Tree.Vcs };
+		const SOwnership claimed = TakeOwnership(world.Tree.Tree.ProjectDir(), world.Tree.Mounts, { &provider, 1u });
+		EXPECT_FALSE(claimed.bRolledForward);
+		EXPECT_TRUE(claimed.bUnfinished);
+	}
+	const auto began = std::chrono::steady_clock::now();
+	world.Open();
+	EXPECT_LT(std::chrono::steady_clock::now() - began, std::chrono::milliseconds(2500));
+	EXPECT_EQ(CountFilesIn(world, kTo), 3u);
+	world.Close();
+
+	// The next start of a registry in this process has its time again.
+	world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 6u, 60000u });
+	world.Open();
+	EXPECT_EQ(CountFilesIn(world, kTo), 6u);
+}
+
 // Then nothing waits for anybody, and what stopped it is all that there is to say.
 TEST(OpMessagesTest, ACommandStoppedBeforeItsFirstFileSaysOnlyWhatStoppedIt)
 {

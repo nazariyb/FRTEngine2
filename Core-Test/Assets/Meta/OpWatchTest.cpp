@@ -869,6 +869,131 @@ TEST_F(OpWatchTest_T, SecondNamesGoWithTheUndoOfTheOperation)
 	EXPECT_FALSE(platform::Stat(GetFolder(plain)).has_value());
 }
 
+// A code editor may ask git for its status every second, and each time git takes its lock for a moment.
+TEST_F(OpWatchTest_T, AStatusEverySecondStopsNothing)
+{
+	Provider.PollEveryMs = 700u;
+	Provider.PatienceMs = 4000u;
+	const PlayedProvider_T::Clock_T::time_point began = PlayedProvider_T::Clock_T::now();
+	const SVcsResult moved = Run(MakeMoves());
+	EXPECT_EQ(moved.Error, EVcsError::None) << moved.Message.CStr();
+	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+	const SVcsResult saved = Run(MakeOp({ WriteStep("/Project/n.txt", "n") }));
+	EXPECT_EQ(saved.Error, EVcsError::None) << saved.Message.CStr();
+	EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
+	EXPECT_LT(PlayedProvider_T::Clock_T::now() - began, std::chrono::milliseconds(3500)) << "about a second for each";
+}
+
+TEST_F(OpWatchTest_T, WhatIsLostBesideAStatusEverySecondIsPutBack)
+{
+	Provider.PollEveryMs = 700u;
+	Provider.PatienceMs = 4000u;
+	bool bTaken = false;
+	Provider.OnLook = [&]
+	{
+		if (!bTaken && Where() == "NNNNNNNN")
+		{
+			bTaken = true;
+			Take("BulkA", 2u, false);
+		}
+	};
+	const SVcsResult result = Run(MakeMoves());
+	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
+	EXPECT_TRUE(bTaken);
+	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+
+	for (const bool bRetry : { false, true })
+	{
+		SCOPED_TRACE(bRetry);
+		SetBack();
+		Provider.OnFile = [&] (size_t File)
+		{
+			if (File == 5u)
+			{
+				Take("BulkA", 1u, false);
+				Provider.Write(VcsActivity_E::Locked);
+			}
+		};
+		const SVcsResult stopped = Run(MakeMoves());
+		Provider.OnFile = nullptr;
+		EXPECT_NE(stopped.Message.Find("Git changed files"), FStringView::NotFound) << stopped.Message.CStr();
+		EXPECT_STREQ(Where().CStr(), "NNNNNOOO");
+		EXPECT_EQ(Report.PutBack, std::vector<FString> { "/Project/BulkA/1.txt" });
+		SOpJournalEntry left;
+		SAssetWriteReport ended;
+		FString error;
+		EXPECT_TRUE(bRetry ? Tree->Writer->RollForward(ended, &error) : Tree->Writer->Abandon(left, ended, &error))
+			<< error.CStr();
+		EXPECT_STREQ(Where().CStr(), bRetry ? "NNNNNNNN" : "NNNNNOOO");
+	}
+}
+
+// Every file is where it goes, and the lock is one that a git which crashed has left: nobody has to decide anything.
+TEST_F(OpWatchTest_T, ALockThatStaysBehindTheLastFileKeepsNothingUnfinished)
+{
+	Provider.PatienceMs = 1500u;
+	for (const bool bLoses : { false, true })
+	{
+		SCOPED_TRACE(bLoses);
+		SetBack();
+		bool bLocked = false;
+		Provider.OnLook = [&]
+		{
+			if (!bLocked && Where() == "NNNNNNNN")
+			{
+				bLocked = true;
+				Provider.Write(VcsActivity_E::Locked);
+				if (bLoses)
+				{
+					Take("BulkA", 2u, false);
+				}
+			}
+		};
+		const SVcsResult result = Run(MakeMoves());
+		EXPECT_TRUE(bLocked);
+		EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+		EXPECT_EQ(result.Error != EVcsError::None, bLoses) << result.Message.CStr();
+		EXPECT_EQ(Tree->Writer->GetUnfinished().has_value(), bLoses) << "with a file lost it is not over";
+		if (bLoses)
+		{
+			EXPECT_EQ(Report.PutBack, std::vector<FString> { "/Project/BulkA/2.txt" });
+			Provider.OnLook = nullptr;
+			Provider.Write(VcsActivity_E::Quiet);
+			EXPECT_TRUE(Tree->Writer->RollForward());
+		}
+	}
+}
+
+// A start may be on the main thread: it has its time once, not anew for each lock that it meets.
+TEST_F(OpWatchTest_T, AStartHasOneTimeForAllThatItWaitsFor)
+{
+	Tree->Writer->SetStopAfterStepForTest(1u);
+	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+	Provider.OnFile = [&] (size_t)
+	{
+		Provider.Write(VcsActivity_E::Locked);
+		Provider.OnLook = [&]
+		{
+			if (PlayedProvider_T::Clock_T::now() - Provider.WrittenAt >= std::chrono::milliseconds(100))
+			{
+				Provider.Write(VcsActivity_E::Quiet);
+				Provider.OnLook = [] {};
+			}
+		};
+	};
+	std::unique_ptr<CAssetWriter> restarted = Tree->MakeWriter(true, &Provider);
+	SAssetWriteReport started;
+	EXPECT_FALSE(restarted->FinishByItself(started, nullptr, 300u));
+	EXPECT_FALSE(started.bAsksPerson) << "the next operation finishes it";
+	EXPECT_TRUE(Tree->Exists(GetPath("BulkA", 1u)));
+	EXPECT_TRUE(Tree->Exists(GetPath("Bulk", 5u))) << Where().CStr();
+	Provider.OnFile = nullptr;
+	Provider.OnLook = nullptr;
+	Provider.Write(VcsActivity_E::Quiet);
+	EXPECT_TRUE(restarted->FinishByItself(started));
+	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+}
+
 // `git clean -fd` after a crash, or the new folder renamed in the Explorer: the person wants them away.
 TEST_F(OpWatchTest_T, WhatAPersonRemovedAfterACrashComesBackOnlyWhenAsked)
 {

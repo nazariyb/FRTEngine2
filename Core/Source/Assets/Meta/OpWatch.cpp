@@ -56,6 +56,17 @@ constexpr uint32 kQuietMs = 1000u;   // of rest: git shows nothing for some 30 m
 		: now->Size == Known->Size && now->LastWriteTime == Known->LastWriteTime;
 }
 
+/**
+ * Whether, by Look, which was asked at AtMs, no command that began before SinceMs can still take away files that it has not
+ * listed. Such a one shows within kQuietMs that it puts files away, and then a new SinceMs counts. A lock that comes and goes
+ * meanwhile is no reason to wait longer, or a `git status` every second would keep everybody waiting for good: its command
+ * has begun later, and if it is one that takes files away it finds each of them where it stays.
+ */
+[[nodiscard]] bool IsAtRest (const VcsLook_D& Look, uint64 AtMs, uint64 SinceMs)
+{
+	return Look.Activity == VcsActivity_E::Quiet && (Look.QuietMs >= kQuietMs || AtMs >= SinceMs + kQuietMs);
+}
+
 [[nodiscard]] bool IsOnVolumeOf (const platform::SFileIdentity& File, const platform::SFileIdentity& Other) noexcept
 {
 	return File.IsValid() && Other.IsValid() && std::memcmp(File.Bytes, Other.Bytes, sizeof(uint64)) == 0;
@@ -172,6 +183,42 @@ FString OpWatch_T::PutBackOfEarlierRun (const std::vector<bool>& Done)
 	{
 		States[index].bBack = Steps[index].Step->Kind == EAssetOpStep::Move && !Done[index];
 	}
+	if (FindLostOfEarlierRun().empty())
+	{
+		return {};
+	}
+	const uint64 beganMs = GetClockMs();
+	while (true)
+	{
+		for (const Seen_D& seen : Providers)
+		{
+			if (!WaitForRest(seen, beganMs))
+			{
+				return FString::Format("{} is changing files, and has not come to an end", seen.Provider->GetName());
+			}
+		}
+		const size_t count = BringBack(FindLostOfEarlierRun());
+		if (!Gone.empty())
+		{
+			const SAssetOpStep& step = *Steps[Gone.front()].Step;
+			return FString::Format(
+				"'{}' is gone, and could not be put back",
+				unicode::ToDisplayText(States[Gone.front()].bBack ? step.Path : step.ToPath));
+		}
+		// Once more after files that have come, unless nothing was written meanwhile that could take them again.
+		if (count == 0u || std::ranges::all_of(Providers, [] (const Seen_D& Seen)
+			{
+				const VcsLook_D look = Seen.Provider->Look();
+				return look.Activity == VcsActivity_E::Quiet && look.QuietMs >= kQuietMs;
+			}))
+		{
+			return {};
+		}
+	}
+}
+
+std::vector<size_t> OpWatch_T::FindLostOfEarlierRun () const
+{
 	std::vector<size_t> lost;
 	for (size_t index = 0u; index < Steps.size(); ++index)
 	{
@@ -182,23 +229,7 @@ FString OpWatch_T::PutBackOfEarlierRun (const std::vector<bool>& Done)
 			lost.push_back(index);
 		}
 	}
-	if (lost.empty())
-	{
-		return {};
-	}
-	const uint64 beganMs = GetClockMs();
-	for (const Seen_D& seen : Providers)
-	{
-		if (!WaitForRest(seen, beganMs))
-		{
-			return FString::Format("{} is changing files, and has not come to an end", seen.Provider->GetName());
-		}
-	}
-	BringBack(lost);
-	return Gone.empty()
-		? FString()
-		: FString::Format(
-			"'{}' is gone, and could not be put back", unicode::ToDisplayText(Steps[Gone.front()].Step->ToPath));
+	return lost;
 }
 
 void OpWatch_T::Begin (bool bReplay)
@@ -339,7 +370,8 @@ bool OpWatch_T::Finish ()
 		if (!Settle(seen, true))
 		{
 			// Whatever was gone is back, and nothing else is another way than the operation wanted it.
-			if (Stopped != WatchStop_E::Changed || !PutAway.empty() || !Gone.empty() || HasChanged(seen, true))
+			if (Stopped != WatchStop_E::Changed || !bCameToRest || !PutAway.empty() || !Gone.empty()
+				|| HasChanged(seen, true))
 			{
 				return false;
 			}
@@ -350,26 +382,31 @@ bool OpWatch_T::Finish ()
 	return true;
 }
 
-WatchStop_E OpWatch_T::WaitABit (const Seen_D& Seen, uint64 BeganMs) const
+WatchStop_E OpWatch_T::WaitABit (const Seen_D& Seen, uint64 BeganMs)
 {
 	if (jobs::CWorkerPool::IsCancelled())
 	{
 		return WatchStop_E::Cancelled;
 	}
-	if (GetClockMs() - BeganMs >= std::min(LongestWaitMs, Seen.Provider->GetPatienceMs()))
+	const uint64 nowMs = GetClockMs();
+	if (WaitedMs >= LongestWaitMs || nowMs - BeganMs >= Seen.Provider->GetPatienceMs())
 	{
 		return WatchStop_E::Waited;
 	}
 	std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	WaitedMs += GetClockMs() - nowMs;
 	return WatchStop_E::No;
 }
 
-bool OpWatch_T::WaitForRest (const Seen_D& Seen, uint64 BeganMs) const
+bool OpWatch_T::WaitForRest (const Seen_D& Seen, uint64 BeganMs)
 {
+	uint64 sinceMs = GetClockMs();
 	while (true)
 	{
+		const uint64 atMs = GetClockMs();
 		const VcsLook_D look = Seen.Provider->Look();
-		if (look.Activity == VcsActivity_E::Quiet && look.QuietMs >= kQuietMs)
+		sinceMs = look.Activity == VcsActivity_E::Rewriting ? GetClockMs() : sinceMs;
+		if (IsAtRest(look, atMs, sinceMs))
 		{
 			return true;
 		}
@@ -383,27 +420,49 @@ bool OpWatch_T::WaitForRest (const Seen_D& Seen, uint64 BeganMs) const
 /**
  * Waits until the VCS of Seen is at rest, and says whether the files are as they were left. A lock alone is most often a
  * command that looks at the tree, a `git status` of somebody's editor every second or so: the files are looked at as soon as it
- * is gone. After a command that puts files away, when something is another way, and with bLong, only a second of rest will do.
+ * is gone. After a command that puts files away, when something is another way, and behind the last step (bAtEnd), only
+ * IsAtRest will do.
  */
-bool OpWatch_T::Settle (Seen_D& Seen, bool bLong)
+bool OpWatch_T::Settle (Seen_D& Seen, bool bAtEnd)
 {
 	const uint64 beganMs = GetClockMs();
+	uint64 sinceMs = beganMs;
+	bool bLong = bAtEnd;
 	bool bPutsAway = false;
 	while (true)
 	{
+		const uint64 atMs = GetClockMs();
 		const VcsLook_D look = Seen.Provider->Look();
-		bPutsAway = bPutsAway || look.Activity == VcsActivity_E::Rewriting;
-		bLong = bLong || bPutsAway;
+		if (look.Activity == VcsActivity_E::Rewriting)
+		{
+			bLong = true;
+			bPutsAway = true;
+			sinceMs = GetClockMs();
+		}
 		Seen.bAtRest = Seen.bAtRest && look.Activity == VcsActivity_E::Quiet && look.Stamp == Seen.Stamp;
-		if (look.Activity != VcsActivity_E::Quiet || (bLong && look.QuietMs < kQuietMs))
+		if (look.Activity != VcsActivity_E::Quiet || (bLong && !IsAtRest(look, atMs, sinceMs)))
 		{
 			Stopped = WaitABit(Seen, beganMs);
-			if (Stopped != WatchStop_E::No)
+			if (Stopped == WatchStop_E::No)
 			{
-				StoppedBy = Seen.Provider;
-				return false;
+				continue;
 			}
-			continue;
+			// A lock that stays, which may be one that a git which crashed has left.
+			const bool bLockStays = Stopped == WatchStop_E::Waited && look.Activity == VcsActivity_E::Locked;
+			const bool bChanged = bLockStays && HasChanged(Seen, bPutsAway);
+			if (bAtEnd && bLockStays && !bChanged && atMs >= sinceMs + kQuietMs)
+			{
+				Stopped = WatchStop_E::No;
+				return true;
+			}
+			StoppedBy = Seen.Provider;
+			// Not at a start, which waits for a moment only: its files may be on their way.
+			if (bChanged && LongestWaitMs == ~0u)
+			{
+				Stopped = WatchStop_E::Changed;
+				PutBackLost(Seen, beganMs, false);
+			}
+			return false;
 		}
 		const uint64 startMs = GetClockMs();
 		if (!bLong && startMs < Seen.NextLookMs)
@@ -421,10 +480,11 @@ bool OpWatch_T::Settle (Seen_D& Seen, bool bLong)
 			break;
 		}
 		bLong = true;
+		sinceMs = startMs;
 	}
 	Stopped = WatchStop_E::Changed;
 	StoppedBy = Seen.Provider;
-	PutBackLost(Seen);
+	PutBackLost(Seen, beganMs, true);
 	return false;
 }
 
@@ -492,11 +552,11 @@ bool OpWatch_T::HasChanged (const Seen_D& Seen, bool bPutsAway)
 
 /**
  * Of the files that the operation has moved or made: those that are gone, and are not at their old place either, are asked for
- * at the VCS, and get their place back where it does not have them. Again, for as long as it writes meanwhile.
+ * at the VCS, and get their place back where it does not have them. Then once more, unless it was quiet for so long that no
+ * command can have listed the files before they came. bAtRest: IsAtRest, by now.
  */
-void OpWatch_T::PutBackLost (const Seen_D& Seen)
+void OpWatch_T::PutBackLost (const Seen_D& Seen, uint64 BeganMs, bool bAtRest)
 {
-	const uint64 beganMs = GetClockMs();
 	while (true)
 	{
 		const uint64 stamp = Seen.Provider->Look().Stamp;
@@ -535,20 +595,24 @@ void OpWatch_T::PutBackLost (const Seen_D& Seen)
 			}
 			lost.push_back(index);
 		}
-		BringBack(lost);
+		const size_t count = BringBack(lost);
 		const VcsLook_D look = Seen.Provider->Look();
-		bLooked = look.Activity == VcsActivity_E::Quiet && look.Stamp == stamp;
+		bCameToRest = bAtRest && look.Activity != VcsActivity_E::Rewriting
+			&& (count == 0u
+				|| (look.Activity == VcsActivity_E::Quiet && look.Stamp == stamp && look.QuietMs >= kQuietMs));
 		// When it does not come to rest: the operation has stopped already, and whoever goes on with it brings them back.
-		if (bLooked || !WaitForRest(Seen, beganMs))
+		if (bCameToRest || !WaitForRest(Seen, BeganMs))
 		{
-			bLooked = bLooked && Gone.empty() && Providers.size() == 1u;
+			bLooked = bCameToRest && Gone.empty() && Providers.size() == 1u;
 			return;
 		}
+		bAtRest = true;
 	}
 }
 
-void OpWatch_T::BringBack (const std::vector<size_t>& Lost)
+size_t OpWatch_T::BringBack (const std::vector<size_t>& Lost)
 {
+	size_t count = 0u;
 	PutAway.clear();
 	Gone.clear();
 	for (size_t begin = 0u; begin < Lost.size();)
@@ -583,13 +647,18 @@ void OpWatch_T::BringBack (const std::vector<size_t>& Lost)
 			{
 				Gone.push_back(step);
 			}
-			else if (std::ranges::find(PutBack, step) == PutBack.end())
+			else
 			{
-				PutBack.push_back(step);
+				++count;
+				if (std::ranges::find(PutBack, step) == PutBack.end())
+				{
+					PutBack.push_back(step);
+				}
 			}
 		}
 		begin = end;
 	}
+	return count;
 }
 
 bool OpWatch_T::MayMissFiles () const

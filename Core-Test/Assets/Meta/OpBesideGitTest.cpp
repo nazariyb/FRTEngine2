@@ -10,6 +10,7 @@
 #include <optional>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "AssetWriterTestUtils.h"
@@ -137,20 +138,65 @@ protected:
 
 	std::filesystem::path Git;
 };
+
+
+// A program that asks git for the status of Repository again and again, without a pause, for as long as this lives.
+class Asking_T
+{
+public:
+	explicit Asking_T (const RepositoryTree_T& Repository)
+		: Thread([this, &Repository] (std::stop_token Stop)
+		{
+			while (!Stop.stop_requested())
+			{
+				(void)Repository.Run({ "status", "--porcelain" });
+				++Asked;
+			}
+		})
+	{
+		(void)test::WaitUntil([this] { return Asked.load() > 0u; });
+	}
+
+private:
+	std::atomic<uint32> Asked = 0u;
+	std::jthread Thread;
+};
 }
 
+
+TEST_F(OpBesideGitTest_T, AProgramThatAsksForTheStatusAllTheTimeStopsNothing)
+{
+	RepositoryTree_T repository(Git, "Питає");
+	const Asking_T asking(repository);
+	SAssetWriteReport report;
+	const auto began = std::chrono::steady_clock::now();
+	const SVcsResult result = repository.Tree.Writer->Run(RepositoryTree_T::MakeMoves(), report);
+	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
+	EXPECT_EQ(report.StepsRun, kFiles);
+	EXPECT_FALSE(repository.Tree.Writer->GetUnfinished().has_value());
+	EXPECT_LT(std::chrono::steady_clock::now() - began, std::chrono::seconds(25)) << "it waits for no patience to end";
+}
 
 TEST_F(OpBesideGitTest_T, AStashBesideAMoveLosesNoFile)
 {
 	// The stash begins when the move is at this file; the first of all: before it, right behind the stash's first lock, where
 	// git lists the files that it will take.
-	for (const uint32 moment : { 0u, 1u, 60u, kFiles - 1u })
+	const std::pair<uint32, bool> cases[] = {
+		{ 0u, false }, { 1u, false }, { 60u, false }, { kFiles - 1u, false }, { 60u, true }, { kFiles - 1u, true }
+	};
+	for (const auto& [moment, bAsks] : cases)
 	{
-		SCOPED_TRACE(moment);
-		RepositoryTree_T repository(Git, FString::Format("Поруч {}", moment));
+		SCOPED_TRACE(
+			FString::Format("{}{}", moment, bAsks ? ", beside a program that asks for the status" : "").CStr());
+		RepositoryTree_T repository(Git, FString::Format("Поруч {}{}", moment, bAsks ? " питає" : ""));
 		const CWriterTree& tree = repository.Tree;
+		std::optional<Asking_T> asking;
+		if (bAsks)
+		{
+			asking.emplace(repository);
+		}
 		std::atomic<bool> bStashing = false;
-		std::jthread stash([&]
+		std::jthread stash([&, moment = moment]
 		{
 			const std::filesystem::path first = tree.Abs(RepositoryTree_T::GetPath("BulkA", moment));
 			if (moment > 0u)
@@ -170,6 +216,7 @@ TEST_F(OpBesideGitTest_T, AStashBesideAMoveLosesNoFile)
 		SAssetWriteReport report;
 		(void)tree.Writer->Run(RepositoryTree_T::MakeMoves(), report);
 		stash.join();
+		asking.reset();
 
 		const std::array<uint32, kFiles> inTree = repository.CountInTree();
 		const std::array<uint32, kFiles> inStash = repository.CountInStash();
@@ -207,6 +254,6 @@ TEST_F(OpBesideGitTest_T, AStashBesideAMoveLosesNoFile)
 			atNewPlace += tree.Exists(RepositoryTree_T::GetPath("BulkA", file)) ? 1u : 0u;
 		}
 		EXPECT_EQ(atNewPlace, report.bLeftUnfinished || report.StepsRun == kFiles ? kFiles : 0u);
-		RecordProperty(FString::Format("stashed{}", moment).CStr(), static_cast<int>(stashed));
+		RecordProperty(FString::Format("stashed{}{}", moment, bAsks ? "a" : "").CStr(), static_cast<int>(stashed));
 	}
 }

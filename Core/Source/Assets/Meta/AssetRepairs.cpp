@@ -1,6 +1,7 @@
 #include "Assets/Meta/AssetRepairs.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <deque>
 #include <map>
@@ -1887,6 +1888,15 @@ namespace
 std::mutex gFinishedByClaimMutex;
 std::vector<std::pair<std::filesystem::path, FString>> gFinishedByClaim;
 
+// How long the claims, and the start of the repairs that follows, have waited for commands of a VCS already: a host does all
+// of that before it shows anything, so they have CAssetWriter::kStartWaitMs together.
+std::atomic<uint32> gStartWaitedMs = 0u;
+
+uint32 GetStartWaitMs () noexcept
+{
+	return CAssetWriter::kStartWaitMs - std::min(CAssetWriter::kStartWaitMs, gStartWaitedMs.load());
+}
+
 void AddFinishedByClaim (const std::filesystem::path& Root, FString What)
 {
 	const std::lock_guard lock(gFinishedByClaimMutex);
@@ -3420,7 +3430,9 @@ void CAssetRepairs::Start ()
 			continue;
 		}
 		SAssetWriteReport report;
-		if (error.IsEmpty() && writer->FinishByItself(report, &error, CAssetWriter::kStartWaitMs))
+		const bool bFinished = error.IsEmpty() && writer->FinishByItself(report, &error, GetStartWaitMs());
+		gStartWaitedMs += report.WaitedMs;
+		if (bFinished)
 		{
 			impl.FinishedAtStart.push_back(DescribeOpAsCommand(unfinished->Op));
 			log::Info(
@@ -3438,6 +3450,7 @@ void CAssetRepairs::Start ()
 	ReadUnfinished(set, whys, result);
 	impl.TakeWriterSetResult(result);
 	impl.ForgetKept();
+	gStartWaitedMs = 0u;   // for another start in this process
 }
 
 void CAssetRepairs::OnInitialScanComplete ()
@@ -4110,7 +4123,9 @@ SOwnership TakeOwnership (
 		return out;
 	}
 	SAssetWriteReport report;
-	if (writer.FinishByItself(report, &rollError, CAssetWriter::kStartWaitMs, OnFinishing))
+	const bool bFinished = writer.FinishByItself(report, &rollError, GetStartWaitMs(), OnFinishing);
+	gStartWaitedMs += report.WaitedMs;
+	if (bFinished)
 	{
 		out.bRolledForward = true;
 		AddFinishedByClaim(Root, DescribeOpAsCommand(unfinished->Op));

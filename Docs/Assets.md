@@ -3498,12 +3498,12 @@ a crash the next start finishes the operation; each step can run twice without h
   "Retry" goes on with what is there then, "Abandon" ends it. The line of the commands says in numbers what is where ("Git
   changed files while they were being moved. 149 of 400 files are in RockX, 5 that Git had removed were put back"), "Details"
   has the names of the files that git took, and the row in the Asset problems panel begins with a sentence that fits a narrow
-  panel ("Git changed files of a move"). No file is lost: one that git deleted without having it
-  gets its place back from a second name that every moved file has in `Local/Assets/Undo/<operation>/`, and what is in the
-  stash comes back with `git stash pop`. What you delete while the operation waits stays deleted. If git was at work within the last second before an operation, or during it, the
-  operation waits at its end until git has been quiet for a second. A file that another program saves during the operation,
-  in place or anew, is no reason to stop. When a move fails and goes back, it is looked after in the same way. What this
-  cannot cover: a disk without second names
+  panel ("Git changed files of a move"). No file is lost: one that git deleted without having it gets its place back from a
+  second name that every moved file has in `Local/Assets/Undo/<operation>/`, and what is in the stash comes back with
+  `git stash pop`. What you delete while the operation waits stays deleted. If git was at work within the last second before
+  an operation, or during it, the operation waits for another second at its end, in which such a command would show itself,
+  however often a code editor asks for the status meanwhile. A file that another program saves during the operation, in place or anew, is no reason to stop.
+  When a move fails and goes back, it is looked after in the same way. What this cannot cover: a disk without second names
   (FAT, some network shares), and a tree so large that git needs longer than a second to list it.
 - **A version control system that does not add the new files** does not stop the operation: it is done, and `VCS003` names
   the first file and the number of the others, with the system's own message.

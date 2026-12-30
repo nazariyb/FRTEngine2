@@ -61,7 +61,7 @@ public:
 	// Set: called of a step that is done, and of a Move that is undone again.
 	std::function<void(size_t Step, bool bDone)> OnStep;
 
-	// LongestWaitMs: where nobody may wait for as long as a provider would (IVcsProvider::GetPatienceMs).
+	// LongestWaitMs: where nobody may wait for as long as a provider would (IVcsProvider::GetPatienceMs), for all waits together.
 	OpWatch_T (std::vector<WatchedStep_D> InSteps, std::filesystem::path InUndoFolder, uint32 InLongestWaitMs = ~0u);
 
 	OpWatch_T (const OpWatch_T&) = delete;
@@ -86,12 +86,14 @@ public:
 	[[nodiscard]] VcsFailure_E OnFailure (size_t Step);
 	// What Step has made is taken away again by the operation itself.
 	void Forget (size_t Step) { States[Step] = State_D(); }
-	// Behind the last step: when the VCS has written anything since shortly before the first one, waits until it has been quiet
-	// for a second, and puts back what is gone. False when files are not as the operation left them all the same.
+	// Behind the last step: when the VCS has written anything since shortly before the first one, waits until no command that
+	// began before that step can take files away any more, a second or so, and puts back what is gone. False when files are not
+	// as the operation left them all the same.
 	[[nodiscard]] bool Finish ();
 
 
 	[[nodiscard]] WatchStop_E GetStop () const noexcept { return Stopped; }
+	[[nodiscard]] uint32 GetWaitedMs () const noexcept { return static_cast<uint32>(WaitedMs); }
 	[[nodiscard]] bool IsDone (size_t Step) const { return States[Step].bDone; }
 	// The provider whose tree it is about, once stopped.
 	[[nodiscard]] const IVcsProvider* GetStoppedBy () const noexcept { return StoppedBy; }
@@ -132,15 +134,17 @@ private:
 
 
 	[[nodiscard]] Seen_D* FindSeen (size_t Step);
-	[[nodiscard]] bool Settle (Seen_D& Seen, bool bLong);
+	[[nodiscard]] bool Settle (Seen_D& Seen, bool bAtEnd);
 	// A moment, unless this process ends or it has been too long since BeganMs.
-	[[nodiscard]] WatchStop_E WaitABit (const Seen_D& Seen, uint64 BeganMs) const;
-	[[nodiscard]] bool WaitForRest (const Seen_D& Seen, uint64 BeganMs) const;
+	[[nodiscard]] WatchStop_E WaitABit (const Seen_D& Seen, uint64 BeganMs);
+	[[nodiscard]] bool WaitForRest (const Seen_D& Seen, uint64 BeganMs);
 	// bPutsAway: a command was seen that puts files away. Without, another file in the place of the op's is somebody's save.
 	[[nodiscard]] bool HasChanged (const Seen_D& Seen, bool bPutsAway);
 	[[nodiscard]] bool TakeAsSaved (size_t Step);
-	void PutBackLost (const Seen_D& Seen);
-	void BringBack (const std::vector<size_t>& Lost);
+	void PutBackLost (const Seen_D& Seen, uint64 BeganMs, bool bAtRest);
+	[[nodiscard]] std::vector<size_t> FindLostOfEarlierRun () const;
+	// How many of them have their place again.
+	[[nodiscard]] size_t BringBack (const std::vector<size_t>& Lost);
 	[[nodiscard]] bool GiveBack (size_t Step);
 	void GiveSecondName (size_t Step);
 	[[nodiscard]] bool CanGiveSecondNames ();
@@ -158,10 +162,12 @@ private:
 	std::filesystem::path UndoFolder;
 	std::chrono::system_clock::time_point Since;   // the operation's beginning: an older stash has nothing of it
 	uint32 LongestWaitMs = ~0u;
+	uint64 WaitedMs = 0u;
 	std::optional<bool> bCanLink;           // not asked yet: none
 	platform::SFileIdentity UndoIdentity;   // of a file in UndoFolder: only its volume has a second name there
 	WatchStop_E Stopped = WatchStop_E::No;
 	const IVcsProvider* StoppedBy = nullptr;
+	bool bCameToRest = false;   // when what was lost was put back: nothing takes it again
 	bool bLooked = false;
 	std::vector<size_t> PutBack;
 	std::vector<size_t> PutAway;
