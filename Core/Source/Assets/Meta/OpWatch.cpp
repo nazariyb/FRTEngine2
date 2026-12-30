@@ -163,12 +163,7 @@ OpWatch_T::OpWatch_T (
 		{
 			seen.Provider->PrepareLook(ListPlaces(*seen.Provider));
 		}
-		VcsLook_D look = seen.Rest.Look();
-		if (!seen.Rest.WasAtOnce())
-		{
-			look = seen.Rest.Look();
-		}
-		seen.Stamp = look.Stamp;
+		seen.Stamp = seen.Rest.Look().Stamp;
 		seen.bAtRest = seen.Rest.IsEnough();
 	}
 }
