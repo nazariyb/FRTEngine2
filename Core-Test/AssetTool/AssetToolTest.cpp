@@ -2494,12 +2494,19 @@ TEST_F(AssetToolRegistryTest, AnOperationThatWasInterruptedIsFinishedOnlyWhileNo
 		EXPECT_TRUE(said.Contains("\"assets fix --abandon\"")) << said.CStr();
 		EXPECT_FALSE(said.Contains("finishes it")) << said.CStr();
 		EXPECT_FALSE(said.Contains("Finishing")) << said.CStr();
+		EXPECT_FALSE(said.Contains("The next start")) << said.CStr();
 		EXPECT_EQ(count("Loose"), 4);
 	};
 	expectWaits({ "validate" }, 1);
 	expectWaits({ "validate", "--staged", "--quick", "--ci" }, 1);
 	expectWaits({ "fix" }, 1);
 	expectWaits({ "scan" }, 0);
+	expectWaits({ "scan", "--ci" }, 0);
+	expectWaits({ "status" }, 1);
+	expectWaits({ "migrate", "metas" }, 1);
+	expectWaits({ "delete", "/Project/Loose/b.png", "--dry-run" }, 1);
+	expectWaits({ "move", "/Project/Loose/b.png", "/Project/Loose/c.png", "--dry-run" }, 1);
+	expectWaits({ "move", "/Project/Loose/b.png", "/Project/Loose/c.png" }, 1);
 
 	EXPECT_EQ(RunOnProject({ "fix", "--retry", "--abandon" }).ExitCode, 2);
 	EXPECT_EQ(RunOnProject({ "fix", "--abandon", "/Project/Loose" }).ExitCode, 2);

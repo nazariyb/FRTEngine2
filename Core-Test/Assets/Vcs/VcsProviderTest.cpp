@@ -453,6 +453,7 @@ TEST_F(VcsProviderTest, ALockHeldTooLongWarnsOnceAndIsNeverDeleted)
 	EXPECT_TRUE(Git.IsBusy());
 	EXPECT_EQ(CountWarnings(capture), 0u);
 
+	EXPECT_EQ(Git.FindLockFile(), FString::FromPath(lock));
 	Git.SetStaleLockWarningMsForTest(0u);
 	EXPECT_TRUE(Git.IsBusy());
 	EXPECT_TRUE(Git.IsRewritingTree());

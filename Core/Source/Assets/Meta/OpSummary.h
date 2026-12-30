@@ -39,12 +39,16 @@ struct VcsStop_D
 	size_t PutBack = 0u;      // files that the VCS had taken away and that the op has put back
 	size_t PutAway = 0u;      // that the VCS has
 	size_t Gone = 0u;         // that nobody has
+	FString LockFile;         // of the VCS, when it is the one that stays: a command that crashed may have left it
+	FString Reason;           // not empty: it was not the VCS that stopped the op, but this
 };
 
 
 // Why Op waits then: "Git changed files while they were being moved. 149 of 400 files are in RockX, 5 that Git had removed were
 // put back".
 [[nodiscard]] FRT_CORE_API FString DescribeStoppedOp (const SAssetOp& Op, const VcsStop_D& Stop);
+// "Git is changing files, and has not come to an end. If no git is running, delete '<LockFile>'".
+[[nodiscard]] FRT_CORE_API FString DescribeStillChanging (FStringView Vcs, const FString& LockFile);
 // Why nobody goes on with Op while its VCS has the files of Steps put away: "150 of 400 files are in Git's stash: take them out
 // first (git stash pop), then retry".
 [[nodiscard]] FRT_CORE_API FString DescribeStashedOp (

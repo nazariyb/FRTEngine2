@@ -157,6 +157,10 @@ public:
 	// them. On a worker: it may ask the VCS.
 	virtual void PrepareLook (std::span<const FString> Files) { (void)Files; }
 
+	// The file that a command of the VCS keeps while it is at work and that stands in the way of others, where one is there now:
+	// a command that crashed has left it, and only a person can tell. Empty: none.
+	[[nodiscard]] virtual FString FindLockFile () const { return {}; }
+
 	// How long a command of the VCS is waited for before that is given up.
 	[[nodiscard]] virtual uint32 GetPatienceMs () const { return 30000u; }
 

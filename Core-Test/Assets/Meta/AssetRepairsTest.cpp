@@ -2347,6 +2347,47 @@ TEST(AssetRepairs, EveryRootWithAnUnfinishedOperationIsReportedAtStartUpWhatever
 	EXPECT_TRUE(secondLines[0].Contains(self + " finishes it")) << secondLines[0].CStr();
 }
 
+// Once somebody has put its files back, the owner goes on with it no more than anybody else does: a reader says who decides.
+TEST(AssetRepairs, OfAnOperationThatWaitsForAPersonNobodySaysThatItsOwnerFinishesIt)
+{
+	CRepairTree tree("Чекає на людину");
+	const SScratchEngine engine(tree);
+	const std::filesystem::path content = engine.ProjectDir / "Content";
+	ASSERT_TRUE(platform::WriteFileText(content / "a.txt", "a"));
+	ASSERT_TRUE(platform::WriteFileText(content / "b.txt", "b"));
+	const std::shared_ptr<const CMountTable> mounts = engine.Mounts();
+	{
+		SAssetWriterDesc desc;
+		desc.Mounts = mounts.get();
+		desc.OwnerRoot = engine.ProjectDir;
+		desc.bHoldsLock = true;
+		CAssetWriter writer(std::move(desc));
+		writer.SetStopAfterStepForTest(1u);
+		EXPECT_NE(
+			writer.Run(frt::test::meta::MakeOp({
+				frt::test::meta::FileStep(EAssetOpStep::Move, "/Project/a.txt", "a", "/Project/c.txt"),
+				frt::test::meta::FileStep(EAssetOpStep::Move, "/Project/b.txt", "b", "/Project/d.txt")
+			})).Error,
+			EVcsError::None);
+	}
+	SAssetOwnershipRequest request = engine.Request();
+	request.Mounts = mounts.get();
+	request.bReadOnly = true;
+	std::vector<FString> lines = DescribeUnfinishedOperations(request, ClaimAssetOwnership(request), false);
+	ASSERT_EQ(lines.size(), 1u);
+	EXPECT_TRUE(lines[0].Contains("its owner finishes it")) << lines[0].CStr();
+
+	std::error_code ec;
+	std::filesystem::rename(content / "c.txt", content / "a.txt", ec);
+	ASSERT_FALSE(ec);
+	lines = DescribeUnfinishedOperations(request, ClaimAssetOwnership(request), false);
+	ASSERT_EQ(lines.size(), 1u);
+	EXPECT_FALSE(lines[0].Contains("finishes it")) << lines[0].CStr();
+	EXPECT_TRUE(
+		lines[0].Contains("is not finished: the files that it had moved are back at their old place. \"Retry\""))
+		<< lines[0].CStr();
+}
+
 // Edits [6], [64]: a host hands Safety.BuilderSourceGuard of the rule file that governs its process to the builder guard at
 // start-up; a missing file gives the default, on.
 TEST(AssetRepairs, AHostAppliesSafetyBuilderSourceGuardOfItsRuleFile)

@@ -537,6 +537,26 @@ VcsLook_D CGitVcsProvider::Look () const
 	return look;
 }
 
+FString CGitVcsProvider::FindLockFile () const
+{
+	for (const std::filesystem::path& lock : { IndexLock, HeadLock })
+	{
+		if (!Git.empty() && platform::Stat(lock).has_value())
+		{
+			return FString::FromPath(lock);
+		}
+	}
+	const std::scoped_lock lock(NestedMutex);
+	for (const SNested& nested : Nested)
+	{
+		if (FString file = nested.Provider != nullptr ? nested.Provider->FindLockFile() : FString(); !file.IsEmpty())
+		{
+			return file;
+		}
+	}
+	return {};
+}
+
 // A submodule is looked at once its provider is there, and nobody may have asked for anything in it yet.
 void CGitVcsProvider::PrepareLook (std::span<const FString> Files)
 {

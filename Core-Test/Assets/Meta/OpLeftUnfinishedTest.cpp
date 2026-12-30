@@ -409,6 +409,31 @@ TEST(OpSummaryTest, WhereTheFilesOfAStoppedOperationAreIsSaidInNumbers)
 			"Git is changing files, and has not come to an end. 1 of 4 files is in B"
 		},
 		{ move, { "Git", false, {}, 0u, 0u, 0u }, "Git is changing files, and has not come to an end" },
+		{
+			move,
+			{ "Git", false, { true, true, false, false, false, false }, 0u, 0u, 0u, "P:/x/.git/index.lock" },
+			"Git is changing files, and has not come to an end. 1 of 4 files is in B. If no git is running, delete "
+			"'P:/x/.git/index.lock'"
+		},
+		{
+			move,
+			{ "Git", false, {}, 0u, 0u, 0u, "P:/x/.git/index.lock" },
+			"Git is changing files, and has not come to an end. If no git is running, delete 'P:/x/.git/index.lock'"
+		},
+		{
+			move,
+			{
+				"",
+				false,
+				{ true, true, true, false, false, false },
+				0u,
+				0u,
+				2u,
+				{},
+				"cannot move '/Project/A/3.png': X"
+			},
+			"cannot move '/Project/A/3.png': X. 2 of 4 files are in B, 2 are gone"
+		},
 	};
 	for (const auto& one : cases)
 	{
@@ -422,6 +447,7 @@ TEST(OpSummaryTest, WhereTheFilesOfAStoppedOperationAreIsSaidInNumbers)
 		{ DescribeStoppedOp(move, cases[6].Stop), "Git got in the way of a move" },
 		{ "the files that it had moved are back at their old place", "Files of a move are back" },
 		{ "files that it had moved are gone", "Files of a move are gone" },
+		{ DescribeStoppedOp(move, std::end(cases)[-1].Stop), "A move could not go on" },
 	};
 	for (const auto& [why, row] : rows)
 	{

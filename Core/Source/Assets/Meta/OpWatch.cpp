@@ -9,6 +9,7 @@
 #include "Assets/FileHash.h"
 #include "Assets/Meta/LifecycleTypes.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/OpSummary.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Platform/FileMove.h"
@@ -275,10 +276,12 @@ FString OpWatch_T::PutBackAtEnd (const std::vector<bool>& Done, bool bLookedThen
 	return BringBackAtRest(true);
 }
 
-std::vector<size_t> OpWatch_T::FindStashed (const std::vector<bool>& Done)
+void OpWatch_T::FindLost (const std::vector<bool>& Done)
 {
 	TakeNotes(Done);
-	return FindPutAway(FindMissing());
+	Gone = FindMissing();
+	PutAway = FindPutAway(Gone);
+	std::erase_if(Gone, [this] (size_t Step) { return std::ranges::binary_search(PutAway, Step); });
 }
 
 // Of an earlier run, whose journal says which steps were done; it may have lost that, and then every Move may be done.
@@ -312,7 +315,8 @@ FString OpWatch_T::BringBackAtRest (bool bEnds)
 			}
 			if (!bEnds)
 			{
-				return FString::Format("{} is changing files, and has not come to an end", seen.Provider->GetName());
+				return DescribeStillChanging(
+					seen.Provider->GetName(), stop == WatchStop_E::Waited ? FindLeftLock(seen) : FString());
 			}
 			if (stop == WatchStop_E::Cancelled)
 			{
@@ -334,13 +338,9 @@ FString OpWatch_T::BringBackAtRest (bool bEnds)
 			States[step].bStays = States[step].bStays || !HasLastBytes(step);
 		}
 		const size_t count = BringBack(missing);
-		if (const auto gone = std::ranges::find_if(Gone, [this] (size_t Step) { return !States[Step].bStays; });
-			gone != Gone.end())
+		if (!WhyNotBack.IsEmpty())
 		{
-			const SAssetOpStep& step = *Steps[*gone].Step;
-			return FString::Format(
-				"'{}' is gone, and could not be put back",
-				unicode::ToDisplayText(States[*gone].bBack || step.ToPath.IsEmpty() ? step.Path : step.ToPath));
+			return WhyNotBack;
 		}
 		// Once more after files that have come, unless nothing was written meanwhile that could take them again.
 		if (count == 0u || std::ranges::all_of(Providers, [] (Seen_D& Seen)
@@ -474,6 +474,7 @@ void OpWatch_T::After (size_t Step)
 	if (const VcsLook_D look = step.bCaseOnly ? seen->Provider->Look() : VcsLook_D();
 		step.bCaseOnly && look.Activity == VcsActivity_E::Quiet)
 	{
+		seen->bAtRest = seen->bAtRest && look.Stamp == seen->Stamp;   // or another command wrote there, and nobody can tell
 		seen->Stamp = look.Stamp;
 	}
 }
@@ -580,6 +581,13 @@ WatchStop_E OpWatch_T::WaitForRest (Seen_D& Seen, uint64 BeganMs)
 	}
 }
 
+FString OpWatch_T::FindLeftLock (const Seen_D& Seen) const
+{
+	return LongestWaitMs == ~0u && Seen.Provider->Look().Activity == VcsActivity_E::Locked
+		? Seen.Provider->FindLockFile()
+		: FString();
+}
+
 /**
  * Waits until the VCS of Seen is at rest, and says whether the files are as they were left. A lock alone is most often a
  * command that looks at the tree, a `git status` of somebody's editor every second or so: the files are looked at as soon as it
@@ -618,6 +626,7 @@ bool OpWatch_T::Settle (Seen_D& Seen, bool bAtEnd)
 				return true;
 			}
 			StoppedBy = Seen.Provider;
+			LockFile = bLockStays ? FindLeftLock(Seen) : FString();
 			// Not at a start, which waits for a moment only: its files may be on their way.
 			if (bChanged && LongestWaitMs == ~0u)
 			{
@@ -821,6 +830,7 @@ size_t OpWatch_T::BringBack (const std::vector<size_t>& Lost)
 	size_t count = 0u;
 	PutAway = FindPutAway(Lost);
 	Gone.clear();
+	WhyNotBack = FString();
 	for (const size_t step : Lost)
 	{
 		if (std::ranges::binary_search(PutAway, step))
@@ -907,10 +917,21 @@ bool OpWatch_T::GiveBack (size_t Step)
 		: platform::LinkOrCopyFile(GetSecondName(Step), target, &error);
 	if (!bBack)
 	{
-		log::Error(
-			log::Assets, "'{}' is gone, and could not be put back: {}",
-			unicode::ToDisplayText(step.Kind == EAssetOpStep::WriteFile || state.bBack ? step.Path : step.ToPath),
-			unicode::ToDisplayText(error));
+		const FString file =
+			unicode::ToDisplayText(step.Kind == EAssetOpStep::WriteFile || state.bBack ? step.Path : step.ToPath);
+		log::Error(log::Assets, "'{}' is gone, and could not be put back: {}", file, unicode::ToDisplayText(error));
+		if (WhyNotBack.IsEmpty())
+		{
+			WhyNotBack = FString::Format(
+				"'{}' is gone, and could not be put back: {}", file,
+				unicode::ToDisplayText(error).Replace(unicode::ToDisplayText(FString::FromPath(target)), file));
+			if (step.Kind != EAssetOpStep::WriteFile)
+			{
+				WhyNotBack.AppendFormat(
+					". Its content is in Local/Assets/Undo/{}/{}", FString::FromPath(UndoFolder.filename()),
+					FString::FromPath(GetSecondName(Step).filename()));
+			}
+		}
 		return false;
 	}
 	state.bDone = !state.bBack;

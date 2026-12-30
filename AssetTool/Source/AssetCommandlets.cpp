@@ -294,7 +294,13 @@ int32 RunFileCommand (
 		PrintAssets(Context, Run, outcome);
 	}
 	bDone = bDone && leftOut == 0u;   // whoever goes by the exit code takes 0 for all that was asked for
+	const FString waiting = bPlanned && bDryRun ? DescribeWaitingOperation(Context) : FString();
+	bDone = bDone && waiting.IsEmpty();
 	PrintProblems(Context, commands, outcome);
+	if (!waiting.IsEmpty())
+	{
+		Context.PrintError("error: " + waiting);
+	}
 	if (!bPlanned && MayMeanFolder(Command))
 	{
 		Context.Print(FString::Format(
@@ -302,6 +308,11 @@ int32 RunFileCommand (
 			ToDisplayText(Command.Items.front().To)));
 	}
 	const FString text = !bPlanned ? FString::Format("{}: refused, and nothing written", Verb)
+		: !waiting.IsEmpty()
+			? FString::Format(
+				"{}: {} step(s), and nothing written (a dry run). It would be refused until that operation is finished or "
+				"abandoned",
+				Verb, steps)
 		: bDryRun ? FString::Format("{}: {} step(s), and nothing written (a dry run)", Verb, steps)
 		: GetTextWithoutNote(outcome);
 	Context.Print(text);

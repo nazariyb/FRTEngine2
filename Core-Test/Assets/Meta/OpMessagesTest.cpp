@@ -562,6 +562,53 @@ TEST(OpMessagesTest, WhoRetriesIsSentToTheStashFirstAndToldWhatWasLeft)
 	EXPECT_EQ(CountFilesIn(world, kTo), 5u);
 }
 
+// What git had done is long over then, and the person has to do something else.
+TEST(OpMessagesTest, ARetryThatFailsForAnotherReasonSaysThatOneFromThenOn)
+{
+	FileWorld_T world("Інша причина");
+	world.WriteProject();
+	world.Open();
+	TakeTheFirstAway(world);
+	(void)world.Run(MakeCommand(AssetCommandKind_E::Move, { OfPath(kFrom, kTo) }));
+	world.Tree.Vcs.SetBetweenMoves(nullptr);
+	FString open;
+	for (const auto& [path, bytes] : world.Capture())
+	{
+		if (path.View().StartsWith(kFrom) && !path.View().EndsWith('/'))
+		{
+			open = path;
+		}
+	}
+	const HANDLE holder = CreateFileW(
+		world.Tree.Abs(open).c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+	const AssetCommandOutcome_D retried =
+		world.Run(MakeCommand(AssetCommandKind_E::RetryOperation, { OfPath("/Project") }));
+	CloseHandle(holder);
+	EXPECT_EQ(retried.State, AssetCommandState_E::NotApplied);
+	const FString why =
+		FString::Format("cannot move '{}': another program has it open. 3 of 6 files are in Каміння. ", open);
+	EXPECT_EQ(
+		retried.Text,
+		why + "\"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" ends it where it "
+			"stands and puts back files that got lost on the way");
+	std::vector<SProblemEntry> lines = ListUnfinishedOperations(*world.Registry->GetRepairs());
+	ASSERT_EQ(lines.size(), 1u);
+	EXPECT_EQ(
+		lines[0].Problem.Message,
+		FString::Format(
+			"A move could not go on. The move of /Project/Зброя to /Project/Каміння (6 files) is not finished: {}\"Retry\" "
+			"goes on with what is there now, \"Abandon\" ends it where it stands and puts back files that got lost on the "
+			"way",
+			why));
+	EXPECT_EQ(
+		world.Run(MakeCommand(AssetCommandKind_E::RetryOperation, { OfPath("/Project") })).State,
+		AssetCommandState_E::Applied);
+	EXPECT_EQ(CountFilesIn(world, kTo), 6u);
+	lines = ListUnfinishedOperations(*world.Registry->GetRepairs());
+	EXPECT_TRUE(lines.empty());
+}
+
 TEST(OpMessagesTest, ARetryThatIsStoppedAgainSaysTheSame)
 {
 	FileWorld_T world("Знову");

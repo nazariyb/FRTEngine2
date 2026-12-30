@@ -308,9 +308,12 @@ private:
 	[[nodiscard]] FString DescribeUndone (const SAssetOp& Op, const std::vector<bool>& Done) const;
 	[[nodiscard]] SVcsResult Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& Report, uint32 LongestWaitMs = ~0u);
 	[[nodiscard]] SVcsResult StopForVcs (SPlan& Plan, bool bReplay, bool bMayWait, SAssetWriteReport& Report);
+	// For a watch that looks for the files of a logged op.
+	[[nodiscard]] std::vector<WatchedStep_D> ListWatched (const SAssetOp& Op) const;
+	// After a run that a person had asked for: the op waits on, for Reason. bLooked: SOpJournalContents.
+	void HoldAgain (const SAssetOp& Op, const FString& Reason, bool bLooked, SAssetWriteReport& OutReport);
 	// Of an unfinished op that is not gone on with: puts back what it had moved and the VCS took away without having it. Done:
 	// as the log has it, by step. Not empty: why a file of it is still gone.
-	[[nodiscard]] std::vector<WatchedStep_D> ListWatched (const SAssetOp& Op) const;
 	[[nodiscard]] FString PutBackAtEnd (const SOpJournalContents& Contents, SAssetWriteReport& OutReport) const;
 	[[nodiscard]] SVcsResult ExecuteMovesOrTrashes (
 		SPlan& Plan,

@@ -4424,13 +4424,22 @@ std::vector<FString> DescribeUnfinishedOperations (
 		const FString what = bRead
 			? FString::Format("{} is not finished (its journal is {})", DescribeOp(contents.Unfinished->Op), journal)
 			: FString::Format("an unfinished operation waits in {}", journal);
+		FString held = contents.Held;
+		if (bRead && held.IsEmpty() && !Claim.Lock.has_value() && Request.Mounts != nullptr)
+		{
+			// Its owner goes on with it no more than this process does, once somebody has put its files back.
+			SAssetWriterDesc desc;
+			desc.Mounts = Request.Mounts;
+			desc.OwnerRoot = Root;
+			held = CAssetWriter(std::move(desc)).GetWhyItWaits();
+		}
 		if (!Claim.Waits.IsEmpty())
 		{
 			lines.push_back(Claim.Waits);
 		}
-		else if (bRead && !contents.Held.IsEmpty() && !(Claim.Lock.has_value() && bLifecycleRollsForward))
+		else if (bRead && !held.IsEmpty() && !(Claim.Lock.has_value() && bLifecycleRollsForward))
 		{
-			lines.push_back(DescribeWaitingOp(contents.Unfinished->Op, contents.Held));
+			lines.push_back(DescribeWaitingOp(contents.Unfinished->Op, held));
 		}
 		else if (!Claim.Lock.has_value())
 		{

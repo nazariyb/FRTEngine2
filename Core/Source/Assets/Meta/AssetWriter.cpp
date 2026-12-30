@@ -1212,6 +1212,12 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 				NameByMountPath(result.Message, Plan.Steps[step].From, steps[step].Path);
 				NameByMountPath(result.Message, Plan.Steps[step].To, steps[step].ToPath);
 			}
+			if (bReplay && Plan.bLooked && Report.bChangedDisk)
+			{
+				// What was missing before this run stays so; what this run has moved has to be looked for as well.
+				Plan.bLooked = watch.Finish();
+				return Plan.bLooked ? result : stopForVcs();
+			}
 			return result;
 		}
 		if (!bMovesOrTrashes && done != AssetStepResult_E::Skipped)
@@ -1289,6 +1295,7 @@ SVcsResult CAssetWriter::StopForVcs (SPlan& Plan, bool bReplay, bool bMayWait, S
 	}
 	VcsStop_D stop;
 	stop.Vcs = FString(name);
+	stop.LockFile = watch.GetLockFile();
 	stop.bChanged = watch.GetStop() == WatchStop_E::Changed;
 	stop.Done = watch.FindDone();
 	if (stop.bChanged)
@@ -1324,7 +1331,32 @@ SVcsResult CAssetWriter::StopForVcs (SPlan& Plan, bool bReplay, bool bMayWait, S
 	return Failure(why);
 }
 
-// For a watch that looks for the files of a logged op.
+void CAssetWriter::HoldAgain (const SAssetOp& Op, const FString& Reason, bool bLooked, SAssetWriteReport& OutReport)
+{
+	SOpJournalContents contents;
+	(void)ReadOpJournal(Journal.GetPath(), contents);   // with what that run has done
+	OpWatch_T watch(ListWatched(Op), GetUndoFolder(Desc.OwnerRoot, Op.Id), Desc.bEndsWaits);
+	watch.FindLost(contents.Done);
+	VcsStop_D stop;
+	stop.Reason = Reason;
+	stop.Done = watch.FindDone();
+	stop.PutAway = watch.GetPutAway().size();
+	stop.Gone = watch.GetGone().size();
+	if (stop.PutAway != 0u)
+	{
+		stop.Vcs = FString(watch.GetProvider(watch.GetPutAway().front())->GetName());
+	}
+	OutReport.WhyUnfinished = DescribeStoppedOp(Op, stop);
+	FString error;
+	OutReport.bAsksPerson = Journal.Hold(Op.Id, OutReport.WhyUnfinished, bLooked, &error);
+	if (!OutReport.bAsksPerson)
+	{
+		log::Warning(
+			log::Assets, "The operation journal '{}' does not say why '{}' stopped: {}",
+			ToDisplayText(FString::FromPath(Journal.GetPath())), Op.Verb, ToDisplayText(error));
+	}
+}
+
 std::vector<WatchedStep_D> CAssetWriter::ListWatched (const SAssetOp& Op) const
 {
 	std::vector<WatchedStep_D> watched;
@@ -2273,12 +2305,11 @@ bool CAssetWriter::FinishLogged (
 	else
 	{
 		OpWatch_T watch(ListWatched(entry.Op), GetUndoFolder(Desc.OwnerRoot, entry.Op.Id), Desc.bEndsWaits);
-		if (const std::vector<size_t> stashed = watch.FindStashed(contents.Done); !stashed.empty())
+		watch.FindLost(contents.Done);
+		if (const std::vector<size_t>& stashed = watch.GetPutAway(); !stashed.empty())
 		{
-			const SAssetOpStep& first = entry.Op.Steps[stashed.front()];
-			const IVcsProvider* const provider = FindProvider(first.ToPath.IsEmpty() ? first.Path : first.ToPath);
 			OutReport.PutAway = ListFiles(entry.Op, watch, stashed);
-			return wait(DescribeStashedOp(entry.Op, provider->GetName(), stashed));
+			return wait(DescribeStashedOp(entry.Op, watch.GetProvider(stashed.front())->GetName(), stashed));
 		}
 	}
 	if (OnBegin)
@@ -2313,11 +2344,18 @@ bool CAssetWriter::FinishLogged (
 	}
 	if (result.Error != EVcsError::None)
 	{
+		const bool bEndedByTest = OutReport.bLeftUnfinished;
 		OutReport.bLeftUnfinished = true;
 		OutReport.WhyUnfinished = result.Message;
+		// The reason that a person had read is an old one now. An op that waited for nobody goes on with the next start.
+		if (bAsked && !bEndedByTest && !OutReport.bStoppedByVcs
+			&& (!contents.Held.IsEmpty() || !DescribeUndone(entry.Op, contents.Done).IsEmpty()))
+		{
+			HoldAgain(entry.Op, result.Message, plan.bLooked, OutReport);
+		}
 		if (OutError != nullptr)
 		{
-			*OutError = result.Message;
+			*OutError = OutReport.WhyUnfinished;
 		}
 		return false;
 	}

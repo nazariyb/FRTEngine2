@@ -161,6 +161,11 @@ public:
 
 	virtual uint32 GetPatienceMs () const override { return PatienceMs; }
 
+	virtual FString FindLockFile () const override
+	{
+		return Activity == VcsActivity_E::Locked ? FString("P:/x/.git/index.lock") : FString();
+	}
+
 	virtual SVcsResult FindPutAway (
 		std::span<const VcsMissing_D> Files,
 		std::chrono::system_clock::time_point,
@@ -1076,6 +1081,7 @@ TEST_F(OpWatchTest_T, AStartHasOneTimeForAllThatItWaitsFor)
 	SAssetWriteReport started;
 	EXPECT_FALSE(restarted->FinishByItself(started, nullptr, 300u));
 	EXPECT_FALSE(started.bAsksPerson) << "the next operation finishes it";
+	EXPECT_EQ(started.WhyUnfinished.Contains("delete"), false) << "too soon to tell: " << started.WhyUnfinished.CStr();
 	EXPECT_TRUE(Tree->Exists(GetPath("BulkA", 1u)));
 	EXPECT_TRUE(Tree->Exists(GetPath("Bulk", 5u))) << Where().CStr();
 	Provider.OnFile = nullptr;
@@ -1314,6 +1320,45 @@ TEST_F(OpWatchTest_T, WhatIsTakenBesideALockThatStaysIsLookedForWhenAPersonDecid
 	FString error;
 	EXPECT_TRUE(Tree->Writer->Abandon(left, ended, &error)) << error.CStr();
 	EXPECT_STREQ(Where().CStr(), "NNONNNNN");
+}
+
+// A git that crashed leaves its lock, and no wait ends then: only a person can tell, and has to know which file it is.
+TEST_F(OpWatchTest_T, ALockThatStaysIsNamedToWhoeverWaits)
+{
+	constexpr FStringView kSaid = ". If no git is running, delete 'P:/x/.git/index.lock'";
+	Provider.PatienceMs = 60u;
+	Provider.OnFile = [&] (size_t File)
+	{
+		if (File == 4u)
+		{
+			Provider.Write(VcsActivity_E::Locked);
+		}
+	};
+	const SVcsResult stopped = Run(MakeMoves());
+	Provider.OnFile = nullptr;
+	EXPECT_TRUE(stopped.Message.EndsWith(kSaid)) << stopped.Message.CStr();
+	EXPECT_TRUE(Tree->Writer->GetWhyItWaits().EndsWith(kSaid)) << Tree->Writer->GetWhyItWaits().CStr();
+
+	// Nor does a retry get further, whatever it waits for first.
+	for (const bool bGone : { false, true })
+	{
+		if (bGone)
+		{
+			Take("BulkA", 1u, false);
+		}
+		SAssetWriteReport retried;
+		FString error;
+		EXPECT_FALSE(Tree->Writer->RollForward(retried, &error));
+		EXPECT_TRUE(error.StartsWith("Git is changing files, and has not come to an end")) << error.CStr();
+		EXPECT_TRUE(error.Contains(kSaid)) << error.CStr();
+	}
+
+	Provider.Write(VcsActivity_E::Quiet);
+	Provider.PatienceMs = 20000u;
+	SAssetWriteReport retried;
+	FString error;
+	EXPECT_TRUE(Tree->Writer->RollForward(retried, &error)) << error.CStr();
+	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
 }
 
 TEST_F(OpWatchTest_T, AFileThatStaysHeldEndsTheMoveWhateverIsWrittenMeanwhile)
@@ -1739,4 +1784,91 @@ TEST_F(OpWatchTest_T, ARetryIsRefusedWhileTheStashHoldsFilesOfTheMove)
 	EXPECT_EQ(retried.Changed, (std::vector<FString> { "/Project/Bulk/5.txt", "/Project/Bulk/6.txt" }));
 	ASSERT_EQ(retried.Whys.size(), 2u);
 	EXPECT_EQ(retried.Whys[0], "'/Project/Bulk/5.txt' was left as it is: it is gone");
+}
+
+// Git renames a file that it knows in the case only by a command of its own. What another one wrote meanwhile looks the same.
+TEST_F(OpWatchTest_T, ARenameInTheCaseAloneHidesNoCommand)
+{
+	Tree->Write("/Project/Знак.txt", "знак");
+	SAssetOp op = MakeMoves();
+	op.Steps.push_back(FileStep(EAssetOpStep::Move, "/Project/Знак.txt", "знак", "/Project/знак.txt"));
+	std::optional<PlayedProvider_T::Clock_T::time_point> written;
+	Provider.OnReady = [&] (size_t)
+	{
+		if (!written.has_value() && Where() == "NNNNNNNN")
+		{
+			Provider.Write(VcsActivity_E::Quiet);
+			written = PlayedProvider_T::Clock_T::now();
+		}
+	};
+	bool bTaken = false;
+	Provider.OnLook = [&]
+	{
+		if (written.has_value() && !bTaken
+			&& PlayedProvider_T::Clock_T::now() - *written >= std::chrono::milliseconds(300))
+		{
+			Provider.Play(VcsActivity_E::Rewriting, 2u, [&]
+			{
+				bTaken = true;
+				Take("BulkA", 2u, false);
+			});
+		}
+	};
+	const SVcsResult result = Run(op);
+	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
+	EXPECT_TRUE(bTaken) << "the operation ended before the command could show itself";
+	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+}
+
+// A retry that a person asked for and that does not get through for a reason of its own: that is what the row has to say, and
+// what the person had deleted meanwhile stays deleted.
+TEST_F(OpWatchTest_T, ARetryThatFailsSaysWhyAndForgetsNothingThatWasLookedAt)
+{
+	Provider.OnFile = [&] (size_t File)
+	{
+		if (File == 4u)
+		{
+			Provider.Play(VcsActivity_E::Locked, 2u, [&] { Take("BulkA", 1u, false); });
+		}
+	};
+	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+	ASSERT_STREQ(Where().CStr(), "NNNNOOOO");
+	Provider.OnFile = nullptr;
+	Take("BulkA", 0u, false);
+	{
+		const HeldFile_T held(Tree->Abs(GetPath("Bulk", 6u)));
+		SAssetWriteReport retried;
+		EXPECT_FALSE(Tree->Writer->RollForward(retried));
+	}
+	EXPECT_STREQ(Where().CStr(), "-NNNOOOO");
+	const FString why = Tree->Writer->GetWhyItWaits();
+	EXPECT_TRUE(why.Contains("'/Project/Bulk/6.txt'")) << why.CStr();
+	EXPECT_TRUE(why.EndsWith(". 3 of 8 files are in BulkA, 1 is gone")) << why.CStr();
+	EXPECT_FALSE(why.Contains("Git changed files")) << why.CStr();
+	SOpJournalEntry left;
+	SAssetWriteReport ended;
+	FString error;
+	EXPECT_TRUE(Tree->Writer->Abandon(left, ended, &error)) << error.CStr();
+	EXPECT_STREQ(Where().CStr(), "-NNNOOOO");
+}
+
+// Then the person has to get at the last name of the file himself.
+TEST_F(OpWatchTest_T, AFileThatCannotBePutBackIsNamedWithTheReasonAndItsLastName)
+{
+	Tree->Writer->SetStopAfterStepForTest(4u);
+	const SAssetOp op = MakeMoves();
+	EXPECT_NE(Run(op).Error, EVcsError::None);
+	EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/BulkA")));
+	Tree->Write("/Project/BulkA", "тека стала файлом");
+	SOpJournalEntry left;
+	SAssetWriteReport ended;
+	FString error;
+	EXPECT_FALSE(Tree->Writer->Abandon(left, ended, &error));
+	EXPECT_TRUE(error.StartsWith(
+		"'/Project/BulkA/0.txt' is gone, and could not be put back: Cannot create '/Project/BulkA/0.txt': "))
+		<< error.CStr();
+	EXPECT_TRUE(error.EndsWith(FString::Format(
+		". Its content is in Local/Assets/Undo/{}/second-0", FString::FromPath(GetFolder(op).filename()))))
+		<< error.CStr();
+	EXPECT_TRUE(Tree->Writer->GetUnfinished().has_value());
 }

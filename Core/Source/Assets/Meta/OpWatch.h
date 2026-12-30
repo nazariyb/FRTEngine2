@@ -115,9 +115,9 @@ public:
 	// The lists of steps name what came back and what stays missing.
 	// Not empty as well when such a command does not come to an end. A lock that stays is none: a git that crashed leaves one.
 	[[nodiscard]] FString PutBackAtEnd (const std::vector<bool>& Done, bool bLooked);
-	// Of an operation that somebody wants to go on with, by what the journal has of it (Done): the steps whose file is at none of
-	// its places, and is put away by the VCS.
-	[[nodiscard]] std::vector<size_t> FindStashed (const std::vector<bool>& Done);
+	// Of an operation that stands still, by what the journal has of it (Done): fills the lists of the steps whose file is at none
+	// of its places, GetPutAway() where the VCS has it, and GetGone().
+	void FindLost (const std::vector<bool>& Done);
 	// Looks at the files as they are, and gives a second name to those that an earlier run has moved. Before the first step.
 	void Begin (bool bReplay);
 	// Whether the operation may go on with Step, a Move with its second name. Waits while the VCS is at work; false once the
@@ -144,8 +144,12 @@ public:
 	[[nodiscard]] bool IsOfNewMetasOnly () const noexcept { return bMetasOnly; }
 	[[nodiscard]] uint32 GetWaitedMs () const noexcept { return static_cast<uint32>(WaitedMs); }
 	[[nodiscard]] bool IsDone (size_t Step) const { return States[Step].bDone; }
+	// The provider that has the files of Step.
+	[[nodiscard]] const IVcsProvider* GetProvider (size_t Step) const { return Steps[Step].Provider; }
 	// The provider whose tree it is about, once stopped.
 	[[nodiscard]] const IVcsProvider* GetStoppedBy () const noexcept { return StoppedBy; }
+	// Its lock file, when that stayed for longer than anybody waits: one that a command which crashed may have left.
+	[[nodiscard]] const FString& GetLockFile () const noexcept { return LockFile; }
 	// Once stopped: every file that the operation has done was looked for behind the last write of the only VCS that it is
 	// about, and is there or with the VCS. What goes later goes because somebody wants it.
 	[[nodiscard]] bool HasLooked () const noexcept { return bLooked; }
@@ -196,6 +200,9 @@ private:
 	// A moment, unless this process ends or it has been too long since BeganMs.
 	[[nodiscard]] WatchStop_E WaitABit (const Seen_D& Seen, uint64 BeganMs);
 	[[nodiscard]] WatchStop_E WaitForRest (Seen_D& Seen, uint64 BeganMs);
+	// Behind a wait that came to no end: the lock file of Seen's VCS. Empty at a start, which waits for a moment only, and
+	// while anything but a lock was in the way.
+	[[nodiscard]] FString FindLeftLock (const Seen_D& Seen) const;
 	// bPutsAway: a command was seen that puts files away. Without, another file in the place of the op's is somebody's save.
 	[[nodiscard]] bool HasChanged (const Seen_D& Seen, bool bPutsAway);
 	[[nodiscard]] bool TakeAsSaved (size_t Step);
@@ -234,6 +241,8 @@ private:
 	platform::SFileIdentity UndoIdentity;   // of a file in UndoFolder: only its volume has a second name there
 	WatchStop_E Stopped = WatchStop_E::No;
 	const IVcsProvider* StoppedBy = nullptr;
+	FString LockFile;
+	FString WhyNotBack;         // of the first file that BringBack could not give its place
 	bool bCameToRest = false;   // when what was lost was put back: nothing takes it again
 	bool bLooked = false;
 	std::vector<size_t> PutBack;

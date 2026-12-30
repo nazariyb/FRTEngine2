@@ -148,6 +148,13 @@ constexpr FStringLiteral kWaysOn =
 	return FString::Format("T{}", DescribeOp(Op).View().RightChop(1u));
 }
 
+[[nodiscard]] FString DescribeLockFile (const FString& File)
+{
+	return File.IsEmpty()
+		? FString()
+		: FString::Format(". If no git is running, delete '{}'", unicode::ToDisplayText(File));
+}
+
 // Whether a file of Step is one of those that OpSummary_D::Files counts.
 [[nodiscard]] bool IsCounted (OpSummaryKind_E Kind, EAssetOpStep Step)
 {
@@ -211,11 +218,14 @@ FString DescribeWaitingOpInPanel (const SAssetOp& Op, FStringView Why)
 	const FStringView what = kind == OpSummaryKind_E::Move ? "a move"
 		: kind == OpSummaryKind_E::Delete ? "a deletion"
 		: "an operation";
+	// The two with "that it had" are CAssetWriter::DescribeUndone's.
 	const FString row = Why.Contains(kChangedFiles)
 			? FString::Format("{} changed files of {}", Why.SplitFirst(kChangedFiles).Left, what)
 		: Why.Contains(kStillChanging)
 			? FString::Format("{} got in the way of {}", Why.SplitFirst(kStillChanging).Left, what)
-		: FString::Format("Files of {} are {}", what, Why.Contains(" are gone") ? "gone" : "back");
+		: Why.StartsWith("files that it had ") ? FString::Format("Files of {} are gone", what)
+		: Why.StartsWith("the files that it had ") ? FString::Format("Files of {} are back", what)
+		: FString::Format("A{} could not go on", what.RightChop(1u));
 	return FString::Format(
 		"{}. {} is not finished: {}. {}\"Retry\" goes on with what is there now, \"Abandon\" ends it where it stands and puts back "
 		"files that got lost on the way",
@@ -234,10 +244,13 @@ FString DescribeStoppedOp (const SAssetOp& Op, const VcsStop_D& Stop)
 		: summary.Kind == OpSummaryKind_E::Delete ? "deleted"
 		: "written";
 	const auto are = [] (size_t Count, FStringView One, FStringView Several) { return Count == 1u ? One : Several; };
-	FString text = Stop.bChanged ? FString::Format("{}{}{}", Stop.Vcs, kChangedFiles, verb) : Stop.Vcs + kStillChanging;
+	FString text = !Stop.Reason.IsEmpty() ? Stop.Reason
+		: Stop.bChanged ? FString::Format("{}{}{}", Stop.Vcs, kChangedFiles, verb)
+		: Stop.Vcs + kStillChanging;
+	const FString lock = DescribeLockFile(Stop.LockFile);
 	if (done + Stop.PutBack + Stop.PutAway + Stop.Gone == 0u)
 	{
-		return text;   // nothing has happened to a file
+		return text + lock;   // nothing has happened to a file
 	}
 	text.AppendFormat(
 		". {} of {} {} {}", done, CountFiles(summary.Files), are(done, "is", "are"),
@@ -257,7 +270,12 @@ FString DescribeStoppedOp (const SAssetOp& Op, const VcsStop_D& Stop)
 	{
 		text.AppendFormat(", {} {} gone", Stop.Gone, are(Stop.Gone, "is", "are"));
 	}
-	return text;
+	return text + lock;
+}
+
+FString DescribeStillChanging (FStringView Vcs, const FString& LockFile)
+{
+	return FString::Format("{}{}{}", Vcs, kStillChanging, DescribeLockFile(LockFile));
 }
 
 FString DescribeStashedOp (const SAssetOp& Op, FStringView Vcs, const std::vector<size_t>& Steps)

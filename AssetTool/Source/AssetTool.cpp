@@ -300,7 +300,8 @@ int32 RunAssetTool ()
 		std::shared_ptr<const assets::CMountTable> rollMounts;
 		assets::CVcsProviderSet rollProviders;
 		std::vector<std::pair<assets::MountId, assets::IVcsProvider*>> rollProviderList;
-		if (!request.bReadOnly && !bEndsUnfinished && assets::HasUnfinishedOperation(request.Root))
+		// The mounts are asked for by a read-only run too: they say whether the operation waits for a person.
+		if (!bEndsUnfinished && assets::HasUnfinishedOperation(request.Root))
 		{
 			request.OnFinishing = [&context] (const assets::SAssetOp& Op)
 			{
@@ -365,8 +366,9 @@ int32 RunAssetTool ()
 					"{}: cannot take the writer lock of {}: {}", commandlet->Name, context.GetMountName(),
 					ownership.Root.Error));
 		}
-		// validate and fix list an operation that waits for a person as an error of theirs. The run's own root comes first.
-		const bool bListed = !unfinished.empty() && (commandlet->Run == &RunValidate || commandlet->Run == &RunFix)
+		// These list an operation that waits for a person as an error of theirs. The run's own root comes first.
+		const bool bListed = !unfinished.empty()
+			&& (commandlet->Run == &RunValidate || commandlet->Run == &RunFix || commandlet->Run == &RunStatus)
 			&& !DescribeWaitingOperation(context).IsEmpty();
 		for (size_t line = bListed ? 1u : 0u; line < unfinished.size(); ++line)
 		{
