@@ -194,7 +194,7 @@ FString OpWatch_T::PutBackOfEarlierRun ()
 		: FString();
 }
 
-FString OpWatch_T::PutBackAtEnd (const std::vector<bool>& Done, bool bKnown)
+FString OpWatch_T::PutBackAtEnd (const std::vector<bool>& Done, bool bLookedThen)
 {
 	if (bMetasOnly)
 	{
@@ -206,7 +206,7 @@ FString OpWatch_T::PutBackAtEnd (const std::vector<bool>& Done, bool bKnown)
 		Providers, [] (const Seen_D& Seen) { return Seen.Provider->Look().Activity == VcsActivity_E::Rewriting; });
 	for (const size_t step : missing)
 	{
-		States[step].bStays = bKnown && !bPutsAway;
+		States[step].bStays = bLookedThen && !bPutsAway;
 	}
 	return BringBackAtRest(true);
 }

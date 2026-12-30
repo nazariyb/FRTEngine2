@@ -2528,6 +2528,42 @@ TEST_F(AssetToolRegistryTest, AnOperationThatWasInterruptedIsFinishedOnlyWhileNo
 	EXPECT_EQ(RunOnProject({ "validate" }).ExitCode, 0);
 }
 
+// Whoever ends an operation whose process died loses no file of it that git may have taken since: the verb puts it back, and
+// says so.
+TEST_F(AssetToolRegistryTest, AnOperationThatIsAbandonedGivesBackWhatIsGone)
+{
+	const std::filesystem::path git = platform::FindOnPath("git");
+	if (git.empty())
+	{
+		GTEST_SKIP() << "no git.exe on PATH";
+	}
+	ASSERT_EQ(test::RunGit(git, ProjectDir, { "init", "-q" }).ExitCode, 0);
+	const assets::CMountTable mounts = test::meta::ResolveMounts(
+		paths::GetEngineDir(), paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(), ProjectDir);
+	assets::SAssetWriterDesc desc;
+	desc.Mounts = &mounts;
+	desc.OwnerRoot = ProjectDir;
+	desc.bHoldsLock = true;
+	assets::CAssetWriter writer(std::move(desc));
+	writer.SetStopAfterStepForTest(1u);
+	EXPECT_NE(
+		writer.Run(test::meta::MakeOp({
+			test::meta::WriteStep("/Project/Нотатки.txt", "текст"), test::meta::WriteStep("/Project/z.txt", "z")
+		})).Error,
+		assets::EVcsError::None);
+	const std::filesystem::path notes = ProjectDir / "Content" / FStringView("Нотатки.txt").ToPath();
+	ASSERT_TRUE(platform::RemoveFile(notes));
+
+	const test::SProcessResult abandoned = RunOnProject({ "fix", "--abandon" });
+	EXPECT_EQ(abandoned.ExitCode, 0) << abandoned.Output.CStr() << abandoned.Errors.CStr();
+	EXPECT_TRUE(abandoned.Output.Contains("'/Project/Нотатки.txt' was gone, and was put back"))
+		<< abandoned.Output.CStr();
+	EXPECT_TRUE(
+		abandoned.Output.Contains("Abandoned the operation \"test\" (2 files): 1 file that was gone was put back"))
+		<< abandoned.Output.CStr();
+	EXPECT_EQ(platform::ReadFileText(notes).value_or(FString()), "текст");
+}
+
 // validate --staged, the pre-commit hook's check 6, over what a commit stages outside every mount's content, which the
 // mounts' providers (rooted at Content/) never list: the project's own Config/Assets.yml brings in its rule-file problems
 // (CRLF: VCS001, an unknown key: RULE001, both named /Project), and a staged deletion of Schemas/Migrations.yml the root's

@@ -1073,7 +1073,7 @@ TEST_F(OpWatchTest_T, WhatAPersonRemovedAfterACrashComesBackOnlyWhenAsked)
 			}
 
 			const FStringView why =
-				"files that it had moved are gone, and \"Retry\" brings back those that are nowhere else";
+				"files that it had moved are gone, and \"Retry\" and \"Abandon\" both bring back those that are nowhere else";
 			SAssetWriteReport started;
 			FString error;
 			EXPECT_EQ(Tree->Writer->GetWhyItWaits(), why);
@@ -1088,7 +1088,8 @@ TEST_F(OpWatchTest_T, WhatAPersonRemovedAfterACrashComesBackOnlyWhenAsked)
 			EXPECT_TRUE(
 				bRetry ? Tree->Writer->RollForward(started, &error) : Tree->Writer->Abandon(left, started, &error))
 				<< error.CStr();
-			EXPECT_STREQ(Where().CStr(), bRetry ? "NNNNNNNN" : "----OOOO");
+			EXPECT_STREQ(Where().CStr(), bRetry ? "NNNNNNNN" : "NNNNOOOO");
+			EXPECT_EQ(started.PutBack.size(), bRetry ? 0u : 4u);
 			EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
 		}
 	}
@@ -1516,4 +1517,32 @@ TEST_F(OpWatchTest_T, AnOperationDoesNotEndWhileACommandGoesOn)
 	EXPECT_TRUE(Tree->Writer->Abandon(left, ended, &error)) << error.CStr();
 	EXPECT_STREQ(Where().CStr(), "NNNNOOOO");
 	EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
+}
+
+// The files of an operation whose process ended are gone, and nobody has said so yet: no matter what they are.
+TEST_F(OpWatchTest_T, AnAbandonedOperationPutsBackWhatItHadMadeToo)
+{
+	Tree->Write("/Project/a.txt", "старе");
+	Tree->Writer->SetStopAfterStepForTest(5u);
+	EXPECT_NE(
+		Run(MakeOp({
+			PathStep(EAssetOpStep::MakeFolder, "/Project/Copies"),
+			CopyStep(GetPath("Bulk", 0u), "/Project/Copies/0.txt", GetText(0u)),
+			WriteStep("/Project/Copies/0.txt.meta", "мета"), WriteStep("/Project/n.txt", "новий"),
+			RewriteStep("/Project/a.txt", "нове", "старе"), WriteStep("/Project/z.txt", "ніколи")
+		})).Error,
+		EVcsError::None);
+	EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/Copies")));
+	EXPECT_TRUE(platform::RemoveFile(Tree->Abs("/Project/n.txt")));
+	Tree->Write("/Project/a.txt", "чуже");
+	SOpJournalEntry left;
+	SAssetWriteReport ended;
+	FString error;
+	EXPECT_TRUE(Tree->Writer->Abandon(left, ended, &error)) << error.CStr();
+	EXPECT_STREQ(Tree->Read("/Project/Copies/0.txt").CStr(), GetText(0u).CStr());
+	EXPECT_STREQ(Tree->Read("/Project/Copies/0.txt.meta").CStr(), "мета");
+	EXPECT_STREQ(Tree->Read("/Project/n.txt").CStr(), "новий");
+	EXPECT_STREQ(Tree->Read("/Project/a.txt").CStr(), "чуже") << "never over a file that is there";
+	EXPECT_FALSE(Tree->Exists("/Project/z.txt")) << "it had not come to that one";
+	EXPECT_EQ(ended.PutBack.size(), 3u);
 }

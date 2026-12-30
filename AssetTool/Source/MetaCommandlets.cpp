@@ -413,11 +413,29 @@ int32 EndUnfinishedOperation (CCommandletContext& Context, bool bRetry)
 	{
 		Context.Print("  " + why);
 	}
+	if (!bRetry)
+	{
+		const std::pair<const std::vector<FString>&, FStringView> lists[] = {
+			{ report.PutBack, "was gone, and was put back" }, { report.PutAway, "is in the stash" },
+			{ report.Gone, "is gone" }
+		};
+		for (const auto& [files, state] : lists)
+		{
+			for (const FString& file : files)
+			{
+				Context.Print(FString::Format("  '{}' {}", unicode::ToDisplayText(file), state));
+			}
+		}
+	}
 	const FStringView outcome = bRetry ? "finished" : "abandoned";
 	Context.Print(
 		bRetry
 			? FString::Format("Finished {}", what)
-			: FString::Format("Abandoned {}: every file stays as it is", what));
+			: FString::Format(
+				"Abandoned {}: {}", what,
+				report.PutBack.empty()
+					? FString("every file stays as it is")
+					: assets::DescribePutBack(report.PutBack.size())));
 	Context.PrintJson(CJsonObject()
 		.AddString("kind", "operation")
 		.AddString("outcome", outcome)

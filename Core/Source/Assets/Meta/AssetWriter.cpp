@@ -1315,7 +1315,7 @@ SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayW
 }
 
 // Not empty: why the op in the journal cannot end yet.
-FString CAssetWriter::PutBackAtEnd (const SOpJournalContents& Contents, bool bKnown, SAssetWriteReport& OutReport) const
+FString CAssetWriter::PutBackAtEnd (const SOpJournalContents& Contents, SAssetWriteReport& OutReport) const
 {
 	const SAssetOp& op = Contents.Unfinished->Op;
 	std::vector<WatchedStep_D> watched;
@@ -1332,7 +1332,8 @@ FString CAssetWriter::PutBackAtEnd (const SOpJournalContents& Contents, bool bKn
 		watched.push_back(std::move(one));
 	}
 	OpWatch_T watch(std::move(watched), GetUndoFolder(Desc.OwnerRoot, op.Id));
-	FString why = watch.PutBackAtEnd(Contents.Done, bKnown);
+	// What was looked for was all there or with the VCS, and what is missing since somebody has taken away.
+	FString why = watch.PutBackAtEnd(Contents.Done, Contents.bLooked);
 	OutReport.WaitedMs = watch.GetWaitedMs();
 	OutReport.PutBack = ListFiles(op, watch, watch.GetPutBack());
 	OutReport.PutAway = ListFiles(op, watch, watch.GetPutAway());
@@ -2107,7 +2108,7 @@ FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool
 		if (step.Kind == EAssetOpStep::Move && Resolve(step.Path, path, provider) && Resolve(step.ToPath, to, provider)
 			&& !Exists(to) && !Exists(path) && Exists(GetSecondNamePath(undoFolder, index)))
 		{
-			return "files that it had moved are gone, and \"Retry\" brings back those that are nowhere else";
+			return "files that it had moved are gone, and \"Retry\" and \"Abandon\" both bring back those that are nowhere else";
 		}
 	}
 	for (size_t index = 0u; index < Op.Steps.size() && index < Done.size(); ++index)
@@ -2301,11 +2302,8 @@ bool CAssetWriter::Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutRepo
 			"an operation in '{}' is unfinished, and only the holder of the writer lock ends it", journal));
 	}
 	// While the journal has the op: a later start empties the folder that they are in. A command of the VCS that goes on may take
-	// files yet. Of what is missing already the person was told, but for an op that stopped while the VCS was at work.
-	if (FString why = contents.Unfinished.has_value()
-		? PutBackAtEnd(contents, contents.Held.IsEmpty() || contents.bLooked, OutReport)
-		: FString();
-		!why.IsEmpty())
+	// files yet.
+	if (FString why = contents.Unfinished.has_value() ? PutBackAtEnd(contents, OutReport) : FString(); !why.IsEmpty())
 	{
 		return fail(std::move(why));
 	}

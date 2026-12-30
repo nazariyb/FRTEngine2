@@ -71,10 +71,11 @@ public:
 	// been moved to, if the VCS does not have it. Waits until the VCS is at rest. Not empty: why one of them is still gone.
 	[[nodiscard]] FString PutBackOfEarlierRun ();
 	// The same for an operation that ends where it stands: afterwards its undo folder may go. Done, by step, is what the journal
-	// has: a Move that is not done gets its old place, and what the operation has copied and written comes back too. Files that
-	// are missing already stay so where bKnown, unless a command is putting files away right now; the lists of steps name them.
+	// has: a Move that is not done gets its old place, and what the operation has copied and written comes back too. bLooked:
+	// nothing was missing when it stopped, so what is by now stays so, unless a command is putting files away at this moment.
+	// The lists of steps name what came back and what stays missing.
 	// Not empty as well when such a command does not come to an end. A lock that stays is none: a git that crashed leaves one.
-	[[nodiscard]] FString PutBackAtEnd (const std::vector<bool>& Done, bool bKnown);
+	[[nodiscard]] FString PutBackAtEnd (const std::vector<bool>& Done, bool bLooked);
 	// Looks at the files as they are, and gives a second name to those that an earlier run has moved. Before the first step.
 	void Begin (bool bReplay);
 	// Whether the operation may go on with Step, a Move with its second name. Waits while the VCS is at work; false once the

@@ -847,7 +847,8 @@ private:
 					MakeCommand(AssetCommandKind_E::RetryOperation, root), op.Root);
 			}
 			Add(EProblemFixKind::Apply, "Abandon",
-				"ends the operation where it stands: nothing is written, and the steps that were not done are listed",
+				"ends the operation where it stands: files that got lost on the way are put back, and the steps that were not "
+				"done are listed",
 				MakeCommand(AssetCommandKind_E::AbandonOperation, root), op.Root);
 		}
 	}

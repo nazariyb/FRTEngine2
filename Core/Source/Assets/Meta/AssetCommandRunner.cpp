@@ -22,6 +22,7 @@
 #include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/CommandHistory.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/OpSummary.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Vcs/VcsProvider.h"
@@ -58,7 +59,8 @@ constexpr FStringView kUnsaved = "it has unsaved changes: save them first, or re
 // How somebody goes on with an operation that cannot.
 constexpr FStringView kWayOut = "\"Retry\" or \"Abandon\" in the Asset problems panel";
 constexpr FStringView kWaysOn =
-	"\"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" leaves everything as it is";
+	"\"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" ends it where it stands and puts back "
+	"files that got lost on the way";
 // How many rebuilds a command has the build service know of at a time.
 constexpr size_t kMaxRebuildsAtOnce = 32u;
 // How long a plan waits for the files that the registry still reads: whoever asked sees nothing before it is made.
@@ -2351,6 +2353,10 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 				else
 				{
 					AddWarnings(*ticket, Outcome);
+					if (Outcome.State == AssetOpState_E::Abandoned && !Outcome.Report.PutBack.empty())
+					{
+						ticket->Remark += FString::Format(" {}.", DescribePutBack(Outcome.Report.PutBack.size()));
+					}
 				}
 				AskForStatus();
 				EndOp(*ticket, Outcome);

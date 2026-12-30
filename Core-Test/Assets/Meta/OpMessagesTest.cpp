@@ -106,8 +106,8 @@ TEST(OpMessagesTest, WhatTheVersionControlSystemStoppedSaysWhereTheFilesAreAndWh
 	EXPECT_EQ(
 		outcome.Text,
 		"Recording changed files while they were being moved. 3 of 6 files are in Каміння, 1 that Recording had removed was "
-		"put back. \"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" leaves everything as it "
-		"is");
+		"put back. \"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" ends it where it "
+		"stands and puts back files that got lost on the way");
 	EXPECT_EQ(world.Commands->GetStatus().Text, outcome.Text);
 	EXPECT_EQ(CountFilesIn(world, kTo), 3u);
 	EXPECT_EQ(CountFilesIn(world, kFrom), 3u);
@@ -122,7 +122,8 @@ TEST(OpMessagesTest, WhatTheVersionControlSystemStoppedSaysWhereTheFilesAreAndWh
 		lines[0].Problem.Message,
 		"Recording changed files of a move. The move of /Project/Зброя to /Project/Каміння (6 files) is not finished: "
 		"Recording changed files while they were being moved. 3 of 6 files are in Каміння, 1 that Recording had removed was "
-		"put back. \"Retry\" goes on with what is there now, \"Abandon\" leaves everything as it is");
+		"put back. \"Retry\" goes on with what is there now, \"Abandon\" ends it where it stands and puts "
+		"back files that got lost on the way");
 
 	SAssetCommand retry = MakeCommand(AssetCommandKind_E::RetryOperation, { OfPath(lines[0].Problem.Subject) });
 	const AssetCommandOutcome_D retried = world.Run(std::move(retry));
@@ -447,6 +448,52 @@ TEST(OpMessagesTest, WhatAnOperationThatWaitsHeldUpIsDoneWhenItIsOver)
 	}
 }
 
+// Whoever ends an operation has no other way to learn what became of its files.
+TEST(OpMessagesTest, AnEndedOperationSaysWhatBecameOfItsFiles)
+{
+	for (const bool bLooked : { false, true })
+	{
+		SCOPED_TRACE(bLooked ? "deleted since it had looked for all of them" : "gone when its process had ended");
+		FileWorld_T world(bLooked ? "Видалено" : "Зникло");
+		world.WriteProject();
+		if (bLooked)
+		{
+			world.Open();
+			TakeTheFirstAway(world);
+			(void)world.Run(MakeCommand(AssetCommandKind_E::Move, { OfPath(kFrom, kTo) }));
+			world.Tree.Vcs.SetBetweenMoves(nullptr);
+		}
+		else
+		{
+			world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 1u, 60000u });
+			LeaveARenameUnfinished(world);
+		}
+		const std::filesystem::path taken = GetMoves(world).front().Files[1].ToPath();
+		const FString name = FString::FromPath(taken.filename());
+		ASSERT_TRUE(platform::RemoveFile(taken));
+		if (!bLooked)
+		{
+			world.Open();
+		}
+		const AssetCommandOutcome_D ended =
+			world.Run(MakeCommand(AssetCommandKind_E::AbandonOperation, { OfPath("/Project") }));
+		EXPECT_EQ(ended.State, AssetCommandState_E::Applied) << FileWorld_T::Describe(ended).CStr();
+		EXPECT_EQ(
+			ended.Text,
+			bLooked
+				? "Ended the operation in /Project."
+				: "Ended the operation in /Project. 1 file that was gone was put back.");
+		EXPECT_EQ(platform::Stat(taken).has_value(), !bLooked);
+		const FString gone = FString::Format("'{}/{}' is gone", kTo, name);
+		EXPECT_EQ(std::ranges::count(ended.Problems, gone, &SDiagnostic::Message), bLooked ? 1 : 0)
+			<< FileWorld_T::Describe(ended).CStr();
+		EXPECT_FALSE(std::ranges::any_of(ended.Problems, [&name] (const SDiagnostic& Problem)
+		{
+			return Problem.Message.Contains(FString::Format("{}' was not moved", name));
+		})) << FileWorld_T::Describe(ended).CStr();
+	}
+}
+
 TEST(OpMessagesTest, ARetryThatIsStoppedAgainSaysTheSame)
 {
 	FileWorld_T world("Знову");
@@ -469,7 +516,7 @@ TEST(OpMessagesTest, ARetryThatIsStoppedAgainSaysTheSame)
 	EXPECT_EQ(
 		retried.Text,
 		"Recording changed files while they were being moved. 4 of 6 files are in Каміння, 1 that Recording had removed was "
-		"put back. \"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" leaves everything as it "
-		"is");
+		"put back. \"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" ends it where it "
+		"stands and puts back files that got lost on the way");
 }
 #endif

@@ -37,7 +37,7 @@ constexpr FStringLiteral kChangedFiles = " changed files while they were being "
 constexpr FStringLiteral kStillChanging = " is changing files, and has not come to an end";
 constexpr FStringLiteral kWaysOn =
 	"\"Retry\" in the Asset problems panel, or \"assets fix --retry\", goes on with what is there "
-	"now; \"Abandon\", or \"assets fix --abandon\", leaves everything as it is";
+	"now; \"Abandon\", or \"assets fix --abandon\", ends it where it stands and puts back files that got lost on the way";
 
 
 // The last folder that both are in; Path itself where Folder is empty.
@@ -216,7 +216,8 @@ FString DescribeWaitingOpInPanel (const SAssetOp& Op, FStringView Why)
 			? FString::Format("{} got in the way of {}", Why.SplitFirst(kStillChanging).Left, what)
 		: FString::Format("Files of {} are {}", what, Why.Contains(" are gone") ? "gone" : "back");
 	return FString::Format(
-		"{}. {} is not finished: {}. \"Retry\" goes on with what is there now, \"Abandon\" leaves everything as it is",
+		"{}. {} is not finished: {}. \"Retry\" goes on with what is there now, \"Abandon\" ends it where it stands and puts back "
+		"files that got lost on the way",
 		row, DescribeOpAtStart(Op), Why);
 }
 
@@ -256,6 +257,13 @@ FString DescribeStoppedOp (const SAssetOp& Op, const VcsStop_D& Stop)
 		text.AppendFormat(", {} {} gone", Stop.Gone, are(Stop.Gone, "is", "are"));
 	}
 	return text;
+}
+
+FString DescribePutBack (size_t Files)
+{
+	return Files == 1u
+		? FString("1 file that was gone was put back")
+		: FString::Format("{} files that were gone were put back", Files);
 }
 
 std::vector<SDiagnostic> ListStoppedOp (const SAssetWriteReport& Report)

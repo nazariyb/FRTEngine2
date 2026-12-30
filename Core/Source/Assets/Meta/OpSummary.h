@@ -45,6 +45,8 @@ struct VcsStop_D
 // Why Op waits then: "Git changed files while they were being moved. 149 of 400 files are in RockX, 5 that Git had removed were
 // put back".
 [[nodiscard]] FRT_CORE_API FString DescribeStoppedOp (const SAssetOp& Op, const VcsStop_D& Stop);
+// "12 files that were gone were put back".
+[[nodiscard]] FRT_CORE_API FString DescribePutBack (size_t Files);
 // What to tell whoever gave the command of an op that waits for a person (bAsksPerson): why, what the two ways on are, and
 // each file that the VCS took away, by its mount path.
 [[nodiscard]] FRT_CORE_API std::vector<SDiagnostic> ListStoppedOp (const SAssetWriteReport& Report);

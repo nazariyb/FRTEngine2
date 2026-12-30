@@ -100,8 +100,8 @@
  * step, or the last one that went back, when the VCS has written anything since a second before the first one. Another file in
  * the place of the op's is a save, where no command was seen that puts files away. A move that fails beside such a command is
  * tried again, twice at most; one that fails for any other reason goes back, as ever.
- * Later, files are put back only when a person asks: by RollForward, and by Abandon of an op that stopped while the VCS was at
- * work. No start and no other op does it, since whatever is gone by then a person may have taken away.
+ * Later, files are put back only when a person asks: by RollForward and by Abandon, and not where the op had looked for its
+ * files when it stopped, since what is gone then a person has taken away. No start and no other op does it.
  *
  * Edit [31]'s TakeOwnership(Root) (the Owner.lock, then RollForward, shared by CEngine and AssetTool) is F4's, which wires
  * the hosts; since Run settles the journal itself, it is what lets a host finish an op at start-up rather than at its
@@ -223,12 +223,16 @@ public:
 	static constexpr uint32 kStartWaitMs = 3000u;
 
 	/**
-	 * Ends the op that the log holds unfinished where it stands: the log is emptied, no file is written, moved or trashed, and
-	 * only the temporary file of a copy that was not finished goes. For an op that nothing can finish (a refused provider, a
-	 * file that somebody keeps open), when a person says so. OutLeft is that op, and OutReport.Results say of each step
-	 * whether the disk is as it leaves it (AlreadySo) or not (NotRun). A log that is damaged in the middle (SOpJournalContents)
-	 * is emptied too: OutLeft has no Id then, and nobody can say what was left. False without the writer lock, when the log
-	 * cannot be read or emptied, and when it holds nothing unfinished.
+	 * Ends the op that the log holds unfinished where it stands: the log is emptied, no step is run or undone, and the temporary
+	 * file of a copy that was not finished goes. For an op that nothing can finish (a refused provider, a file that somebody
+	 * keeps open), when a person says so. Its undo folder may go afterwards, so a file that the op had moved or made, and that
+	 * is nowhere any more, is put back first where the op had it, once the VCS is at rest: not one that is gone since the op had
+	 * looked for all of them, and never over another file. OutReport names those that came back (PutBack), and those that are
+	 * missing and stay so (PutAway, Gone). OutLeft is that op, and OutReport.Results say of each step whether the disk is as it
+	 * leaves it (AlreadySo) or not (NotRun). A log that is damaged in the middle (SOpJournalContents) is emptied too: OutLeft
+	 * has no Id then, and nobody can say what was left. False without the writer lock, when the log cannot be read or emptied,
+	 * when it holds nothing unfinished, while a command of the VCS goes on putting files away, and when a file could not be put
+	 * back.
 	 */
 	bool Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutReport, FString* OutError = nullptr);
 
@@ -300,10 +304,7 @@ private:
 	[[nodiscard]] SVcsResult StopForVcs (const SPlan& Plan, bool bReplay, bool bMayWait, SAssetWriteReport& Report);
 	// Of an unfinished op that is not gone on with: puts back what it had moved and the VCS took away without having it. Done:
 	// as the log has it, by step. Not empty: why a file of it is still gone.
-	[[nodiscard]] FString PutBackAtEnd (
-		const SOpJournalContents& Contents,
-		bool bKnown,
-		SAssetWriteReport& OutReport) const;
+	[[nodiscard]] FString PutBackAtEnd (const SOpJournalContents& Contents, SAssetWriteReport& OutReport) const;
 	[[nodiscard]] SVcsResult ExecuteMovesOrTrashes (
 		SPlan& Plan,
 		size_t Begin,
