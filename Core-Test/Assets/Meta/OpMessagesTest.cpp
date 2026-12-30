@@ -911,8 +911,7 @@ TEST(OpMessagesTest, ARetryThatFailsForAnotherReasonSaysThatOneFromThenOn)
 		world.Run(MakeCommand(AssetCommandKind_E::RetryOperation, { OfPath("/Project") }));
 	CloseHandle(holder);
 	EXPECT_EQ(retried.State, AssetCommandState_E::NotApplied);
-	const FString why =
-		FString::Format("cannot move '{}': another program has it open. 3 of 6 files are in Каміння. ", open);
+	const FString why = FString::Format("another program has '{}' open. 3 of 6 files are in Каміння. ", open);
 	EXPECT_EQ(
 		retried.Text,
 		why + "\"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" ends it where it "
