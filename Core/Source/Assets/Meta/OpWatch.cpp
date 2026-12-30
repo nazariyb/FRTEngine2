@@ -456,6 +456,11 @@ bool OpWatch_T::Finish ()
 		{
 			continue;
 		}
+		// Nobody waits for new metas: one that a command takes yet is made again.
+		if (bMetasOnly && !HasChanged(seen, false))
+		{
+			continue;
+		}
 		if (!Settle(seen, true))
 		{
 			// Whatever was gone is back, and nothing else is another way than the operation wanted it.

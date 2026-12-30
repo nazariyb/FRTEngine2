@@ -4625,3 +4625,76 @@ TEST(AssetRepairs, AnOpThatFinishesAnotherLeavesNoRevisionWithoutItsFiles)
 	const std::vector<FString> guids = { GuidA, GuidB };
 	ExpectNoGap(*rig.Registry, before, guids);
 }
+
+// New files by the hundred, one operation each, and a lock of git that stays: that is waited for once, and not by each of them.
+TEST(AssetRepairs, GitThatIsAtWorkStopsTheRestOfTheRepairsAndNotEachOfThem)
+{
+	for (const bool bNow : { false, true })
+	{
+		SCOPED_TRACE(bNow ? "of a verb" : "by themselves");
+		CRepairTree tree(bNow ? "Замок команди" : "Замок");
+		CRig rig(tree);
+		rig.Open();
+		rig.Settle();
+		const auto count = [&tree]
+		{
+			uint32 metas = 0u;
+			for (uint32 file = 0u; file < 5u; ++file)
+			{
+				metas += tree.Exists(FString::Format("{}.png.meta", file)) ? 1u : 0u;
+			}
+			return metas;
+		};
+		for (uint32 file = 0u; file < 5u; ++file)
+		{
+			tree.WritePng(FString::Format("{}.png", file), file + 4u);
+		}
+		rig.Vcs.SetPatienceMs(1000u);
+		rig.Vcs.SetLook({ VcsActivity_E::Quiet, 1u, 60000u });
+		std::atomic<bool> bLocked = false;
+		rig.Vcs.SetDuringLook([&]
+		{
+			if (count() == 1u && !bLocked.exchange(true))
+			{
+				rig.Vcs.SetBusy(true, true);
+				rig.Vcs.SetLook({ VcsActivity_E::Locked, 2u, 0u });
+			}
+		});
+		rig.Scan();
+		const auto began = std::chrono::steady_clock::now();
+		if (bNow)
+		{
+			const SRepairReport report = rig.Repairs().RunNow(SRepairOptions {});
+			EXPECT_EQ(report.Applied, 1u);
+			EXPECT_EQ(report.Refused, 0u);
+			EXPECT_TRUE(std::ranges::any_of(report.Problems, [] (const SDiagnostic& Problem)
+			{
+				return Problem.Severity == ESeverity::Error
+					&& Problem.Message.Contains("Recording is changing files, and has not come to an end");
+			}));
+		}
+		else
+		{
+			rig.Settle();
+			rig.Settle(1600u);
+		}
+#if FRT_BUILD_DEBUG
+		constexpr std::chrono::milliseconds kLimit { 3500 };
+#else
+		constexpr std::chrono::milliseconds kLimit { 1900 };
+#endif
+		EXPECT_LT(std::chrono::steady_clock::now() - began, kLimit) << "one patience, of five";
+		EXPECT_TRUE(bLocked);
+		EXPECT_EQ(count(), 1u);
+		EXPECT_FALSE(rig.Repairs().GetWriter()->GetUnfinished().has_value());
+		rig.Vcs.SetDuringLook(nullptr);
+		rig.Vcs.SetBusy(false, false);
+		rig.Vcs.SetLook({ VcsActivity_E::Quiet, 3u, 60000u });
+		if (!bNow)
+		{
+			EXPECT_TRUE(rig.Problems(Vcs002).empty()) << rig.DescribeProblems().CStr();
+		}
+		rig.Settle(60'000u);
+		EXPECT_EQ(count(), 5u) << "without anybody's word: " << rig.DescribeProblems().CStr();
+	}
+}

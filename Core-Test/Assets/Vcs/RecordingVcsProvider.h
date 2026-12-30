@@ -167,6 +167,8 @@ public:
 		return {};
 	}
 
+	virtual uint32 GetPatienceMs () const override { return PatienceMs; }
+
 	virtual assets::VcsLook_D Look () const override
 	{
 		std::function<void()> during;
@@ -323,6 +325,9 @@ public:
 		BetweenMoves = std::move(Between);
 	}
 
+	// How long an operation waits for a command that does not end. Before the provider is used.
+	void SetPatienceMs (uint32 Ms) { PatienceMs = Ms; }
+
 	// What Look says from now on.
 	void SetLook (assets::VcsLook_D Look)
 	{
@@ -402,6 +407,7 @@ private:
 	std::function<void(size_t)> BetweenMoves;
 	std::function<void()> DuringLook;
 	assets::VcsLook_D Looks;
+	uint32 PatienceMs = 30000u;
 	std::function<void()> DuringNextDelete;
 	std::filesystem::path TrashFolder;
 	uint32 TrashedCount = 0u;

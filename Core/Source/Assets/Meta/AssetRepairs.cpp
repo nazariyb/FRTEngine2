@@ -1408,7 +1408,8 @@ void ReadUnfinished (const WriterSet_D& Set, std::span<const FString> Whys, Writ
 struct SOpsOutput
 {
 	std::vector<SOpResult> Results;
-	std::vector<SDiagnostic> Untracked;   // VCS003
+	std::vector<SDiagnostic> Untracked;      // VCS003
+	std::vector<SDiagnostic> StoppedByVcs;   // why nothing more was run, where a command of the VCS did not come to an end
 	WriterSetResult_D Set;
 };
 
@@ -1489,13 +1490,19 @@ void RecordOutcomes (const SOpsOutput& Output, SRepairReport& Report, std::vecto
 		{
 			continue;   // planned for a writer since rebuilt without that root: proposed again by the next run
 		}
-		if (bUnfinished)
+		if (bUnfinished || !out.StoppedByVcs.empty())
 		{
 			// An op of this set was left in the journal: the next would roll it forward first and then be stale, or fail on
-			// the same cause and be refused for it. Nothing more is run; the next run plans from what is on disk then.
+			// the same cause and be refused for it. Or each would wait for the VCS as long as the one before. Nothing more is
+			// run; the next run plans from what is on disk then.
 			result.Result.Op = std::move(planned.Op);
 			result.Result.Report.bStale = true;
-			result.Result.Vcs = { EVcsError::Failed, "not run: an earlier repair of this round was left unfinished" };
+			result.Result.Vcs = {
+				EVcsError::Failed,
+				bUnfinished
+					? "not run: an earlier repair of this round was left unfinished"
+					: "not run: an earlier repair of this round had to wait for the version control system for too long"
+			};
 			out.Results.push_back(std::move(result));
 			continue;
 		}
@@ -1516,6 +1523,12 @@ void RecordOutcomes (const SOpsOutput& Output, SRepairReport& Report, std::vecto
 			// plans again, and its first op rolls this one forward first and is then planned again itself; a cause that
 			// persists fails that roll-forward, which refuses the next op.
 			result.Result.Report.bStale = true;
+		}
+		else if (result.Result.Report.bStoppedByVcs && !result.Result.Report.bChangedDisk)
+		{
+			// Nothing refused it, so it needs no event to come again: the next run waits until the VCS is at rest.
+			result.Result.Report.bStale = true;
+			out.StoppedByVcs = result.Result.Problems;
 		}
 		const SAssetWriteReport& report = result.Result.Report;
 		AddTouched(result.Result.Op, report, out.Set.Touched);
@@ -2535,6 +2548,7 @@ struct CAssetRepairs::SImpl
 			OnWritten();
 		}
 		Desc.Host->CountRepairs(OutApplied, OutRefused);
+		LastBusyPollMs = Output.StoppedByVcs.empty() ? LastBusyPollMs : 0u;
 		bDirty = true;
 		++Changes;
 	}
@@ -3770,6 +3784,7 @@ SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)
 	}
 	const bool bHold = Options.bCommand ? false : impl.ComputeHold(now);
 	std::vector<HalfwayOp_D> halfway;
+	bool bStoppedByVcs = false;
 	for (uint32 round = 0u; round < MaxCommandRounds; ++round)
 	{
 		std::shared_ptr<SCycleInput> input = impl.MakeInput(now, Options.bCommand, bHold, !Options.bDryRun);
@@ -3797,6 +3812,16 @@ SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)
 		{
 			(void)impl.Desc.Host->ScanNow(ops.Set.Touched);
 		}
+		if (!ops.StoppedByVcs.empty())
+		{
+			for (SDiagnostic& problem : ops.StoppedByVcs)
+			{
+				problem.Severity = ESeverity::Error;
+				report.Problems.push_back(std::move(problem));
+			}
+			bStoppedByVcs = true;
+			break;
+		}
 	}
 	for (const HalfwayOp_D& op : halfway)
 	{
@@ -3823,7 +3848,7 @@ SRepairReport CAssetRepairs::RunNow (const SRepairOptions& Options)
 			report.Problems.push_back(std::move(problem));
 		}
 	}
-	impl.bDirty = false;
+	impl.bDirty = bStoppedByVcs;   // then the rest comes by itself
 	impl.bInCommand = false;
 	return report;
 }
