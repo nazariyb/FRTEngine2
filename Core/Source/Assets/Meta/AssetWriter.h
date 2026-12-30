@@ -300,7 +300,10 @@ private:
 	[[nodiscard]] SVcsResult StopForVcs (const SPlan& Plan, bool bReplay, bool bMayWait, SAssetWriteReport& Report);
 	// Of an unfinished op that is not gone on with: puts back what it had moved and the VCS took away without having it. Done:
 	// as the log has it, by step. Not empty: why a file of it is still gone.
-	[[nodiscard]] FString PutBackLost (const SAssetOp& Op, const std::vector<bool>& Done) const;
+	[[nodiscard]] FString PutBackAtEnd (
+		const SOpJournalContents& Contents,
+		bool bKnown,
+		SAssetWriteReport& OutReport) const;
 	[[nodiscard]] SVcsResult ExecuteMovesOrTrashes (
 		SPlan& Plan,
 		size_t Begin,

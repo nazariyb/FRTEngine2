@@ -1247,6 +1247,25 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 }
 
 
+namespace
+{
+// The files of Steps where the op has them by now.
+[[nodiscard]] std::vector<FString> ListFiles (
+	const SAssetOp& Op,
+	const OpWatch_T& Watch,
+	const std::vector<size_t>& Steps)
+{
+	std::vector<FString> files;
+	for (const size_t step : Steps)
+	{
+		const SAssetOpStep& one = Op.Steps[step];
+		files.push_back(Watch.IsDone(step) && !one.ToPath.IsEmpty() ? one.ToPath : one.Path);
+	}
+	return files;
+}
+}
+
+
 /**
  * What an op ends with that has to stop because of its version control system. One that changed nothing, but for a folder that
  * it made, is given up by its caller. bMayWait: it was waited for as long as anybody waits; a start that has less time leaves
@@ -1273,18 +1292,12 @@ SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayW
 		std::vector<size_t> putAway = watch.GetPutAway();
 		std::vector<size_t> gone = watch.GetGone();
 		watch.AddTakenSources(putAway, gone);
-		const auto list = [&] (const std::vector<size_t>& Steps, std::vector<FString>& Out)
-		{
-			for (const size_t step : Steps)
-			{
-				const SAssetOpStep& taken = Plan.Entry.Op.Steps[step];
-				Out.push_back(watch.IsDone(step) && !taken.ToPath.IsEmpty() ? taken.ToPath : taken.Path);
-			}
-			return Out.size();
-		};
-		stop.PutBack = list(watch.GetPutBack(), Report.PutBack);
-		stop.PutAway = list(putAway, Report.PutAway);
-		stop.Gone = list(gone, Report.Gone);
+		Report.PutBack = ListFiles(Plan.Entry.Op, watch, watch.GetPutBack());
+		Report.PutAway = ListFiles(Plan.Entry.Op, watch, putAway);
+		Report.Gone = ListFiles(Plan.Entry.Op, watch, gone);
+		stop.PutBack = Report.PutBack.size();
+		stop.PutAway = Report.PutAway.size();
+		stop.Gone = Report.Gone.size();
 	}
 	const FString why = DescribeStoppedOp(Plan.Entry.Op, stop);
 	if ((bReplay || Report.bChangedDisk) && (bMayWait || stop.bChanged))
@@ -1301,21 +1314,30 @@ SVcsResult CAssetWriter::StopForVcs (const SPlan& Plan, bool bReplay, bool bMayW
 	return Failure(why);
 }
 
-FString CAssetWriter::PutBackLost (const SAssetOp& Op, const std::vector<bool>& Done) const
+// Not empty: why the op in the journal cannot end yet.
+FString CAssetWriter::PutBackAtEnd (const SOpJournalContents& Contents, bool bKnown, SAssetWriteReport& OutReport) const
 {
+	const SAssetOp& op = Contents.Unfinished->Op;
 	std::vector<WatchedStep_D> watched;
-	for (const SAssetOpStep& step : Op.Steps)
+	for (const SAssetOpStep& step : op.Steps)
 	{
 		WatchedStep_D one { &step };
 		IVcsProvider* toProvider = nullptr;
-		if (step.Kind == EAssetOpStep::Move
-			&& (!Resolve(step.Path, one.From, one.Provider) || !Resolve(step.ToPath, one.To, toProvider)))
-		{
-			one.Provider = nullptr;
-		}
+		const bool bResolved = step.Kind == EAssetOpStep::Move
+				? Resolve(step.Path, one.From, one.Provider) && Resolve(step.ToPath, one.To, toProvider)
+			: step.Kind == EAssetOpStep::WriteFile ? Resolve(step.Path, one.From, one.Provider)
+			: step.Kind == EAssetOpStep::CopyFile ? Resolve(step.ToPath, one.To, one.Provider)
+			: false;
+		one.Provider = bResolved ? one.Provider : nullptr;
 		watched.push_back(std::move(one));
 	}
-	return OpWatch_T(std::move(watched), GetUndoFolder(Desc.OwnerRoot, Op.Id)).PutBackOfEarlierRun(Done);
+	OpWatch_T watch(std::move(watched), GetUndoFolder(Desc.OwnerRoot, op.Id));
+	FString why = watch.PutBackAtEnd(Contents.Done, bKnown);
+	OutReport.WaitedMs = watch.GetWaitedMs();
+	OutReport.PutBack = ListFiles(op, watch, watch.GetPutBack());
+	OutReport.PutAway = ListFiles(op, watch, watch.GetPutAway());
+	OutReport.Gone = ListFiles(op, watch, watch.GetGone());
+	return why;
 }
 
 
@@ -2278,10 +2300,10 @@ bool CAssetWriter::Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutRepo
 		return fail(FString::Format(
 			"an operation in '{}' is unfinished, and only the holder of the writer lock ends it", journal));
 	}
-	// While the journal has the op: a later start empties the folder that they are in. Only of an op that stopped while the VCS
-	// was at work, which may have taken more since than the person was told. Of any other one the person knows what is gone.
-	if (FString why = contents.Unfinished.has_value() && !contents.Held.IsEmpty() && !contents.bLooked
-		? PutBackLost(contents.Unfinished->Op, contents.Done)
+	// While the journal has the op: a later start empties the folder that they are in. A command of the VCS that goes on may take
+	// files yet. Of what is missing already the person was told, but for an op that stopped while the VCS was at work.
+	if (FString why = contents.Unfinished.has_value()
+		? PutBackAtEnd(contents, contents.Held.IsEmpty() || contents.bLooked, OutReport)
 		: FString();
 		!why.IsEmpty())
 	{

@@ -673,7 +673,7 @@ TEST_F(OpWatchTest_T, AnOperationThatNobodyGoesOnWithKeepsTheLastNameOfAFile)
 	SAssetWriteReport ended;
 	FString error;
 	EXPECT_FALSE(Tree->Writer->Abandon(left, ended, &error));
-	EXPECT_NE(error.Find("Git is changing files"), FStringView::NotFound) << error.CStr();
+	EXPECT_EQ(error, "Git is still changing files: try again when it is done");
 	EXPECT_TRUE(Tree->Writer->GetUnfinished().has_value());
 }
 
@@ -1424,4 +1424,96 @@ TEST_F(OpWatchTest_T, AProcessThatEndsKeepsTheLastNameOfAFileOnItsWayBack)
 	FString error;
 	EXPECT_TRUE(Tree->Writer->RollForward(&error)) << error.CStr();
 	EXPECT_STREQ(Where().CStr(), "NNNNNNNN");
+}
+
+// A command that is at work when a person ends the operation has listed the files already, and takes them away later.
+TEST_F(OpWatchTest_T, TheEndOfAnOperationWaitsForACommandThatIsAtWork)
+{
+	for (const bool bStopped : { false, true })
+	{
+		SCOPED_TRACE(bStopped ? "it had stopped for the command" : "its process had ended");
+		SetBack();
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+		if (bStopped)
+		{
+			Provider.PatienceMs = 60u;
+			Provider.OnFile = [&] (size_t File)
+			{
+				if (File == 4u)
+				{
+					Provider.Write(VcsActivity_E::Rewriting);
+				}
+			};
+		}
+		else
+		{
+			Tree->Writer->SetStopAfterStepForTest(4u);
+		}
+		EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+		ASSERT_STREQ(Where().CStr(), "NNNNOOOO");
+		Provider.OnFile = nullptr;
+		Provider.PatienceMs = 20000u;
+
+		bool bTaken = false;
+		const auto take = [&]
+		{
+			if (!std::exchange(bTaken, true))
+			{
+				Take("BulkA", 2u, false);
+			}
+		};
+		Provider.Play(VcsActivity_E::Rewriting, 3u, take);
+		SOpJournalEntry left;
+		SAssetWriteReport ended;
+		FString error;
+		EXPECT_TRUE(Tree->Writer->Abandon(left, ended, &error)) << error.CStr();
+		take();   // whether anybody waits for it or not
+		EXPECT_STREQ(Where().CStr(), "NNNNOOOO");
+		EXPECT_EQ(ended.PutBack, std::vector<FString> { "/Project/BulkA/2.txt" });
+		EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
+	}
+}
+
+// Everything was looked for when the operation stopped. A command that comes then has its own list of what is there.
+TEST_F(OpWatchTest_T, WhatACommandTakesWhileAnOperationEndsIsLookedForAlsoWhereAllWasFoundBefore)
+{
+	Provider.OnFile = [&] (size_t File)
+	{
+		if (File == 4u)
+		{
+			Provider.Play(VcsActivity_E::Rewriting, 5u, [&] { Stash(3u); });
+		}
+	};
+	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+	ASSERT_STREQ(Where().CStr(), "---N----");
+	Provider.OnFile = nullptr;
+	Provider.Play(VcsActivity_E::Rewriting, 3u, [&] { Take("BulkA", 3u, false); });
+	SOpJournalEntry left;
+	SAssetWriteReport ended;
+	FString error;
+	EXPECT_TRUE(Tree->Writer->Abandon(left, ended, &error)) << error.CStr();
+	Provider.OnLook = nullptr;
+	EXPECT_STREQ(Where().CStr(), "---N----");
+	EXPECT_EQ(ended.PutBack, std::vector<FString> { "/Project/BulkA/3.txt" });
+	EXPECT_EQ(ended.PutAway.size(), 7u);
+}
+
+TEST_F(OpWatchTest_T, AnOperationDoesNotEndWhileACommandGoesOn)
+{
+	Tree->Writer->SetStopAfterStepForTest(4u);
+	EXPECT_NE(Run(MakeMoves()).Error, EVcsError::None);
+	Provider.PatienceMs = 60u;
+	Provider.Write(VcsActivity_E::Rewriting);
+	SOpJournalEntry left;
+	SAssetWriteReport ended;
+	FString error;
+	EXPECT_FALSE(Tree->Writer->Abandon(left, ended, &error));
+	EXPECT_EQ(error, "Git is still changing files: try again when it is done");
+	EXPECT_TRUE(Tree->Writer->GetUnfinished().has_value());
+
+	// A lock may be one that a git which crashed has left, and nobody could end the operation as long as it stays.
+	Provider.Write(VcsActivity_E::Locked);
+	EXPECT_TRUE(Tree->Writer->Abandon(left, ended, &error)) << error.CStr();
+	EXPECT_STREQ(Where().CStr(), "NNNNOOOO");
+	EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
 }
