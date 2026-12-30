@@ -30,6 +30,22 @@ namespace frt
 {
 using namespace graphics;
 
+bool SessionFolder_T::IsThere (
+	bool bPanelShown,
+	const FString& Name,
+	bool bButtonHovered,
+	TFunctionRef<bool(const FString& Name)> Ask)
+{
+	const bool bCame = bButtonHovered && !bWasHovered;
+	bWasHovered = bButtonHovered;
+	if (bPanelShown && (bCame || Asked != Name))
+	{
+		bThere = Ask(Name);
+		Asked = Name;
+	}
+	return bThere;
+}
+
 void CDebugTools::Update (const SContext& Context, float RealDeltaSeconds)
 {
 	graphics::CRenderer& renderer = *Context.Engine.GetRenderer();
@@ -135,7 +151,7 @@ void CDebugTools::EndProfilingOverride (const SContext& Context)
 void CDebugTools::DrawStatsPanel (const SContext& Context)
 {
 	graphics::CRenderer& renderer = *Context.Engine.GetRenderer();
-	ImGui::Begin("Stats", nullptr);
+	const bool bShown = ImGui::Begin("Stats", nullptr);
 
 	if (ProfilingSession.IsActive())
 	{
@@ -170,8 +186,9 @@ void CDebugTools::DrawStatsPanel (const SContext& Context)
 
 		const std::filesystem::path dir = paths::GetProfilingDir() / SessionName.ToPath();
 		std::error_code ec;
-		const bool bExists = std::filesystem::exists(dir, ec);
-		if (bExists)
+		if (SessionFolder.IsThere(
+			bShown, SessionName, ImGui::IsItemHovered(),
+			[&] (const FString&) { return std::filesystem::exists(dir, ec); }))
 		{
 			ImGui::TextColored(
 				ImVec4(1, 0.5f, 0.2f, 1), "folder '%s' exists - Start will DELETE it", SessionName.CStr());
@@ -187,6 +204,7 @@ void CDebugTools::DrawStatsPanel (const SContext& Context)
 			SessionDir = dir;
 			std::filesystem::remove_all(SessionDir, ec);
 			std::filesystem::create_directories(SessionDir, ec);
+			SessionFolder.Forget();
 
 			ProfilingSession.Start();
 			Context.World.bAccumulationDirty = true;
