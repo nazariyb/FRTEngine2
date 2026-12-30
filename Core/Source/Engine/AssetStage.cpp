@@ -554,9 +554,9 @@ bool StartProjectRegistry (CAssetStage::SImpl& Stage)
 	// holds a root's lock and its journal holds such an operation (a crash mid-command: git is spawned once per mount); a
 	// refused second writer or a guest spawns none. Otherwise a writer detects them on a worker once its registry runs.
 	std::vector<std::pair<assets::MountId, assets::IVcsProvider*>> rollProviders;
+	request.Mounts = &mounts;   // a reader asks them whether an unfinished operation waits for a person
 	if (!request.bReadOnly)
 	{
-		request.Mounts = &mounts;
 		request.DetectProviders =
 			[&Stage, &rollProviders, &mounts] () -> std::span<const std::pair<assets::MountId, assets::IVcsProvider*>>
 		{
