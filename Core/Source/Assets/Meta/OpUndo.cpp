@@ -254,13 +254,19 @@ std::optional<SAssetOp> MakeInverseOp (
 	std::vector<SAssetOpStep> copiesBack;
 	std::vector<SAssetOpStep> trash;
 	std::vector<SAssetOpStep> emptied;
+	FStringSetIgnoreCase takenFolders;   // which somebody else was faster to remove
+	bool bDidSomething = false;
 	for (size_t index = 0u; index < Finished.Steps.size(); ++index)
 	{
 		const SAssetOpStep& step = Finished.Steps[index];
-		if (!ran(index))
+		// Somebody else took the emptied folder away first, as git does with one that it takes the last file out of.
+		const bool bFolderGone =
+			step.Kind == EAssetOpStep::RemoveEmptyFolder && Report.Results[index] == AssetStepResult_E::AlreadySo;
+		if (!ran(index) && !bFolderGone)
 		{
 			continue;
 		}
+		bDidSomething = bDidSomething || !bFolderGone;
 		SAssetOpStep back;
 		if (TakesBytesAway(step))
 		{
@@ -325,12 +331,42 @@ std::optional<SAssetOp> MakeInverseOp (
 				back.Kind = EAssetOpStep::MakeFolder;
 				back.Path = step.Path;
 				folders.push_back(std::move(back));
+				if (bFolderGone)
+				{
+					takenFolders.insert(step.Path);
+				}
 				break;
 		}
 	}
 	// The op made a folder before those in it, and removed it after them.
 	std::reverse(folders.begin(), folders.end());
 	std::reverse(emptied.begin(), emptied.end());
+	// Whoever takes an emptied folder away takes those above it too: each is made again unless it is there.
+	std::vector<SAssetOpStep> withParents;
+	FStringSetIgnoreCase made;
+	for (SAssetOpStep& folder : folders)
+	{
+		std::vector<FStringView> parents;
+		for (FStringView path = GetMountPathParent(folder.Path);
+			takenFolders.contains(folder.Path) && !GetMountPathParent(path).IsEmpty(); path = GetMountPathParent(path))
+		{
+			parents.push_back(path);
+		}
+		for (size_t i = parents.size(); i-- > 0u;)
+		{
+			if (made.insert(FString(parents[i])).second)
+			{
+				SAssetOpStep& parent = withParents.emplace_back();
+				parent.Kind = EAssetOpStep::MakeFolder;
+				parent.Path = FString(parents[i]);
+			}
+		}
+		if (made.insert(folder.Path).second)
+		{
+			withParents.push_back(std::move(folder));
+		}
+	}
+	folders = std::move(withParents);
 	// A source goes before its meta: a crash between them leaves a meta without its file, which nobody takes for a new asset.
 	std::stable_partition(
 		trash.begin(), trash.end(), [] (const SAssetOpStep& Step) { return !GetMetaSource(Step.Path).has_value(); });
@@ -347,7 +383,7 @@ std::optional<SAssetOp> MakeInverseOp (
 		inverse.Steps.insert(
 			inverse.Steps.end(), std::make_move_iterator(steps->begin()), std::make_move_iterator(steps->end()));
 	}
-	if (inverse.Steps.empty())
+	if (!bDidSomething || inverse.Steps.empty())
 	{
 		OutWhy = leftFile == nullptr
 			? FString::Format("the operation '{}' changed nothing", Finished.Verb)

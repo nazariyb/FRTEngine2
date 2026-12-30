@@ -73,10 +73,11 @@ FRT_CORE_API bool KeepForUndo (
 /**
  * The op that takes Finished back, of which Report says what each step did (CAssetWriter::Run's report of that same op): only
  * steps that ran have an inverse, and none of an asset of which the op left the file or the meta as somebody else had made
- * it: the two stay together. In the writer's order, not mirrored: folders made, files moved back, their earlier bytes
- * written where they are back, trashed files copied back, new files trashed, folders removed. nullopt with the reason when
- * the op is not finished, changed nothing, or something it replaced was not kept. Reads a kept file only when Finished does
- * not say what its trashed file held.
+ * it: the two stay together. A folder that the op was to remove is made again also where somebody else was faster, and those
+ * above it with it: git takes a folder away with its last file. In the writer's order, not mirrored: folders made, files
+ * moved back, their earlier bytes written where they are back, trashed files copied back, new files trashed, folders removed.
+ * nullopt with the reason when the op is not finished, changed nothing, or something it replaced was not kept. Reads a kept
+ * file only when Finished does not say what its trashed file held.
  */
 [[nodiscard]] FRT_CORE_API std::optional<SAssetOp> MakeInverseOp (
 	const SAssetOp& Finished,
