@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <map>
 #include <numeric>
+#include <ranges>
 #include <span>
+#include <string>
 #include <system_error>
 #include <thread>
 #include <unordered_map>
@@ -18,13 +21,16 @@
 #include "Assets/Meta/OpUndo.h"
 #include "Assets/Meta/OpWatch.h"
 #include "Assets/MountPaths.h"
+#include "Assets/Registry/RegistryTypes.h"
 #include "Assets/Vcs/NoneVcsProvider.h"
 #include "Assets/Vcs/VcsFileOps.h"
 #include "Containers/StringMap.h"
 #include "Log/Log.h"
 #include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
+#include "Platform/Module.h"
 #include "Platform/Platform.h"
+#include "Platform/Process.h"
 #include "Unicode/DisplayText.h"
 
 
@@ -2181,6 +2187,98 @@ FString CAssetWriter::GetWhyItWaits (SAssetOp* OutOp) const
 	return why;
 }
 
+
+namespace
+{
+// What the name of an unfinished file has of the name of File, which it is to become (platform::ReplaceFileAtomic): all of it, or
+// so much of a long one.
+[[nodiscard]] FString GetKeptName (const std::filesystem::path& File)
+{
+	constexpr size_t kLongest = 64u;
+	std::u16string name = File.filename().u16string();
+	if (name.size() > kLongest)
+	{
+		const bool bInCharacter = (name[kLongest - 1u] & 0xFC00u) == 0xD800u;   // the first half of two
+		name.resize(bInCharacter ? kLongest - 1u : kLongest);
+	}
+	return FString::FromPath(std::filesystem::path(name));
+}
+
+// The process that Name is an unfinished file of, ".<Kept>.<process>-<number>.tmp"; nullopt: it is another file.
+[[nodiscard]] std::optional<uint32> FindUnfinishedWriter (FStringView Name, const FString& Kept)
+{
+	const FString prefix = FString::Format(".{}.", Kept);
+	if (!Name.StartsWith(prefix) || !Name.EndsWith(".tmp") || Name.Len() < prefix.Len() + 4u)
+	{
+		return std::nullopt;
+	}
+	const auto numbers = Name.RightChop(prefix.Len()).LeftChop(4u).SplitFirst('-');
+	const std::optional<uint32> process = numbers.Left.ToUInt32();
+	const std::optional<uint32> number = numbers.Right.ToUInt32();
+	return process.has_value() && number.has_value()
+			&& Name == FString::Format("{}{}-{}.tmp", prefix, *process, *number)
+		? process
+		: std::nullopt;
+}
+
+// Whether the process with the number Process that wrote something at Time (a file time) is gone. One that has the number of this
+// process and is older than it was another.
+[[nodiscard]] bool HasEndedSince (uint32 Process, int64 Time)
+{
+	return Process == platform::GetCurrentProcessId()
+		? Time < platform::GetProcessStartTime()
+		: !platform::IsProcessAlive(Process);
+}
+
+/**
+ * Deletes what a process that is gone has left half written of the files that Op writes: no VCS shows it, and a folder that has
+ * it is not empty. Nothing else is deleted by its name. Resolve: the place of a mount path on the disk.
+ */
+void RemoveUnfinishedFiles (
+	const SAssetOp& Op,
+	TFunctionRef<bool(FStringView MountPath, std::filesystem::path& OutPath)> Resolve)
+{
+	std::map<std::filesystem::path, std::vector<FString>> kept;   // by folder
+	for (const SAssetOpStep& step : Op.Steps)
+	{
+		if (std::filesystem::path path; step.Kind == EAssetOpStep::WriteFile && Resolve(step.Path, path))
+		{
+			kept[path.parent_path()].push_back(GetKeptName(path));
+		}
+	}
+	for (const auto& [folder, names] : kept)
+	{
+		std::vector<std::filesystem::path> left;
+		(void)platform::EnumerateDirectory(folder, [&] (const platform::SDirectoryEntry& Entry)
+		{
+			if (Entry.Stat.bDirectory || !Entry.Name.StartsWith('.') || !Entry.Name.EndsWith(".tmp"))
+			{
+				return;
+			}
+			std::optional<uint32> process;
+			for (size_t i = 0u; i < names.size() && !process.has_value(); ++i)
+			{
+				process = FindUnfinishedWriter(Entry.Name, names[i]);
+			}
+			if (process.has_value() && HasEndedSince(*process, Entry.Stat.LastWriteTime))
+			{
+				left.push_back(folder / FString(Entry.Name).ToPath());
+			}
+		});
+		for (const std::filesystem::path& file : left)
+		{
+			if (platform::RemoveFile(file))
+			{
+				log::Info(
+					log::Assets, "Deleted '{}', which a process that has ended left half written.",
+					ToDisplayText(FString::FromPath(file)));
+			}
+		}
+	}
+}
+}
+
+
 bool CAssetWriter::FinishLogged (
 	bool bAsked,
 	uint32 LongestWaitMs,
@@ -2234,6 +2332,12 @@ bool CAssetWriter::FinishLogged (
 	{
 		OnBegin(entry.Op);
 	}
+	// Before the steps, some of which delete folders that have to be empty by then.
+	RemoveUnfinishedFiles(entry.Op, [this] (FStringView MountPath, std::filesystem::path& OutPath)
+	{
+		IVcsProvider* provider = nullptr;
+		return Resolve(MountPath, OutPath, provider);
+	});
 
 	SPlan plan;
 	SVcsResult result = Prepare(entry.Op, true, plan, OutReport);
@@ -2271,6 +2375,20 @@ bool CAssetWriter::FinishLogged (
 		"as they were).",
 		entry.Op.Verb, OutReport.StepsRun, OutReport.StepsSkipped);
 	return true;
+}
+
+
+namespace
+{
+// Whether a step of Op puts a file into Folder, or below it.
+[[nodiscard]] bool IsForFiles (const SAssetOp& Op, FStringView Folder)
+{
+	return std::ranges::any_of(Op.Steps, [Folder] (const SAssetOpStep& Step)
+	{
+		const bool bPuts = IsWrite(Step.Kind) || Step.Kind == EAssetOpStep::Move;
+		return bPuts && IsMountPathAtOrBelow(Step.Kind == EAssetOpStep::WriteFile ? Step.Path : Step.ToPath, Folder);
+	});
+}
 }
 
 
@@ -2349,6 +2467,22 @@ bool CAssetWriter::Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutRepo
 			case EAssetOpStep::RemoveEmptyFolder: bDone = Resolve(step.Path, path, provider) && !HasFolder(path); break;
 		}
 		OutReport.Results.push_back(bDone ? AssetStepResult_E::AlreadySo : AssetStepResult_E::NotRun);
+	}
+	const auto resolve = [this] (FStringView MountPath, std::filesystem::path& OutPath)
+	{
+		IVcsProvider* provider = nullptr;
+		return Resolve(MountPath, OutPath, provider);
+	};
+	RemoveUnfinishedFiles(OutLeft.Op, resolve);
+	// A folder that was made for files of which none is there would be in the way of the next one of that name. One that was
+	// asked for itself stays.
+	for (const SAssetOpStep& step : std::views::reverse(OutLeft.Op.Steps))
+	{
+		if (std::filesystem::path path;
+			step.Kind == EAssetOpStep::MakeFolder && IsForFiles(OutLeft.Op, step.Path) && resolve(step.Path, path))
+		{
+			(void)platform::RemoveEmptyFolder(path);
+		}
 	}
 	log::Info(
 		log::Assets, "The operation '{}' was ended unfinished: {} of its {} steps are done.", OutLeft.Op.Verb,

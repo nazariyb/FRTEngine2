@@ -4589,7 +4589,10 @@ it, means none at all. With one:
   AssetTool use through `ClaimAssetOwnership`: the `Owner.lock`, then the roll-forward, through providers detected then
   only when `HasUnfinishedOperation` says one waits; a process that does not get the lock rolls nothing forward and
   reports the unfinished operation. Neither finishes one that waits for a person (`CAssetWriter::FinishByItself`,
-  `SOwnership::Waits`). The editor's writer then detects its providers on a worker (`bProvidersPending`),
+  `SOwnership::Waits`). A process that ended in the middle of a write leaves a file such as `.Rock.png.meta.4711-40.tmp`,
+  which no version control system shows; whoever goes on with the operation or ends it deletes those beside the files that
+  it writes, unless the process with that number still runs, and one that is ended also takes the folders with it that it
+  had made for its files and that are empty. The editor's writer then detects its providers on a worker (`bProvidersPending`),
   and the Stats panel shows each mount's provider and `RepairsApplied` / `RepairsRefused`.
 
 Nothing at run time creates a content file: `CMaterialLibrary`'s create-on-load writes went with M7, and
