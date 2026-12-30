@@ -832,10 +832,7 @@ private:
 				WakeAt(orphan.HeldUntilMs);
 				continue;
 			}
-			// A VCS sync may bring the source back: wait as for any removal.
-			if (IsWaiting(
-				orphan.Tombstone != nullptr ? orphan.Tombstone->RemovedMs : meta.FirstSeenMs,
-				Facts.Times.RemoveGraceMs))
+			if (MayComeBack(orphan))
 			{
 				continue;
 			}
@@ -852,6 +849,14 @@ private:
 						sourcePath)
 					: DescribeMovedOrphan(sourcePath, asset, std::nullopt));
 		}
+	}
+
+	// A VCS sync, or a program that saves it, may bring the file of the meta back: wait as for any removal.
+	[[nodiscard]] bool MayComeBack (const SOrphan& Orphan) noexcept
+	{
+		const uint64 goneMs =
+			Orphan.Tombstone != nullptr ? Orphan.Tombstone->RemovedMs : Facts.Metas[Orphan.Meta].FirstSeenMs;
+		return IsWaiting(goneMs, Facts.Times.RemoveGraceMs);
 	}
 
 	// Whether the file that LiveGuids[Live] is the meta of is there.
@@ -1094,6 +1099,16 @@ private:
 				{
 					bWaiting = true;
 				}
+			}
+		}
+		// The file of an orphan may be gone for a moment only. Its copy gets a GUID with those of the same folder then: rewritten
+		// before it, they would go on naming the original.
+		for (const SOrphan& orphan : Orphans)
+		{
+			const SLifecycleMeta& meta = Facts.Metas[orphan.Meta];
+			if (meta.Parse == EMetaParseState::Ok && !FindAssetWith(meta.Guid).IsEmpty() && MayComeBack(orphan))
+			{
+				bWaiting = true;
 			}
 		}
 		if (bWaiting)

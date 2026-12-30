@@ -1698,6 +1698,51 @@ TEST(LifecycleTest, AMetaWithoutItsFileTakesTheGuidFromNobody)
 	}
 }
 
+// A file that is gone for a moment only, as a program saves it or git brings the metas first, holds back the whole copied folder
+// as one that changes does: else the material's copy gets its GUID alone and goes on naming the original picture.
+TEST(LifecycleTest, ACopiedFolderWaitsForAnOriginalThatIsGoneForAMoment)
+{
+	const auto build = [] (SWorld& W, uint64 GoneAgoMs, bool bTombstone)
+	{
+		W.AddPaired("/Project/Pack/Wall.frt", G1, "wall");
+		W.AddMeta("/Project/Pack/Skin.png.meta", G2, bTombstone ? LongAgo : GoneAgoMs);
+		if (bTombstone)
+		{
+			W.AddTombstone(G2, "/Project/Pack/Skin.png", "skin", MakeIdentity(900u), GoneAgoMs);
+		}
+		for (const auto& [path, guid] :
+			{ std::pair("/Project/Pack 2/Wall.frt", G1), std::pair("/Project/Pack 2/Skin.png", G2) })
+		{
+			W.AddPaired(path, guid, "copy").LastEventMs = W.Now - Settled;
+			W.AddMeta(GetMetaPath(path), guid, Settled, false);
+		}
+		W.CommittedOnDisk = { "/Project/Pack/Wall.frt.meta", "/Project/Pack/Skin.png.meta" };
+	};
+	for (const bool bTombstone : { false, true })
+	{
+		SCOPED_TRACE(bTombstone ? "its time from the tombstone" : "its time from the meta");
+		SWorld gone;
+		build(gone, 300u, bTombstone);
+		const SLifecycleResult waiting = RunAnswering(gone);
+		EXPECT_TRUE(waiting.Repairs.empty()) << DescribeExactly(waiting).CStr();
+		EXPECT_EQ(waiting.WakeAtMs, gone.Now - 300u + gone.Times.RemoveGraceMs);
+		gone.Now = waiting.WakeAtMs;
+		EXPECT_EQ(Describe(RunAnswering(gone).Repairs), Sorted({ "ReGuid /Project/Pack 2/Wall.frt.meta" }))
+			<< "it does not come back: the picture is the one of the copy now";
+
+		SWorld back;
+		build(back, 300u, bTombstone);
+		back.Tombstones.clear();
+		std::erase_if(
+			back.Metas, [] (const SLifecycleMeta& Meta) { return Meta.MountPath == "/Project/Pack/Skin.png.meta"; });
+		std::erase_if(back.Live, [] (const SLiveGuid& Live) { return Live.MetaPath == "/Project/Pack/Skin.png.meta"; });
+		back.AddPaired("/Project/Pack/Skin.png", G2, "skin");
+		EXPECT_EQ(
+			Describe(RunAnswering(back).Repairs),
+			Sorted({ "ReGuid /Project/Pack 2/Wall.frt.meta", "ReGuid /Project/Pack 2/Skin.png.meta" }));
+	}
+}
+
 // What a run may not write it does not call a duplicate either: nobody has to give the asset or the orphan another GUID.
 TEST(LifecycleTest, AMetaWithoutItsFileIsNoDuplicateInARunThatWritesNothing)
 {

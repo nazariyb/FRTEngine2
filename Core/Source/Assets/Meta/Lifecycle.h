@@ -47,7 +47,8 @@
  * excluded file, or beside one of a class that gets no meta, is left alone (META007 is RunValidation's).
  * Duplicates: the metas with one GUID whose files are there (HasFile: Sources for a meta here, SLiveGuid::bHasFile for
  * another). An orphan is never one of them, committed or not: it takes no GUID from the asset, and nobody gives it another
- * one. Once every member here has been quiet for MetaCreationDelayMs, and the committed metas are known (asked
+ * one; while its file has been gone for less than RemoveGraceMs, every duplicate waits. Once every member here has been
+ * quiet for MetaCreationDelayMs, and the committed metas are known (asked
  * through bNeedCommitted), the winner is a committed member, else the smallest folded source path, ties by bytes. Each
  * loser here gets ReGuid [AutoResolveDuplicates] with MakeDedupeGuid [DerivedAutoGuids]; a broken loser is never
  * rewritten; otherwise META003 with the fix-it. Before the winner is known (a hold, a member settling, the committed facts

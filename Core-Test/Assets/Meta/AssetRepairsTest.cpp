@@ -625,6 +625,35 @@ TEST(AssetRepairs, AFolderCopyReGuidsTheCopiesInOneOpAndTheCopyReferencesOnlyThe
 	EXPECT_FALSE(rig.View().FindTombstone(MakeGuid(GuidA)).has_value()) << "a live GUID gets no tombstone";
 }
 
+// The same while an original is away for a moment as the copies would get their GUIDs: a program saves it, or git writes it anew.
+TEST(AssetRepairs, AFolderCopyWaitsForAnOriginalThatIsGoneForAMoment)
+{
+	CRepairTree tree("Копія під час збереження");
+	WritePack(tree);
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	CopyPack(tree);
+	rig.Scan("/Project/Pack2");
+	rig.Settle();
+	const std::optional<std::vector<uint8>> skinBytes = platform::ReadFileBytes(tree.Abs("Pack/Skin.png"));
+	ASSERT_TRUE(skinBytes.has_value());
+	tree.Remove("Pack/Skin.png");
+	rig.Scan();
+	rig.Settle(1600u);
+	EXPECT_EQ(tree.MetaGuid("Pack2/Rock.png"), MakeGuid(GuidA)) << "it would go on naming the original";
+	ASSERT_TRUE(platform::WriteFileBytes(tree.Abs("Pack/Skin.png"), *skinBytes));
+	rig.Scan();
+	rig.Settle(100u);
+	rig.Settle(1600u);
+	const SGuid skin = MakeDedupeGuid(Salt, MakeGuid(GuidB), P("Pack2/Skin.png"));
+	EXPECT_EQ(tree.MetaGuid("Pack/Skin.png"), MakeGuid(GuidB));
+	EXPECT_EQ(tree.MetaGuid("Pack2/Skin.png"), skin);
+	EXPECT_EQ(tree.MetaGuid("Pack2/Rock.png"), MakeDedupeGuid(Salt, MakeGuid(GuidA), P("Pack2/Rock.png")));
+	EXPECT_EQ(RemapTarget(*tree.ReadMeta("Pack2/Rock.png")), skin.ToString()) << "the copy references the copy";
+	EXPECT_TRUE(rig.Problems().empty()) << rig.DescribeProblems().CStr();
+}
+
 // A material's `base:` is a reference like any other (M7 decision 14), so a folder copy's dedupe remaps it with the copies'
 // map: the copied child's base names the copied base, the original child keeps the original, and only that GUID changes
 // (the hint stays as read: `fix-hints` refreshes it).

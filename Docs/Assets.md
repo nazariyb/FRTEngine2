@@ -4554,7 +4554,8 @@ it, means none at all. With one:
   one, is planned again by the next run rather than run over what the roll-forward wrote; none of these is a refusal. A
   meta beside a file the rules exclude is no asset's, so it takes part in no duplicate group.
 - **Who keeps a GUID that two metas have.** A meta whose file is there wins over one whose file is not, whatever Git says of
-  the two; then the committed one; then the one with the smaller path. So a `git pull` that writes the old `.meta` of an asset
+  the two; then the committed one; then the one with the smaller path. While a file has been gone for less than
+  `RemoveGraceMs`, nothing is decided: it may be a save, or git may be half through. So a `git pull` that writes the old `.meta` of an asset
   again which you have moved and not committed takes nothing from the asset: that meta is an orphan (`META002`), its message
   says where the asset is, and nothing is done with it by itself, since it may hold settings that a colleague changed and that
   are nowhere else. Where Git brought the old file back too, or somebody copied both in the Explorer, there are two assets,
