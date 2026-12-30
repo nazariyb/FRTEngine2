@@ -353,9 +353,9 @@ TEST(OpSummaryTest, WhatIsNotAsAnOperationWantedItIsSaidInNumbers)
 	EXPECT_EQ(DescribeRest({}), "");
 	EXPECT_EQ(DescribeRest({ .Missing = 1u }), "1 file is missing");
 	EXPECT_EQ(
-		DescribeRest({ 3u, 1u, 2u, 251u, 1u, 1u }),
-		"3 files are missing, 1 is in the stash, 2 are both at their old place and at their new one, 251 were not moved, 1 was "
-		"not deleted, 1 was not written");
+		DescribeRest({ 3u, 1u, 2u, 251u, 4u, 1u }),
+		"3 files are missing, 1 is in the stash, 2 are both at their old place and at their new one, 251 were not moved, 4 "
+		"were not deleted, 1 was not written");
 }
 
 // The journal has no more of a command than its verb and its steps.
