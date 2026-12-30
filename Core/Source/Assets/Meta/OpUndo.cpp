@@ -1,6 +1,7 @@
 #include "Assets/Meta/OpUndo.h"
 
 #include <algorithm>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -41,6 +42,16 @@ constexpr FStringLiteral kKeptPrefix = "Local/Assets/Undo/";   // GetUndoDir, fr
 {
 	return SGuid::Parse(FString::FromPath(Path.ToPath().parent_path().filename()));
 }
+
+
+struct IdentityHash_T
+{
+	[[nodiscard]] size_t operator() (const platform::SFileIdentity& Identity) const noexcept
+	{
+		return static_cast<size_t>(Identity.GetHash());
+	}
+};
+
 
 [[nodiscard]] bool IsWrite (const SAssetOpStep& Step) noexcept
 {
@@ -450,6 +461,57 @@ FString FindTakenIdentity (const SAssetOp& Op, const CMountTable& Mounts, const 
 		}
 	}
 	return {};
+}
+
+bool IsTrashedInBin (const SAssetOp& Undo, const CMountTable& Mounts)
+{
+	constexpr size_t kMostAsked = 64u;
+	std::vector<const SAssetOpStep*> trashed;
+	for (const SAssetOpStep& step : Undo.Steps)
+	{
+		// What was replaced is copied back over a file, and never was in the Bin.
+		if (step.Kind == EAssetOpStep::CopyFile && step.Prior == EAssetOpPrior::Absent && IsKeptFile(step.Path))
+		{
+			trashed.push_back(&step);
+		}
+	}
+	const std::optional<std::filesystem::path> first =
+		!trashed.empty() ? GetKeptFilePath(*trashed.front(), Mounts) : std::nullopt;
+	if (!first.has_value())
+	{
+		return false;
+	}
+	std::unordered_map<platform::SFileIdentity, uintmax_t, IdentityHash_T> names;
+	const std::filesystem::path undoDir = first->parent_path().parent_path();
+	platform::EnumerateDirectory(undoDir, [&] (const platform::SDirectoryEntry& Folder)
+	{
+		if (!Folder.Stat.bDirectory || Folder.bNameSurrogate)
+		{
+			return;
+		}
+		platform::EnumerateDirectory(
+			undoDir / Folder.Name.ToPath(),
+			[&] (const platform::SDirectoryEntry& Entry) { ++names[Entry.Stat.Identity]; });
+	});
+	const size_t stride = (trashed.size() + kMostAsked - 1u) / kMostAsked;
+	for (size_t index = 0u; index < trashed.size(); index += stride)
+	{
+		const std::optional<std::filesystem::path> kept = GetKeptFilePath(*trashed[index], Mounts);
+		const std::optional<platform::SFileStat> stat = kept.has_value() ? platform::Stat(*kept) : std::nullopt;
+		const std::optional<std::filesystem::path> place = Mounts.FromMountPath(trashed[index]->ToPath);
+		if (!stat.has_value() || !place.has_value() || platform::GetFileIdentity(*place) == stat->Identity)
+		{
+			return false;
+		}
+		const auto known = names.find(stat->Identity);
+		std::error_code ec;
+		const uintmax_t all = std::filesystem::hard_link_count(*kept, ec);
+		if (ec || known == names.end() || all <= known->second)
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 void EmptyUndoFolders (const std::filesystem::path& OwnerRoot, const std::optional<SOpJournalEntry>& Unfinished)

@@ -92,6 +92,12 @@ FRT_CORE_API bool KeepForUndo (
 	const CMountTable& Mounts,
 	const CRegistryView& View);
 
+// Whether what Undo, the undo of a deletion, would copy back lies in the Recycle Bin still. The kept file and the one in the Bin
+// are one file: it has a name more than those in the undo folders of its root, and that one is not its old place. False where
+// that cannot be told (a file system without second names), where a provider deletes for good, and when Undo is of no
+// deletion. Of many files some are asked about, so it does for the owner thread after a refusal.
+[[nodiscard]] FRT_CORE_API bool IsTrashedInBin (const SAssetOp& Undo, const CMountTable& Mounts);
+
 // Removes the folders of operations that are kept in OwnerRoot, but not those that the unfinished operation of its journal
 // needs: its own, and the ones it copies from. Nothing else that somebody put there, and nothing behind a link. Only for the
 // holder of the root's writer lock, whose history of commands is not begun or is over.

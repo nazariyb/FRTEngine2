@@ -3428,9 +3428,12 @@ refused by its name.
   again, and its own steps start empty. A document that is edited while its save waits stays unsaved.
 - **Undo.** There is one history for the project and the session, of up to 1000 entries, whichever panel has the focus
   (`Assets/Meta/CommandHistory.h`). The undo of a command that still runs waits for it and then undoes that one. An
-  entry whose files somebody changed since leaves the list with its reason; one that a lock, the version control system
-  or a busy tree refused stays. Reverting or closing a document takes its steps out of the history. The history ends
-  with the editor.
+  entry whose files somebody changed since is refused with its reason. Where nothing was written it stays once more, so
+  that you can take what is in the way out of it and press the key again; refused a second time in a row, it leaves the
+  list, and so does one at once of which a part is done, or whose identity another file has by now. One that a lock, the
+  version control system or a busy tree refused stays, however often. The refused undo of a deletion says that the
+  deleted files are in the Recycle Bin, while they are there. Reverting or closing a document takes its steps out of the
+  history. The history ends with the editor.
 - **A command of which only a part was done**, because somebody changed a file meanwhile, says so behind what it did not
   do: "A part of it is done". Its undo takes back what nobody else has changed. Where nothing of that kind is left, the
   line says that the part "cannot be undone" and why, and the history has no entry for it. One that stopped halfway (a
