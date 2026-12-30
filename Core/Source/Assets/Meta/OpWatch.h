@@ -161,6 +161,7 @@ private:
 	TStringMapIgnoreCase<size_t> MovedBy;   // by a Move's ToPath: its step
 	std::filesystem::path UndoFolder;
 	std::chrono::system_clock::time_point Since;   // the operation's beginning: an older stash has nothing of it
+	bool bMetasOnly = false;                       // nothing is lost with what it writes
 	uint32 LongestWaitMs = ~0u;
 	uint64 WaitedMs = 0u;
 	std::optional<bool> bCanLink;           // not asked yet: none

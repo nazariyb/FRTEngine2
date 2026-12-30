@@ -3502,7 +3502,9 @@ a crash the next start finishes the operation; each step can run twice without h
   second name that every moved file has in `Local/Assets/Undo/<operation>/`, and what is in the stash comes back with
   `git stash pop`. What you delete while the operation waits stays deleted. If git was at work within the last second before
   an operation, or during it, the operation waits for another second at its end, in which such a command would show itself,
-  however often a code editor asks for the status meanwhile. A file that another program saves during the operation, in place or anew, is no reason to stop.
+  however often a code editor asks for the status meanwhile. Only the metas that new files get are not waited for: each is
+  an operation of its own, and one that git takes is made again. A file that another program saves during the operation, in
+  place or anew, is no reason to stop.
   When a move fails and goes back, it is looked after in the same way. What this cannot cover: a disk without second names
   (FAT, some network shares), and a tree so large that git needs longer than a second to list it.
 - **A version control system that does not add the new files** does not stop the operation: it is done, and `VCS003` names

@@ -7,6 +7,7 @@
 
 #include "Assets/FileHash.h"
 #include "Assets/Meta/LifecycleTypes.h"
+#include "Assets/Meta/MetaPaths.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Platform/FileMove.h"
@@ -79,6 +80,13 @@ constexpr uint32 kQuietMs = 1000u;   // of rest: git shows nothing for some 30 m
 	return Step.Kind == EAssetOpStep::Move || Step.Kind == EAssetOpStep::CopyFile
 		|| Step.Kind == EAssetOpStep::WriteFile;
 }
+
+// Whether the step only writes a new meta: the lifecycle makes one that gets lost again, or its source went with it.
+[[nodiscard]] bool MakesMetaOnly (const SAssetOpStep& Step)
+{
+	return Step.Kind == EAssetOpStep::WriteFile && Step.Prior == EAssetOpPrior::Absent
+		&& GetMetaSource(Step.Path).has_value();
+}
 }
 
 
@@ -104,6 +112,7 @@ OpWatch_T::OpWatch_T (std::vector<WatchedStep_D> InSteps, std::filesystem::path 
 				std::chrono::milliseconds(FileTimeToLifecycleMs(folder->CreationTime))));
 	}
 	Since -= std::chrono::seconds(2);
+	bMetasOnly = std::ranges::all_of(Steps, [] (const WatchedStep_D& Step) { return MakesMetaOnly(*Step.Step); });
 	for (size_t index = 0u; index < Steps.size(); ++index)
 	{
 		WatchedStep_D& step = Steps[index];
@@ -421,13 +430,14 @@ bool OpWatch_T::WaitForRest (const Seen_D& Seen, uint64 BeganMs)
  * Waits until the VCS of Seen is at rest, and says whether the files are as they were left. A lock alone is most often a
  * command that looks at the tree, a `git status` of somebody's editor every second or so: the files are looked at as soon as it
  * is gone. After a command that puts files away, when something is another way, and behind the last step (bAtEnd), only
- * IsAtRest will do.
+ * IsAtRest will do. Behind new metas alone it is as before any step: each is an operation of its own, by the thousand at
+ * times, and a second for each would hold up whatever a person does meanwhile.
  */
 bool OpWatch_T::Settle (Seen_D& Seen, bool bAtEnd)
 {
 	const uint64 beganMs = GetClockMs();
 	uint64 sinceMs = beganMs;
-	bool bLong = bAtEnd;
+	bool bLong = bAtEnd && !bMetasOnly;
 	bool bPutsAway = false;
 	while (true)
 	{

@@ -884,6 +884,56 @@ TEST_F(OpWatchTest_T, AStatusEverySecondStopsNothing)
 	EXPECT_LT(PlayedProvider_T::Clock_T::now() - began, std::chrono::milliseconds(3500)) << "about a second for each";
 }
 
+// New files get their metas one operation each, thousands of them at times, and whatever a person does waits behind them.
+TEST_F(OpWatchTest_T, AStatusEverySecondDoesNotHoldUpNewMetas)
+{
+	Provider.PollEveryMs = 300u;
+	const PlayedProvider_T::Clock_T::time_point began = PlayedProvider_T::Clock_T::now();
+	for (uint32 file = 0u; file < kFiles; ++file)
+	{
+		const SVcsResult made = Run(MakeOp({ WriteStep(GetPath("Bulk", file) + ".meta", "$version: 1\n") }));
+		EXPECT_EQ(made.Error, EVcsError::None) << made.Message.CStr();
+		EXPECT_TRUE(Tree->Exists(GetPath("Bulk", file) + ".meta"));
+	}
+	EXPECT_LT(PlayedProvider_T::Clock_T::now() - began, std::chrono::milliseconds(2000)) << "not a second for each";
+}
+
+// Nobody makes a new document again, whether its meta comes with it or not.
+TEST_F(OpWatchTest_T, ANewDocumentThatACommandTakesIsPutBack)
+{
+	for (const bool bWithMeta : { false, true })
+	{
+		SCOPED_TRACE(bWithMeta);
+		const FString file = FString::Format("/Project/new{}.txt", bWithMeta ? 1 : 0);
+		std::vector<SAssetOpStep> steps { WriteStep(file, "a document") };
+		if (bWithMeta)
+		{
+			steps.push_back(WriteStep(file + ".meta", "$version: 1\n"));
+		}
+		const FString last = steps.back().Path;
+		std::optional<PlayedProvider_T::Clock_T::time_point> written;
+		bool bTaken = false;
+		Provider.OnLook = [&]
+		{
+			if (!written.has_value() && Tree->Exists(last))
+			{
+				written = PlayedProvider_T::Clock_T::now();
+				Provider.Write(VcsActivity_E::Quiet);
+			}
+			else if (written.has_value() && !bTaken
+				&& PlayedProvider_T::Clock_T::now() - *written >= std::chrono::milliseconds(300))
+			{
+				bTaken = true;
+				EXPECT_TRUE(platform::RemoveFile(Tree->Abs(file)));
+			}
+		};
+		(void)Run(MakeOp(std::move(steps)));
+		EXPECT_TRUE(bTaken) << "the operation ended before the command could show itself";
+		EXPECT_TRUE(Tree->Exists(file));
+		Provider.OnLook = nullptr;
+	}
+}
+
 TEST_F(OpWatchTest_T, WhatIsLostBesideAStatusEverySecondIsPutBack)
 {
 	Provider.PollEveryMs = 700u;
