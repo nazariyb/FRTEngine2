@@ -461,6 +461,40 @@ TEST(PlanFilesTest, AMoveNamesWhoUsesTheFilesByPathAndTakesThemTogether)
 	EXPECT_EQ(world.Run(rename).State, AssetCommandState_E::Refused);
 }
 
+// What would come along lies in the folder already that the others go to, so there is nothing to offer: the plan says why, in
+// the words of the refusal, before anybody asks for it. (Fails when only the refusal afterwards knows.)
+TEST(PlanFilesTest, ThePlanSaysWhyNothingCanComeAlong)
+{
+	FileWorld_T world("Нема куди");
+	world.WriteProject();
+	world.WriteAsset("/Project/Бочки/Бочка.gltf", MakeGltfText("Бочка.bin", "Барви/Обруч.png"), 7u);
+	world.Tree.Write("/Project/Бочки/Бочка.bin", "4321");
+	world.WriteAsset("/Project/Бочки/Барви/Обруч.png", MakePngText(21u), 8u);
+	world.Open();
+	const SAssetCommand moved = MakeCommand(AssetCommandKind_E::Move, { OfAsset(6u, "/Project/Модель/Кора.png") });
+	const SAssetCommand copied = MakeCommand(
+		AssetCommandKind_E::Duplicate, { OfAsset(5u, "/Project/Ящик.gltf"), OfAsset(7u, "/Project/Бочка.gltf") });
+	for (SAssetCommand command : { moved, copied })
+	{
+		const AssetCommandPlan_D plan = world.Plan(command);
+		EXPECT_TRUE(plan.Refusals.empty()) << world.Describe(plan).CStr();
+		EXPECT_TRUE(!plan.Uses.empty() || plan.LeftBehind.size() == 2u) << world.Describe(plan).CStr();
+		EXPECT_TRUE(plan.WhyNotTogether.EndsWith("already, and only another folder can take all of it"))
+			<< plan.WhyNotTogether.CStr();
+		command.Options.bMoveTogether = true;
+		const AssetCommandPlan_D together = world.Plan(command);
+		ASSERT_EQ(together.Refusals.size(), 1u) << world.Describe(together).CStr();
+		EXPECT_EQ(together.Refusals.front().Message, plan.WhyNotTogether);
+	}
+	SAssetCommand elsewhere = copied;
+	elsewhere.Items[0].To = "/Project/Нове/Ящик.gltf";
+	elsewhere.Items[1].To = "/Project/Нове/Бочка.gltf";
+	EXPECT_EQ(world.Plan(elsewhere).WhyNotTogether, "");
+	EXPECT_EQ(
+		world.Plan(MakeCommand(AssetCommandKind_E::Move, { OfAsset(6u, "/Project/Нове/Кора.png") })).WhyNotTogether,
+		"");
+}
+
 // From a texture over its model and that one's buffer to the other model of the buffer and its texture: all of it goes, however
 // far a link leads. (Fails when only what names the item joins it.)
 TEST(PlanFilesTest, WhatMovesTogetherIsAllThatOneLinkAfterAnotherLeadsTo)

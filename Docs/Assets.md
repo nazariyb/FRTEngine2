@@ -3491,10 +3491,12 @@ More on some of them:
   that is; "Move anyway" moves only what was chosen, and stands alone where nothing but the source code uses it. The
   dialog of a rename names the users too, and has "Rename anyway" alone: they keep working through the old path.
 - **Copying what uses files by their path**, as a glTF, into another folder asks the same, with "Copy together" and "Copy
-  anyway": the copy looks from its new place for what it names. A file that is no asset, as the glTF's `.bin`, is copied with
-  it in any case, as a move takes it along, and one that is there with the same bytes already will do: for that alone the
-  plan reads such files, where their sizes are the same. A copy beside its original shares those files with it, also one of
-  several that are taken to a folder where it lies already, and what uses the original goes on using that.
+  anyway": the copy looks from its new place for what it names. Where what would come along lies in the target folder
+  already, neither a copy nor a move offers to take it along, and a note says so. A file that is no asset, as the glTF's
+  `.bin`, is copied with it in any case, as a move takes it along, and one that is there with the same bytes already will
+  do: for that alone the plan reads such files, where their sizes are the same. A copy beside its original shares those
+  files with it, also one of several that are taken to a folder where it lies already, and what uses the original goes on
+  using that.
 - **In the middle of a merge** a `.meta` or a `.frt` document has the lines of both sides, and either may be right. No command
   writes or moves it, nor the asset that it belongs to, nor a folder around the two: "Rock.png.meta has merge conflicts:
   resolve them first". Of a document in that state the `.meta` can still be edited.

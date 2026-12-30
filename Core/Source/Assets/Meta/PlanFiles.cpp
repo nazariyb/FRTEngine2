@@ -2147,19 +2147,6 @@ private:
 	// goes to the one new folder with its places to each other kept.
 	[[nodiscard]] bool TakeUsersAlong ()
 	{
-		const FString destination(GetMountPathParent(Roots.front().To));
-		for (const Root_D& root : Roots)
-		{
-			if (GetMountPathParent(root.To) != destination
-				|| GetMountPathLeaf(root.To) != GetMountPathLeaf(root.Item.Path)
-				|| GetMountPathParent(root.Item.Path) == destination)
-			{
-				Refuse(
-					root.Item.Path,
-					"what uses it by its path can only come along to another folder, and all of it keeps its name");
-				return false;
-			}
-		}
 		const size_t named = Roots.size();
 		std::vector<FString> waiting;
 		const auto visit = [&] (const Item_D& Item)
@@ -2177,33 +2164,23 @@ private:
 		{
 			visit(root.Item);
 		}
-		for (FString& path : FindLinked(std::move(waiting)))
-		{
-			const std::optional<SRecordId> record = FindRecord(path);
-			Roots.push_back(Root_D { Item_D { std::move(path), record, false }, {} });
-		}
+		std::vector<FString> linked = FindLinked(std::move(waiting));
 		if (!Out.Refusals.empty())
 		{
 			return false;
 		}
-		FString common(GetMountPathParent(Roots.front().Item.Path));
-		for (const Root_D& root : Roots)
+		FString common;
+		FString subject;
+		if (FString problem = FindWhyNotTogether(linked, common, subject); !problem.IsEmpty())
 		{
-			common = FString(GetCommonFolder(common, GetMountPathParent(root.Item.Path)));
-		}
-		if (common.IsEmpty())
-		{
-			Refuse(Roots.front().Item.Path, "what uses it by its path lies in another mount: it cannot come along");
+			Refuse(subject, std::move(problem));
 			return false;
 		}
-		if (common == destination)
+		const FString destination(GetMountPathParent(Roots.front().To));
+		for (FString& path : linked)
 		{
-			Refuse(
-				Roots.front().Item.Path,
-				FString::Format(
-					"what uses it by its path lies in '{}' already: only another folder can take all of it",
-					unicode::ToDisplayText(destination)));
-			return false;
+			const std::optional<SRecordId> record = FindRecord(path);
+			Roots.push_back(Root_D { Item_D { std::move(path), record, false }, {} });
 		}
 		for (Root_D& root : Roots)
 		{
@@ -2217,6 +2194,42 @@ private:
 				unicode::ToDisplayText(GetMountPathLeaf(Roots[named].Item.Path))));
 		}
 		return true;
+	}
+
+	// Why Linked cannot go along with the roots, which is about OutSubject; empty: it can. OutCommon: the lowest folder that all
+	// of it lies in.
+	[[nodiscard]] FString FindWhyNotTogether (
+		const std::vector<FString>& Linked,
+		FString& OutCommon,
+		FString& OutSubject) const
+	{
+		const FString destination(GetMountPathParent(Roots.front().To));
+		OutCommon = FString(GetMountPathParent(Roots.front().Item.Path));
+		for (const Root_D& root : Roots)
+		{
+			const FStringView folder = GetMountPathParent(root.Item.Path);
+			if (GetMountPathParent(root.To) != destination || folder == destination
+				|| GetMountPathLeaf(root.To) != GetMountPathLeaf(root.Item.Path))
+			{
+				OutSubject = root.Item.Path;
+				return "what uses it by its path can only come along to another folder, and all of it keeps its name";
+			}
+			OutCommon = FString(GetCommonFolder(OutCommon, folder));
+		}
+		for (const FString& path : Linked)
+		{
+			OutCommon = FString(GetCommonFolder(OutCommon, GetMountPathParent(path)));
+		}
+		OutSubject = Roots.front().Item.Path;
+		if (OutCommon.IsEmpty())
+		{
+			return "what would come along lies in another mount";
+		}
+		return OutCommon == destination
+			? FString::Format(
+				"what would come along lies in '{}' already, and only another folder can take all of it",
+				unicode::ToDisplayText(destination))
+			: FString();
 	}
 
 	// What one link by path after another leads to from the files that wait, without what the roots hold.
@@ -2290,6 +2303,9 @@ private:
 				files.push_back(moved.From);
 			}
 			Out.GoAlong = FindLinked(std::move(files));
+			FString common;
+			FString subject;
+			Out.WhyNotTogether = FindWhyNotTogether(Out.GoAlong, common, subject);
 		}
 	}
 
@@ -3303,12 +3319,12 @@ private:
 		}
 		if (OutAlong.Common.IsEmpty())
 		{
-			return "what it uses by its path lies in another mount: it cannot be copied along";
+			return "what it uses by its path lies in another mount, and cannot be copied along";
 		}
 		if (OutAlong.Common == OutAlong.Destination)
 		{
 			return FString::Format(
-				"what it uses by its path lies in '{}' already: only another folder can take all of it",
+				"what it uses by its path lies in '{}' already, and only another folder can take all of it",
 				unicode::ToDisplayText(OutAlong.Destination));
 		}
 		for (const FString& path : used)
@@ -3751,12 +3767,10 @@ private:
 			// What TakeUsedAlong would take, so that the question and the outcome say the same number.
 			Along_D along;
 			FString subject;
-			if (FindAlong(along, subject).IsEmpty())
+			Out.WhyNotTogether = FindAlong(along, subject);
+			for (auto& [from, to] : along.Files)
 			{
-				for (auto& [from, to] : along.Files)
-				{
-					Out.GoAlong.push_back(std::move(from));
-				}
+				Out.GoAlong.push_back(std::move(from));
 			}
 		}
 	}

@@ -1353,6 +1353,19 @@ TEST(CommandDialogsTest, ACopyThatLeavesFilesBehindAsksAsAMoveDoes)
 	EXPECT_TRUE(MakeAnsweredCommand(copy, dialog, 0u)->Options.bMoveTogether);
 	EXPECT_EQ(MakeAnsweredCommand(copy, dialog, 1u), copy);
 
+	// What can only be refused is not offered.
+	AssetCommandPlan_D nowhere = plan;
+	nowhere.WhyNotTogether = "what it uses by its path lies in '/Project/Data' already";
+	const EditorDialog_D only = world.Show(copy, nowhere);
+	EXPECT_EQ(
+		only.Notes,
+		(Names_T { "There is no \"Copy together\": what it uses by its path lies in '/Project/Data' already." }));
+	EXPECT_EQ(ButtonsOf(only), (Names_T { "Copy anyway", "Cancel" }));
+	EXPECT_EQ(MakeAnsweredCommand(copy, only, 0u), copy);
+	SAssetCommand moved = world.Make(Move, { "/Project/Models/Crate.gltf" });
+	moved.Items[0].To = copy.Items[0].To;
+	EXPECT_EQ(ButtonsOf(world.Show(moved, nowhere)), (Names_T { "Move anyway", "Cancel" }));
+
 	// One of several lies in that folder already and is copied beside itself: it has no place of its own to name.
 	SAssetCommand several = world.Make(Duplicate, { kBrick, "/Project/Models/Crate.gltf" });
 	several.Items[1].To = "/Project/Images/Crate.gltf";

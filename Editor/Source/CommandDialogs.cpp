@@ -591,9 +591,15 @@ void MakeImportDialog (const SAssetCommand& Command, const AssetCommandPlan_D& P
 	Dialog.Buttons = { { "Import" }, { kCancel } };
 }
 
-// The buttons where files would break: Together says how many more it takes along.
+// The buttons where files would break: Together says how many more it takes along, and is not offered where it cannot be done.
 void AddTogether (const AssetCommandPlan_D& Plan, FStringView Together, FStringView Anyway, EditorDialog_D& Dialog)
 {
+	if (!Plan.WhyNotTogether.IsEmpty())
+	{
+		Dialog.Notes.push_back(FString::Format("There is no \"{}\": {}.", Together, Plan.WhyNotTogether));
+		Dialog.Buttons = { { FString(Anyway) }, { kCancel } };
+		return;
+	}
 	if (const size_t along = Plan.GoAlong.size(); along != 0u)
 	{
 		Dialog.Notes.push_back(
