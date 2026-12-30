@@ -3869,7 +3869,7 @@ end. A cook in a terminal is noticed within some seconds.
 | `REF006`, `REF010` | "Refresh its references"; for a reference by a path without an id "Write its id and path"; in the source code "Write its GUID", or "Write its path" where the GUID is right |
 | `TYPE003` | "Drop the field", or "Copy the line for the code" (`meta::FormerNames`) |
 | `NAME003` | `Drop <name>`, the former name |
-| `META002`, the asset of the lone `.meta` lies somewhere else | "Use its settings": the asset's `.meta` gets what this one says, but keeps its own former paths, names and aliases, and this one is deleted. "Delete it" where the two have the same settings |
+| `META002`, the asset of the lone `.meta` lies somewhere else | "Use its settings": the asset's `.meta` gets what this one says, but keeps its own former paths, names and aliases, and this one is deleted. "Delete it" where the two have the same settings, and only if they still do when it is pressed |
 | `PATH001`, `PATH002` | `Rename to <name>`, a free one that every platform takes |
 | `IMP010` | "Set Blender location...", once for all files that need it |
 | a failed build | "Retry build", also of a part of a model alone |

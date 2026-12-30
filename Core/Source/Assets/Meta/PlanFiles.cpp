@@ -2434,7 +2434,10 @@ public:
 		{
 			if (!item.bFolder)
 			{
-				AddFile(item.Path);
+				if (!item.Asked->With.IsValid() || IsStillSpare(item))
+				{
+					AddFile(item.Path);
+				}
 				continue;
 			}
 			Tree_D tree;
@@ -2480,6 +2483,29 @@ public:
 	}
 
 private:
+	// Whether the lone meta that Item names still says what the meta of the asset With says. False, with the reason: git may have
+	// written it again since somebody was shown that it does.
+	[[nodiscard]] bool IsStillSpare (const Item_D& Item)
+	{
+		const std::optional<SRecordId> asset = Context.View->Find(Item.Asked->With);
+		const std::optional<FString> kept = asset.has_value() ? FindMeta(GetPath(*asset)) : std::nullopt;
+		if (kept.has_value() && IsMetaPath(Item.Path))
+		{
+			const std::optional<SAssetMeta> own = ReadMeta(*kept);
+			const std::optional<SAssetMeta> spare = ReadMeta(Item.Path);
+			if (!own.has_value() || !spare.has_value())
+			{
+				return false;
+			}
+			if (own->Guid == spare->Guid && HasSameSettings(*own, *spare))
+			{
+				return true;
+			}
+		}
+		Refuse(Item.Path, FString::Format("'{}' has changed since: look again", unicode::ToDisplayText(Item.Path)));
+		return false;
+	}
+
 	// A source goes before its meta: what stops between the two leaves an orphan meta, which is reported, and never a file
 	// without one, which would get a new identity.
 	void AddFile (const FString& Path)

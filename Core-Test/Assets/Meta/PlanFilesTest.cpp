@@ -2113,6 +2113,25 @@ TEST(PlanFilesTest, WhatTheMetasOfOldPlacesSayGoesToTheirAssets)
 	expectRefusal("has merge conflicts");
 	std::filesystem::remove(world.Tree.Abs(old));
 	expectRefusal("'/Project/Ліс/Дерево.png.meta' has changed since: look again");
+
+	// One that says the same goes, and only as long as it does: git may have written it once more.
+	constexpr FStringLiteral kSame = "Labels:\n  - Стара\nFormerPaths:\n  - /Project/Давно.frt\n";
+	SAssetCommand spare = MakeCommand(AssetCommandKind_E::Delete, { OfPath(oldBow) });
+	spare.Items[0].With = OfAsset(4u).Asset;
+	writeOld(oldBow, 4u, kSame);
+	const AssetCommandPlan_D goes = world.Plan(spare);
+	EXPECT_TRUE(goes.Refusals.empty()) << world.Describe(goes).CStr();
+	EXPECT_EQ(goes.Op.Steps.size(), 1u) << world.Describe(goes).CStr();
+	take = spare;
+	for (const FStringView rest : { FStringView("Labels:\n  - Нова\n"), FStringView("Cook: Never\n") })
+	{
+		writeOld(oldBow, 4u, rest);
+		expectRefusal("'/Project/Ліс/Лук.frt.meta' has changed since: look again");
+	}
+	writeOld(oldBow, 9u, "");
+	expectRefusal("'/Project/Ліс/Лук.frt.meta' has changed since: look again");
+	spare.Items[0].With = {};
+	EXPECT_TRUE(world.Plan(spare).Refusals.empty()) << "somebody who names the file itself means it";
 }
 
 // Of the metas that an edit writes, the ones that lose a `#` comment by it, and none that it leaves as it is. A repair, which

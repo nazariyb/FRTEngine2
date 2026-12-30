@@ -188,7 +188,7 @@ struct AssetCommandItem_D
 	SAssetId Asset;   // what it acts on, a row by its id; invalid for what does not exist yet and for what From names
 	FString From;     // the mount path of a folder or of a file without a record, an imported file, an old key or label
 	FString To;       // the new path, key or label
-	SAssetId With;    // Consolidate, ReplaceReferences, DeleteRows: what takes its place
+	SAssetId With;    // Consolidate, ReplaceReferences, DeleteRows: what takes its place; Delete, of a lone meta: only while this asset's says the same
 	OnTaken_E OnTaken = OnTaken_E::Ask;
 
 	[[nodiscard]] bool operator== (const AssetCommandItem_D&) const = default;

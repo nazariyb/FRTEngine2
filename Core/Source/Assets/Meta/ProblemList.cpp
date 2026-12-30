@@ -857,6 +857,7 @@ private:
 		item.From = Problem.Subject;
 		if (*Entry.Moved->bSameSettings)
 		{
+			item.With = Entry.Moved->Asset;
 			Add(EProblemFixKind::Apply, "Delete it", "the asset has a meta that says the same",
 				MakeCommand(AssetCommandKind_E::Delete, item));
 			return;

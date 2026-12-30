@@ -1929,6 +1929,34 @@ TEST(ProblemList, EachFixItIsACommandThatTakesItsProblemAwayOrLeavesItWithTheRea
 		{ Meta002, P("Textures/Сталь.png"), "Use its settings", AssetCommandKind_E::SetMeta },
 		{ Meta002, P("Textures/Мідь.png"), "Delete it", AssetCommandKind_E::Delete },
 	};
+	{
+		// The list is a moment old: git has written the meta again since, and only it has what somebody else put into it.
+		const auto findSpare = [&] { return Find(world.Entries, Meta002, P("Textures/Мідь.png")); };
+		const auto listUntilSame = [&] (bool bSame)
+		{
+			return world.Run([&]
+			{
+				world.List();
+				const SProblemEntry* const entry = findSpare();
+				return entry != nullptr && entry->Moved.has_value() && entry->Moved->bSameSettings == bSame;
+			});
+		};
+		ASSERT_TRUE(listUntilSame(true)) << Describe(world.Entries).CStr();
+		const SProblemEntry entry = *findSpare();
+		const SProblemFixIt fix = world.FindFix(entry, "Delete it");
+		const FString theirs = MetaText("88d1a2b3c4d5e6f708192a3b4c5d6e7f") + "Labels: [ Свіжа ]\n";
+		tree.WriteMeta("Textures/Мідь.png", theirs);
+		world.Press(entry, fix);
+		world.List();
+		EXPECT_EQ(tree.Read("Textures/Мідь.png.meta"), theirs);
+		const ProblemFix_D* const refused = world.Fixes.Find(entry.Problem);
+		if (refused != nullptr)
+		{
+			EXPECT_TRUE(refused->Text.Contains("has changed since: look again")) << refused->Text.CStr();
+		}
+		tree.WriteMeta("Textures/Мідь.png", MetaText("88d1a2b3c4d5e6f708192a3b4c5d6e7f"));
+		ASSERT_TRUE(listUntilSame(true)) << Describe(world.Entries).CStr();
+	}
 	constexpr auto kWrites = std::filesystem::perms::owner_write | std::filesystem::perms::group_write
 		| std::filesystem::perms::others_write;
 	for (const Case_D& wanted : cases)
