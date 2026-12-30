@@ -1181,6 +1181,7 @@ TEST(ProblemList, ALeftoverModelMaterialDocumentBesideARemappedModelIsMig002Once
 	EXPECT_EQ(Find(migrated, Mig002, P("Models/Качка/Качка_mat7.frt")), nullptr);
 }
 
+#if FRT_WITH_DEV_TOOLS
 // A model cannot be built without the files that it names beside itself, and its line says which one is gone, by its whole path,
 // before anything is built. The build's own line for the same file is not shown as well; what else the build says is. (Fails when
 // only the build knows of it.)
@@ -1318,6 +1319,7 @@ TEST(ProblemList, ADocumentInTheMiddleOfAMergeHasOneRow)
 	EXPECT_EQ(built[0].Asset, P("Materials/Глина.frt"));
 	EXPECT_EQ(ListBuildProblems(rig.Registry->Live(), failed, {}).size(), 2u) << "nothing else says it there";
 }
+#endif
 
 // A `_mat<N>` document the Remap block does not name but whose own base: names a material of that model (a migrated
 // override that is not the model's Remap target, or one a person wrote) is no MIG002.
