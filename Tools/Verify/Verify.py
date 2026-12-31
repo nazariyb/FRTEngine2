@@ -1116,7 +1116,8 @@ BUILD_TIMEOUT = 3600
 PACKAGE_TIMEOUT = 3600
 CAPTURE_TIMEOUT = 900
 SMOKE_TIMEOUT = 900
-TEST_TIMEOUT = 1800
+# The 6,000 tests in one process: about half an hour beside other builds and tests, much less alone.
+TEST_TIMEOUT = 3600
 LINT_TIMEOUT = 600
 # A Core-Test listing (--gtest_list_tests) takes about a second; one past this hung in the executable's start.
 LIST_TIMEOUT = 120
