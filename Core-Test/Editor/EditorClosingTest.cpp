@@ -501,4 +501,34 @@ TEST(EditorClosingTest, CloseNowDoesNotWaitForAnOperationThatGitHolds)
 	EXPECT_EQ(world.RunBeside(60.0), ClosingKind_E::Exit);
 	world.World.Tree.Vcs.SetBusy(false, false);
 }
+
+// One that counts no step for a while, since it looks at its files first or copies a large one, is not one that git holds: a
+// program that shows the state of a repository takes the lock for a moment, and a checkout in the engine's repository has
+// nothing to do with a project's file. (Fails when a lock in one frame, or one anywhere, is enough: the window is dead for the
+// rest of the write.)
+TEST(EditorClosingTest, CloseNowGoesOnWhenGitIsBusyForAMomentOrInAnotherRepository)
+{
+	test::CRecordingVcsProvider engine;
+	ClosingWorld_T world("Мить git");
+	world.World.Registry->GetRepairs()->SetProvider(EngineMountId, &engine);
+	world.World.SetDamage(0u, "24");
+	HeldWrite_T held(world);
+	(void)world.World.Save({ 0u });
+	held.WaitUntilItWrites();
+	world.Closing.Request(ClosingKind_E::Exit, false);
+	world.Closing.CloseNow();
+	EXPECT_EQ(world.RunBeside(1.5), ClosingKind_E::None) << "nothing is counted, and no git is there";
+
+	world.World.Tree.Vcs.SetBusy(true, true);
+	EXPECT_EQ(world.RunBeside(0.2), ClosingKind_E::None) << "for a moment";
+	world.World.Tree.Vcs.SetBusy(false, false);
+	engine.SetBusy(true, true);
+	EXPECT_EQ(world.RunBeside(1.5), ClosingKind_E::None) << "in the engine's repository";
+	engine.SetBusy(false, false);
+	EXPECT_TRUE(world.Closing.IsFinishing());
+
+	held.Release();
+	EXPECT_EQ(world.RunBeside(60.0), ClosingKind_E::Exit);
+	EXPECT_EQ(world.World.GetDamageOnDisk(0u), "24");
+}
 #endif

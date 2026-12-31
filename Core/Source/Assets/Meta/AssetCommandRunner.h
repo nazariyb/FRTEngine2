@@ -268,7 +268,8 @@ public:
 	 */
 	void DropWaiting ();
 	// Whether an operation is changing files. Not one that waits for the version control system, for as long as that takes:
-	// Quiesce ends that wait, and the next start goes on with the operation.
+	// Quiesce ends that wait, and the next start goes on with the operation. That one counts as waiting which gets no further
+	// for a second in which the system changes files in a repository that it writes to.
 	[[nodiscard]] bool IsWriting ();
 	/**
 	 * Before the registry, the worker pool and the providers go: drops the commands that wait (NotApplied), waits for the

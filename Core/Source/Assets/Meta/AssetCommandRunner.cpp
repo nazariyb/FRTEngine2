@@ -74,7 +74,8 @@ constexpr double kPassingPollSeconds = 0.25;
 constexpr double kHeldPollSeconds = 1.0;
 // How long an operation writes .meta files before its first file, or behind its last, before the line says so.
 constexpr double kMetasUntoldSeconds = 1.0;
-// How long an operation gets no further before the VCS is asked whether that one keeps it.
+// How long an operation gets no further while the version control system changes files beside it, before that one is taken to
+// keep it. A program that only shows the state of a repository has the lock for less.
 constexpr double kStandstillSeconds = 1.0;
 
 
@@ -288,6 +289,7 @@ struct Ticket_T
 	std::vector<SGuid> Guids;
 	MountId Mount = InvalidMountId;
 	std::unordered_set<FString> Written;   // by the operation that runs
+	std::set<MountId> WrittenMounts;       // where those are; of one that is retried or ended all that it may write
 
 	std::vector<DocumentPart_D> Documents;
 	std::shared_ptr<CheckOutJob_T> CheckOut;
@@ -2026,6 +2028,32 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 	}
 
+	// Whether the version control system changes files where the operation Number writes. nullopt: it is not known yet.
+	[[nodiscard]] std::optional<bool> IsVcsAtWorkFor (uint64 Number) const
+	{
+		const auto ticket = std::ranges::find_if(
+			Tickets,
+			[Number] (const Ticket_T& One) { return std::ranges::find(One.OpTickets, Number) != One.OpTickets.end(); });
+		std::optional<bool> bAtWork = false;
+		for (const SMount& mount : Desc.Registry->GetMounts().GetMounts())
+		{
+			if (ticket != Tickets.end() && !ticket->WrittenMounts.contains(mount.Id))
+			{
+				continue;
+			}
+			const std::optional<FString> refusal = Desc.Repairs->GetRewriteRefusal(mount.Id);
+			if (refusal.has_value() && !refusal->IsEmpty())
+			{
+				return true;
+			}
+			if (!refusal.has_value())
+			{
+				bAtWork.reset();
+			}
+		}
+		return bAtWork;
+	}
+
 	[[nodiscard]] bool IsWriting ()
 	{
 		const RunningOp_D running = Desc.Repairs != nullptr ? Desc.Repairs->GetRunningOp() : RunningOp_D {};
@@ -2033,17 +2061,14 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			return IsHalfDone();
 		}
+		// It counts no step either while it looks at its files before the first one, or copies a large one.
+		const std::optional<bool> bVcsAtWork = IsVcsAtWorkFor(running.Ticket);
 		const std::pair progress(running.Ticket, running.StepsDone);
-		if (std::exchange(LastProgress, progress) != progress)
+		if (std::exchange(LastProgress, progress) != progress || !bVcsAtWork.value_or(true))
 		{
 			StandsFrom = platform::MakeDeadline(kStandstillSeconds);
 		}
-		return platform::ReadTimestamp() < StandsFrom
-			|| std::ranges::none_of(Desc.Registry->GetMounts().GetMounts(), [this] (const SMount& Mount)
-		{
-			const std::optional<FString> refusal = Desc.Repairs->GetRewriteRefusal(Mount.Id);
-			return refusal.has_value() && !refusal->IsEmpty();
-		});
+		return !bVcsAtWork.value_or(false) || platform::ReadTimestamp() < StandsFrom;
 	}
 
 	// One of Ticket's operations has ended. The last ends it. One that stopped halfway is told of twice, the second time by a
@@ -2073,6 +2098,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		}
 		ticket->Outcome.State = AssetCommandState_E::Running;
 		ticket->Written.clear();
+		ticket->WrittenMounts.clear();
 		ticket->FileSteps.clear();
 		ticket->FirstMetaSteps.assign(Op.Steps.size(), false);
 		ticket->MetaSteps.assign(Op.Steps.size(), false);
@@ -2090,7 +2116,11 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		bool bHasFile = false;
 		for (const SAssetOpStep& step : Op.Steps)
 		{
-			ForEachWritten(step, [ticket] (const FString& MountPath) { ticket->Written.insert(MountPath); });
+			ForEachWritten(step, [this, ticket] (const FString& MountPath)
+			{
+				ticket->Written.insert(MountPath);
+				ticket->WrittenMounts.insert(FindMount(MountPath));
+			});
 			const bool bFolder = step.Kind == EAssetOpStep::MakeFolder || step.Kind == EAssetOpStep::RemoveEmptyFolder;
 			const bool bMeta = GetMetaSource(step.ToPath.IsEmpty() ? step.Path : step.ToPath).has_value();
 			if (!bFolder && !bMeta)
@@ -2549,6 +2579,14 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 					? Desc.Repairs->SubmitRetry(op->Mount, op->Id, std::move(OnDone))
 					: Desc.Repairs->SubmitAbandon(op->Mount, op->Id, std::move(OnDone));
 			});
+			const SMount* const root = Desc.Registry->GetMounts().Find(op->Mount);
+			for (const SMount& mount : Desc.Registry->GetMounts().GetMounts())
+			{
+				if (root != nullptr && mount.OwnerRoot == root->OwnerRoot)
+				{
+					Ticket.WrittenMounts.insert(mount.Id);
+				}
+			}
 		}
 		if (Ticket.OpsLeft == 0u)
 		{
@@ -3967,7 +4005,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 	std::vector<std::shared_ptr<SaveJob_T>> SavesUnderWay;       // in the order of the queue
 	std::map<uint64, std::shared_ptr<const OnDone_T>> OpenOps;   // of ours in the queue, by number, with who is told of the end
 	std::pair<uint64, uint32> LastProgress;                      // IsWriting's: of which operation how many steps were done
-	uint64 StandsFrom = 0u;                                      // a timestamp: from then on that one counts as standing still
+	uint64 StandsFrom = 0u;                                      // a timestamp: from then on the VCS is taken to keep that one
 	std::shared_ptr<const std::vector<SelectionEntry_D>> Selected;
 	uint64 SelectedRevision = 0u;
 	AssetCommandStatus_D Status;       // of the last ticket that said something, for when none is at work
