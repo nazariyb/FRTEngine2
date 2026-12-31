@@ -1156,15 +1156,6 @@ SVcsResult CAssetWriter::StopForTest (SAssetWriteReport& Report)
 }
 
 
-namespace
-{
-[[nodiscard]] std::vector<FString> ListFiles (
-	const SAssetOp& Op,
-	const OpWatch_T& Watch,
-	const std::vector<size_t>& Steps);
-}
-
-
 /**
  * The steps, then Add, then End. Every step checks what is on disk first, so this is both the first run and the replay.
  */
@@ -1198,8 +1189,12 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 	FString why = bReplay && !Plan.bLooked ? watch.PutBackOfEarlierRun(Plan.Done) : FString();
 	if (const std::vector<size_t>& stashed = watch.GetPutAway(); why.IsEmpty() && !stashed.empty())
 	{
-		// Put away since FinishLogged asked: the steps would go on without them.
-		Report.PutAway = ListFiles(Plan.Entry.Op, watch, stashed);
+		// Put away since FinishLogged asked: the steps would go on without them. Named where the earlier run had left them.
+		for (const size_t step : stashed)
+		{
+			const bool bAtNewPlace = step < Plan.Done.size() && Plan.Done[step] && !steps[step].ToPath.IsEmpty();
+			Report.PutAway.push_back(bAtNewPlace ? steps[step].ToPath : steps[step].Path);
+		}
 		why = DescribeStashedOp(Plan.Entry.Op, watch.GetProvider(stashed.front())->GetName(), stashed);
 	}
 	if (!why.IsEmpty())

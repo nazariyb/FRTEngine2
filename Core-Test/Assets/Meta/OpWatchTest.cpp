@@ -2914,7 +2914,12 @@ TEST_F(OpWatchTest_T, ARetryIsRefusedWhenAStashComesBetweenItsTwoLooks)
 				: "1 of 8 files is in Git's stash: take it out first (git stash pop), then retry");
 		EXPECT_TRUE(retried.bLeftUnfinished);
 		EXPECT_TRUE(retried.bAsksPerson);
-		EXPECT_FALSE(retried.PutAway.empty());
+		std::vector<FString> stashed;
+		for (uint32 file = bCheckOut ? 0u : 1u; file < (bCheckOut ? kFiles : 2u); ++file)
+		{
+			stashed.push_back(GetPath(file < 4u ? "BulkA" : "Bulk", file));
+		}
+		EXPECT_EQ(retried.PutAway, stashed) << "where the stash has them";
 		EXPECT_STREQ(Where().CStr(), "--------");
 		EXPECT_FALSE(Tree->Exists("/Project/n.txt"));
 		EXPECT_EQ(
