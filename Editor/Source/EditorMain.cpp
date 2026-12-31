@@ -179,12 +179,20 @@ int RunEditor ()
 	desc.bConfiguredGameModule = bOpenProject;
 
 	std::optional<platform::NoticeWindow_T> notice;
-	desc.OnFinishingAssetOp = [&] (const assets::SAssetOp& Op) { ShowFinishing(notice, desc.WindowTitle, Op); };
+	desc.OnFinishingAssetOp = [&] (const assets::SAssetOp* Op)
+	{
+		if (Op != nullptr)
+		{
+			ShowFinishing(notice, desc.WindowTitle, *Op);
+		}
+		else
+		{
+			notice.reset();   // the rest of the start is no longer than any other
+		}
+	};
 
 	CEngine engine;
-	const bool bStarted = engine.StartUp(desc);
-	notice.reset();   // the engine's window is there by now
-	if (!bStarted)
+	if (!engine.StartUp(desc))
 	{
 		// A second writer: one message naming the owner, then the editor quits. A scripted run is read-only and never asks
 		// for the lock, except the smoke test's file edits on a scratch copy (CAutomation::IsScratchEditRun), the copy's

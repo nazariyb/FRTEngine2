@@ -122,7 +122,7 @@ struct SAssetStageDesc
 	// SEngineDesc::bAssetWriter: this host asks to be the project's writer (only the editor).
 	bool bAssetWriter = false;
 	// SEngineDesc::OnFinishingAssetOp.
-	std::function<void(const assets::SAssetOp&)> OnFinishingAssetOp;
+	std::function<void(const assets::SAssetOp* Op)> OnFinishingAssetOp;
 	// False: the registry starts cold, as if no snapshot existed (tests).
 	bool bLoadSnapshots = true;
 
