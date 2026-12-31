@@ -190,17 +190,22 @@ enum class Rule_E : uint8
 	LostKept,   // the same, but git took it from a place where the operation had not been yet, and only its undo folder had it
 	Apart,      // an asset that has no meta, or whose meta is somewhere else
 	LoneMeta,
-	Pop,        // `git stash pop` does not end well, and the operation had told the person to run it
-	Finished,   // it is said to be done, with no word of what is not as it wanted it
-	Numbers,    // a number, or a file in a list, is not so
-	Words,      // a sentence is not so
-	Promise,    // "bring back those that are nowhere else", and they do not
-	Stuck,      // a Retry that nothing stands in the way of does not get through
+	Bare,        // a file of an asset without a meta, while the asset is whole at its other place
+	Parted,      // apart or alone by a pop alone: by one that ends well, or since the other half is behind one that is refused
+	Pop,         // `git stash pop` does not end well, and the operation had told the person to run it
+	PopUntold,   // the same, and nobody had told him that files are in the stash
+	Finished,    // it is said to be done, with no word of what is not as it wanted it
+	Numbers,     // a number, or a file in a list, is not so
+	Words,       // a sentence is not so
+	Promise,     // "bring back those that are nowhere else", and they do not
+	Stuck,       // a Retry that nothing stands in the way of does not get through
 	Count
 };
 
 constexpr FStringLiteral kRuleNames[] = {
-	"lost", "lost-kept", "apart", "lone-meta", "pop", "finished", "numbers", "words", "promise", "stuck"
+	"lost", "lost-kept", "apart", "lone-meta", "bare", "parted", "pop", "pop-untold", "finished", "numbers", "words",
+	"promise",
+	"stuck"
 };
 
 
@@ -1745,27 +1750,71 @@ private:
 		});
 	}
 
-	// Before: as it was before the pop, which may take a file of what is whole, since the stash says that it is gone.
-	void JudgePairs (const WorkTree_T* Before)
+	// When the pairs are looked at: with what the stash has still to come, or with nothing to come any more.
+	enum class Moment_E : uint8
 	{
-		const bool bAfterPop = Before != nullptr;
+		BeforePop,
+		AfterPop,
+		AfterRefusal
+	};
+
+	// Before: as it was before the pop.
+	void JudgePairs (Moment_E Moment, const WorkTree_T& Before)
+	{
 		const bool bAbandoned = bGivenUp || Cell.Follow == Follow_E::Abandon || Cell.Follow == Follow_E::VerbAbandon;
 		const WorkTree_T now = ReadWorkTree(Tree.Git.GetRoot());
+		const auto isToCome = [this, Moment] (const FString& Place)
+		{
+			return Moment == Moment_E::BeforePop && (IsInStash(Place) || IsInStash(Place + ".meta"));
+		};
+		const auto fail = [this, Moment] (Rule_E Rule, bool bByPop, FString What, const FString& File)
+		{
+			const bool bKnown = std::ranges::any_of(
+				Out->Failures, [&] (const Failure_T& Failure) { return Failure.Rule == Rule && Failure.File == File; });
+			if (!bKnown)
+			{
+				What += Moment == Moment_E::AfterRefusal ? FStringView(", and the pop is refused")
+					: bByPop ? FStringView(", since the pop")
+					: FStringView();
+				Fail(bByPop || Moment == Moment_E::AfterRefusal ? Rule_E::Parted : Rule, std::move(What), File);
+			}
+		};
+		// A branch has it like that, without a meta: git has brought back what was there.
+		const auto isAsCommitted = [this] (const FString& Place, const FString& Text)
+		{
+			const auto hasIt = [&] (const Files_T& Branch)
+			{
+				const auto file = Branch.find(Place);
+				return file != Branch.end() && file->second == Text && !Branch.contains(Place + ".meta");
+			};
+			return hasIt(Tree.Git.GetBranch(0u)) || hasIt(Tree.Git.GetBranch(1u));
+		};
 		for (const Identity_T& identity : Identities)
 		{
-			if (identity.bLetGo || (identity.bNotOurs && bAbandoned) || IsWhole(now, identity)
-				|| (bAfterPop && IsWhole(*Before, identity)))
+			if (identity.bLetGo || (identity.bNotOurs && bAbandoned))
 			{
 				continue;
 			}
+			const bool bWhole = IsWhole(now, identity);
 			for (const FString& place : identity.Places)
 			{
 				const auto file = now.Files.find(place);
-				if (file == now.Files.end() || (identity.bDeleted && file->second.Text == kPersonText)
-					|| (!bAfterPop
-						&& std::ranges::any_of(
-							identity.Places,
-							[this] (const FString& Place) { return IsInStash(Place) || IsInStash(Place + ".meta"); })))
+				if (file == now.Files.end())
+				{
+					continue;
+				}
+				if (bWhole)
+				{
+					// What a person has saved under a name that the operation has left is a new file of his.
+					if (!now.Files.contains(place + ".meta") && file->second.Text != kPersonText && !isToCome(place)
+						&& !isAsCommitted(place, file->second.Text))
+					{
+						Fail(Rule_E::Bare, FString::Format("'{}' has no meta, and is whole elsewhere", place), place);
+					}
+					continue;
+				}
+				if ((identity.bDeleted && file->second.Text == kPersonText)
+					|| std::ranges::any_of(identity.Places, isToCome))
 				{
 					continue;
 				}
@@ -1773,8 +1822,8 @@ private:
 				{
 					return IsMeta(File.first) && GetGuidText(File.second.Text) == identity.Guid.ToString();
 				});
-				Fail(
-					Rule_E::Apart,
+				fail(
+					Rule_E::Apart, Moment == Moment_E::AfterPop && IsWhole(Before, identity),
 					FString::Format(
 						"'{}' {}{}", place,
 						meta != now.Files.end()
@@ -1791,11 +1840,12 @@ private:
 		{
 			if (IsMeta(name) && !now.Files.contains(GetSource(name))
 				&& !LoneByGit.contains(FString(GetGuidText(file.Text)))
-				&& (bAfterPop
-					? !(Before->Files.contains(name) && Before->Files.contains(GetSource(name)))
-					: !IsInStash(GetSource(name))))
+				&& !(Moment == Moment_E::BeforePop && IsInStash(GetSource(name))))
 			{
-				Fail(Rule_E::LoneMeta, FString::Format("'{}' has no asset", name), name);
+				const bool bWasWhole = Before.Files.contains(name) && Before.Files.contains(GetSource(name));
+				fail(
+					Rule_E::LoneMeta, Moment == Moment_E::AfterPop && bWasWhole,
+					FString::Format("'{}' has no asset", name), name);
 			}
 		}
 	}
@@ -1816,17 +1866,27 @@ private:
 			}
 		}
 		const bool bOver = !IsUnfinished();
+		const WorkTree_T before = ReadWorkTree(Tree.Git.GetRoot());
 		if (bOver)
 		{
-			JudgePairs(nullptr);
+			JudgePairs(Moment_E::BeforePop, before);
 		}
-		if (!GetNewStashes().empty() && !bPopFailed)
+		if (GetNewStashes().empty())
 		{
-			const WorkTree_T before = ReadWorkTree(Tree.Git.GetRoot());
-			if (Pop() && bOver)
-			{
-				JudgePairs(&before);
-			}
+			return;
+		}
+		const bool bWell = !bPopFailed && Pop();
+		if (!bWell && IsStashOfOwn())
+		{
+			return;   // what the person has saved is in the way, and he can put it aside
+		}
+		if (!bWell && !bPopFailed)
+		{
+			Fail(Rule_E::PopUntold, "the pop does not end well, and nobody had said that files are in the stash");
+		}
+		if (bOver)
+		{
+			JudgePairs(bWell ? Moment_E::AfterPop : Moment_E::AfterRefusal, before);
 		}
 	}
 
