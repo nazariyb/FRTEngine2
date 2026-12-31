@@ -850,19 +850,30 @@ Chair,12,Wooden chair
 Lamp,30,Desk lamp
 ```
 
-The row type, in the game's code. The first column holds the keys of the rows; each other column is a field of its name:
+The row type, in the game's code. The first column holds the keys of the rows; each other column is a field of its name. In
+the header of the game's data types, `Source/<Name>Data.h` of a new project:
 
 ```cpp
-struct SPropRow { int32 Price = 0; FString Title; };
+struct PropRow_D
+{
+	int32 Price = 0;
+	frt::FString Title;
+};
 
-FRT_DECLARE_TYPE(SPropRow, "Game.PropRow");
-FRT_REFLECT_STRUCT(SPropRow, meta::TableRow)
+
+FRT_DECLARE_TYPE(PropRow_D, "Game.PropRow");
+```
+
+In the `.cpp` beside it, the one place where a module describes its types:
+
+```cpp
+FRT_REFLECT_STRUCT(PropRow_D, meta::TableRow)
 	FRT_FIELD(Price)
 	FRT_FIELD(Title)
 FRT_REFLECT_END()
-
-static void RegisterTypes (SGameTypeRegistrar& Registrar) { FRT_REGISTER_TYPES(Registrar.Types, SPropRow); }
 ```
+
+And its name in the list that the game's `RegisterTypes` hands on: `FRT_REGISTER_TYPES(Registrar.Types, ..., PropRow_D);`.
 
 And the rule, in `Content/Data/Assets.yml`, which holds for the `.csv` files of this folder and of those below it ("Open
 folder rules" in the Content Browser makes the file where there is none):
@@ -3880,7 +3891,8 @@ end. A cook in a terminal is noticed within some seconds.
   the whole list again, with what the project's own validators say; a file that changed does it by itself.
 - **It filters** by text (what a line says, its field, its code, the name or path of its asset or file), severity, type
   and the browser's folder, and groups by asset, or by cause where one fix helps many files ("Blender is not available",
-  137 files). An operation that did not end stands first, then the groups with an error, with a warning, and the rest;
+  137 files; "Metas of the unfinished operation: Retry clears them", for the `META002` of such an operation). An operation
+  that did not end stands first, then the groups with an error, with a warning, and the rest;
   within each by path, those of a cause last. A group stays open or closed as the user left it, whatever the filter
   leaves of it.
 - **"Go to"** (Enter, a double click) opens the asset or the row of the problem in the inspector, a table as a list of

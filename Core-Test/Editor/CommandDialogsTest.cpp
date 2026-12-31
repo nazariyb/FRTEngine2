@@ -572,6 +572,14 @@ TEST(CommandDialogsTest, ReferencesAreReplacedInTheTickedFiles)
 		}))
 		<< "one reason is said once";
 	EXPECT_EQ(world.Show(command, {}).Buttons[0].Refusal, "Nothing refers to it") << "whatever is picked";
+
+	// A document that cannot be read may refer to it, and the dialog says no more than it knows.
+	AssetCommandPlan_D unread;
+	unread.Notes = { "1 document cannot be read, so what it uses is not known: Chimney.frt" };
+	const EditorDialog_D unknown = world.Show(command, unread);
+	EXPECT_EQ(unknown.Text, "Nothing that can be read uses it.");
+	EXPECT_EQ(unknown.Buttons[0].Refusal, "Nothing that can be read uses it");
+	EXPECT_EQ(unknown.Notes, unread.Notes);
 }
 
 TEST(CommandDialogsTest, TheDialogsOfAModelWriteTheirLinesIntoTheItems)

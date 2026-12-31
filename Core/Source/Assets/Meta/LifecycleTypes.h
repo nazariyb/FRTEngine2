@@ -77,7 +77,7 @@ struct SLifecycleSource
 	FString MetaSpelling;   // when bMetaCaseDiffers: the meta's mount path as the listing spells it
 	bool bLfsPointer = false;
 	bool bWritable = false;   // the mount is owned, this process is the writer, the file is not read-only
-	bool bReadOnly = false;   // the file is read-only on the disk, so no run writes its meta
+	bool bReadOnly = false;   // the file or its meta is read-only on the disk, so no run writes it
 	uint64 LastEventMs = 0u;
 	uint64 MetaGoneMs = 0u;   // 0: not gone
 };
@@ -101,6 +101,7 @@ struct SLifecycleMeta
 	platform::SFileIdentity Identity;
 	uint64 FirstSeenMs = 0u;
 	bool bWritable = false;
+	bool bReadOnly = false;   // on the disk, so no run writes it
 	bool bSourceExcluded = false;
 };
 
@@ -137,6 +138,8 @@ struct SLifecycleFacts
 	// held run's WakeAtMs says nothing about the hold, which usually ends with no file event (index.lock lies outside the
 	// content): the caller polls while anything is pending, and runs again when it ends.
 	bool bVcsHold = false;
+	// This run writes files of the mount: one that is not bWritable is read-only, or its repair is no work of this run's.
+	bool bWritesMount = false;
 	std::span<const SLifecycleSource> Sources;
 	std::span<const SLifecycleMeta> Metas;
 	std::span<const SLifecycleTombstone> Tombstones;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
@@ -149,6 +150,9 @@ struct SValidateOptions
 	std::vector<FString> UnreadCode;
 	// The registry has seen every file. Before that nobody can say that a companion is missing (REF001).
 	bool bScanComplete = true;
+	// The repositories whose journal holds an operation that waits for a person (CAssetRepairs::GetUnfinishedOps), for
+	// ListAssetProblems: the lone metas that it left are of one cause. RunValidation does not look at them.
+	std::vector<std::filesystem::path> WaitingRoots;
 	// A project run without its game module's types: why, as the info line says it ("the game module Demo is not built").
 	// Empty: the module's types are registered, or the run has none to miss (--engine).
 	FString MissingGameModule;

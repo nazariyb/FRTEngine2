@@ -70,10 +70,8 @@ constexpr int32 NoIndex = -1;
 	return GetMetaSource(MetaPath).value_or(MetaPath);
 }
 
-// A run that writes and is about something else, or about some repairs alone, comes to this too.
-constexpr FStringLiteral NotWritableReason =
-	"this run does not write it (it is read-only, a guest or does other work, the mount is not its own, or the "
-	"file is read-only)";
+constexpr FStringLiteral kNotWritingReason = "this run does not write it";
+constexpr FStringLiteral kOtherWorkReason = "this run does other work";
 constexpr FStringLiteral kReadOnlyReason = "the file is read-only. Make it writable, or check it out, first";
 constexpr FStringLiteral AutoRepairOffReason = "Safety.AutoRepairMetas is off";
 constexpr FStringLiteral AutoResolveOffReason = "Safety.AutoResolveDuplicates is off";
@@ -221,14 +219,21 @@ private:
 
 	[[nodiscard]] bool MayRepairMetas () const noexcept { return Facts.bCommand || Facts.Safety.bAutoRepairMetas; }
 
+	// Why files stay as they are that are not bWritable. bReadOnly: one of them is read-only on the disk.
+	[[nodiscard]] FStringView GetNotWritableReason (bool bReadOnly) const noexcept
+	{
+		return bReadOnly ? kReadOnlyReason : Facts.bWritesMount ? kOtherWorkReason : kNotWritingReason;
+	}
+
 	// Why a source stays without its meta, and what helps: a verb gives it one, and Does says what that one does; or no verb
 	// does, for a file that nobody can write.
-	[[nodiscard]] static FString DescribeCreateRefusal (const SLifecycleSource& Source, FStringView Does)
+	[[nodiscard]] FString DescribeCreateRefusal (const SLifecycleSource& Source, FStringView Does) const
 	{
 		const bool bEngine = Source.MountPath.StartsWith("/Engine/");
 		return Source.bWritable ? FString(AutoRepairOffReason)
 			: Source.bReadOnly ? FString(kReadOnlyReason)
-			: FString::Format("{}. FRT.bat assets fix{} {}", NotWritableReason, bEngine ? " --engine" : "", Does);
+			: FString::Format(
+				"{}. FRT.bat assets fix{} {}", GetNotWritableReason(false), bEngine ? " --engine" : "", Does);
 	}
 
 	// ---- Indices ----
@@ -415,7 +420,8 @@ private:
 		AddProblem(
 			ESeverity::Error, Meta006, source.MountPath,
 			FString::Format(
-				"its meta is spelled {}; renaming it to {}: {}", source.MetaSpelling, target, NotWritableReason));
+				"its meta is spelled {}; renaming it to {}: {}", source.MetaSpelling, target,
+				GetNotWritableReason(source.bReadOnly)));
 		Result.FixIts.push_back(fix);
 	}
 
@@ -740,7 +746,7 @@ private:
 				}
 				return;
 			}
-			ReportMatched(source, pairing, NotWritableReason);
+			ReportMatched(source, pairing, GetNotWritableReason(source.bReadOnly || meta.bReadOnly));
 			return;
 		}
 		if (!pairing.empty())
@@ -1025,6 +1031,12 @@ private:
 			&& (Member.Meta == NoIndex || Facts.Metas[static_cast<uint32>(Member.Meta)].bWritable);
 	}
 
+	[[nodiscard]] bool IsReadOnlyMember (const SRunMember& Member) const noexcept
+	{
+		return (Member.Source != NoIndex && Facts.Sources[static_cast<uint32>(Member.Source)].bReadOnly)
+			|| (Member.Meta != NoIndex && Facts.Metas[static_cast<uint32>(Member.Meta)].bReadOnly);
+	}
+
 	// Whether loser A lies nearer to Of than loser B: a deeper common folder, then the smaller folded path.
 	[[nodiscard]] static bool IsNearer (const SLoser& Of, const SLoser& A, const SLoser& B) noexcept
 	{
@@ -1228,7 +1240,10 @@ private:
 				ESeverity::Error, Meta003, subject,
 				FString::Format(
 					"duplicate GUID {}: {} keeps it, this one needs a new GUID: {}", loser.Group->Guid.ToString(),
-					winnerPath, bWritable ? FStringView(AutoResolveOffReason) : FStringView(NotWritableReason)));
+					winnerPath,
+					bWritable
+						? FStringView(AutoResolveOffReason)
+						: GetNotWritableReason(IsReadOnlyMember(*loser.Member->Run))));
 			Result.FixIts.push_back(std::move(reGuid));
 		}
 	}
