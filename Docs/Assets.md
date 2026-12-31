@@ -3590,7 +3590,8 @@ a crash the next start finishes the operation; each step can run twice without h
   written again, and what is in the stash comes back with `git stash pop`. An asset and its `.meta` get their second names
   together, before the first of the two moves, and come back
   together: an asset without its `.meta` would be a new one to everything that refers to it. Where git has put the asset
-  back at its old place, its `.meta` belongs there too, as it was before the move. Only a file whose very bytes the stash has
+  back at its old place, its `.meta` belongs there too, as it was before the move. A `.meta` that the operation has made where
+  none was, for a copy or an import, comes back only beside its asset. Only a file whose very bytes the stash has
   counts as being there, whether git took it with `-u` or after `git add`, as GitHub Desktop does: one that git stored before
   you changed it is put back. So is a file that git knows and
   that you had changed since the last commit: git has put the committed one at the old place, where it stays, and yours comes

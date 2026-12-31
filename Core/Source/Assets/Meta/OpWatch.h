@@ -259,7 +259,7 @@ private:
 	{
 		New,      // where the step had made it
 		Old,      // where the file was before it moved, and as it was then
-		Nowhere   // it is there already
+		Nowhere   // it is there already, or would be a meta without its asset
 	};
 
 
@@ -309,6 +309,8 @@ private:
 	[[nodiscard]] std::vector<size_t> FindMissing ();
 	[[nodiscard]] bool HasLastBytes (size_t Step) const;
 	[[nodiscard]] Place_E FindPlace (size_t Step);
+	// Whether the asset of the meta that Step has made, where none was before, is there, comes back, or is with the VCS.
+	[[nodiscard]] bool HasItsAsset (size_t Step) const;
 	[[nodiscard]] bool IsLeftToItsSteps (size_t Step);
 	// The Move that brought the file which the WriteFile or the CopyFile Step has written over; kNoStep: none.
 	[[nodiscard]] size_t FindMoveUnder (size_t Step) const;
@@ -341,7 +343,8 @@ private:
 		std::vector<bool>& Out);
 	// How many of them have their place again.
 	[[nodiscard]] size_t BringBack (const std::vector<size_t>& Lost);
-	[[nodiscard]] bool GiveBack (size_t Step);
+	// Place: where to, when it is neither of its own places.
+	[[nodiscard]] bool GiveBack (size_t Step, const std::filesystem::path* Place = nullptr);
 	void GiveSecondName (size_t Step);
 	[[nodiscard]] bool CanGiveSecondNames ();
 	[[nodiscard]] const std::filesystem::path& GetTarget (size_t Step) const;

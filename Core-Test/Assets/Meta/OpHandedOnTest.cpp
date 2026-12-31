@@ -780,6 +780,357 @@ TEST_F(OpHandedOnTest_T, AMetaDoesNotFollowItsAssetOverAnotherFile)
 	EXPECT_EQ(Tree->Read(GetMeta("Rock", 0u)), GetSettings(0u));
 }
 
+// A copy that was never made has nothing for a meta to go with.
+TEST_F(OpHandedOnTest_T, NewMetasComeBackOnlyWithTheirAssets)
+{
+	for (const uint32 step : { 1u, 2u, 3u, 4u, 5u })
+	{
+		SCOPED_TRACE(step);
+		SetBack();
+		Git.Commit();
+		EndBefore(MakeDuplicates(), step);
+		std::set<uint32> made;
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			if (Tree->Exists(GetFile("RockX", asset)))
+			{
+				made.insert(asset);
+			}
+		}
+		Git.Clean();
+		EXPECT_TRUE(Abandon()) << Error.CStr();
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			SCOPED_TRACE(asset);
+			EXPECT_EQ(Tree->Exists(GetFile("RockX", asset)), made.contains(asset));
+			EXPECT_EQ(Tree->Exists(GetMeta("RockX", asset)), made.contains(asset));
+		}
+	}
+}
+
+TEST_F(OpHandedOnTest_T, MetasOfADeletionThatIsTakenBackComeBackOnlyWithTheirAssets)
+{
+	for (const uint32 step : { 1u, 2u, 3u, 4u })
+	{
+		SCOPED_TRACE(step);
+		SetBack();
+		EndBefore(RunAndInvert(MakeDeletion()), step);
+		Git.Clean();
+		EXPECT_TRUE(Abandon()) << Error.CStr();
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			EXPECT_EQ(Tree->Exists(GetFile("Rock", asset)), Tree->Exists(GetMeta("Rock", asset))) << asset;
+		}
+		CloseEditor();
+		EXPECT_EQ(CountInBin(), 2u * kAssets);
+	}
+}
+
+// `git reset --hard; git clean -fd` with older metas in the commit: what the rename wrote is newer than what is at the old
+// place, and has no asset at the new one.
+TEST_F(OpHandedOnTest_T, AMetaIsNotPutBackAtTheNewPlaceWhileItsAssetIsAtTheOldOne)
+{
+	for (uint32 asset = 0u; asset < kAssets; ++asset)
+	{
+		platform::RemoveFile(Tree->Abs(GetMeta("Rock", asset)));
+		Tree->Write(GetMeta("Rock", asset), GetOldSettings(asset));
+	}
+	Git.Commit();
+	for (uint32 asset = 0u; asset < kAssets; ++asset)
+	{
+		platform::RemoveFile(Tree->Abs(GetMeta("Rock", asset)));
+		Tree->Write(GetMeta("Rock", asset), GetSettings(asset));
+	}
+	const SAssetOp op = MakeRename();
+	EndBefore(op, 7u);
+	Git.Reset();
+	Git.Clean();
+	EXPECT_TRUE(Abandon()) << Error.CStr();
+	for (uint32 asset = 0u; asset < kAssets; ++asset)
+	{
+		EXPECT_FALSE(Tree->Exists(GetMeta("RockX", asset)));
+		EXPECT_EQ(Tree->Read(GetFile("Rock", asset)), GetPicture(asset));
+		EXPECT_EQ(Tree->Read(GetMeta("Rock", asset)), GetOldSettings(asset));
+	}
+	CloseEditor();
+	const std::vector<FString> texts = FindTexts();
+	for (uint32 asset = 0u; asset < kAssets; ++asset)
+	{
+		EXPECT_TRUE(std::ranges::contains(texts, GetSettings(asset))) << "the settings that nobody had committed";
+	}
+}
+
+// ---- All of them ----
+
+
+namespace
+{
+enum class State_E : uint8
+{
+	New,         // nobody has committed the files
+	Committed,   // as they are
+	Changed      // and changed since
+};
+
+
+enum class Verb_E : uint8
+{
+	Delete,
+	Rename,
+	Duplicate,
+	UndoOfDelete,
+	UndoOfRename
+};
+
+
+enum class Event_E : uint8
+{
+	None,
+	Clean,
+	Reset,
+	ResetAndClean,
+	Stash
+};
+
+
+constexpr const char* kVerbNames[] = { "Delete", "Rename", "Duplicate", "UndoOfDelete", "UndoOfRename" };
+constexpr const char* kStateNames[] = { "New", "Committed", "Changed" };
+constexpr const char* kEventNames[] = { "None", "Clean", "Reset", "ResetAndClean", "Stash" };
+
+
+class OpHandedOnEventsTest_T
+	: public OpHandedOnTest_T
+	, public ::testing::WithParamInterface<std::tuple<Verb_E, State_E, Event_E>>
+{
+protected:
+	void Prepare (State_E State)
+	{
+		SetBack();
+		Report = SAssetWriteReport();
+		if (State == State_E::Changed)
+		{
+			WriteAnew(&GetOldPicture, &GetOldSettings);
+		}
+		if (State != State_E::New)
+		{
+			Git.Commit();
+		}
+		if (State == State_E::Changed)
+		{
+			WriteAnew(&GetPicture, &GetSettings);
+		}
+	}
+
+	void WriteAnew (FString (*Picture)(uint32), FString (*Settings)(uint32)) const
+	{
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			platform::RemoveFile(Tree->Abs(GetFile("Rock", asset)));
+			platform::RemoveFile(Tree->Abs(GetMeta("Rock", asset)));
+			Tree->Write(GetFile("Rock", asset), Picture(asset));
+			Tree->Write(GetMeta("Rock", asset), Settings(asset));
+		}
+	}
+
+	[[nodiscard]] SAssetOp Make (Verb_E Verb)
+	{
+		switch (Verb)
+		{
+			case Verb_E::Delete: return MakeDeletion();
+			case Verb_E::Rename: return MakeRename();
+			case Verb_E::Duplicate: return MakeDuplicates();
+			case Verb_E::UndoOfDelete: return RunAndInvert(MakeDeletion());
+			case Verb_E::UndoOfRename: return RunAndInvert(MakeRename());
+		}
+		return {};
+	}
+
+	void Play (Event_E Event)
+	{
+		if (Event == Event_E::Reset || Event == Event_E::ResetAndClean)
+		{
+			Git.Reset();
+		}
+		if (Event == Event_E::Clean || Event == Event_E::ResetAndClean)
+		{
+			Git.Clean();
+		}
+		if (Event == Event_E::Stash)
+		{
+			Git.StashAll();
+		}
+	}
+
+	// Which of the files' bytes from before the operation are anywhere at all.
+	[[nodiscard]] std::set<FString> FindHeld () const
+	{
+		const std::vector<FString> texts = FindTexts();
+		std::set<FString> held;
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			for (const FString& text : { GetPicture(asset), GetSettings(asset) })
+			{
+				if (std::ranges::any_of(texts, [&] (const FString& Text) { return Text.StartsWith(text); }))
+				{
+					held.insert(text);
+				}
+			}
+		}
+		return held;
+	}
+
+	// The files of the tree that stand without the other half of their asset, by their paths.
+	[[nodiscard]] std::set<FString> FindApart () const
+	{
+		std::set<FString> apart;
+		for (const auto& [path, text] : ReadAll(Git.Root))
+		{
+			const FString name = FString::FromPath(path.lexically_relative(Git.Root), EPathStyle::Generic);
+			const std::optional<FStringView> source = GetMetaSource(name);
+			const FString other = source.has_value() ? FString(*source) : name + ".meta";
+			if (!platform::Stat(Git.Root / other.ToPath()).has_value())
+			{
+				apart.insert(name);
+			}
+		}
+		return apart;
+	}
+
+	// File: FindApart's.
+	[[nodiscard]] bool IsWholeInTheOtherFolder (const FString& File) const
+	{
+		const FString name(GetMetaSource(File).value_or(File));
+		const bool bMoved = name.View().StartsWith("RockX/");
+		const FString other =
+			FString::Format("/Project/{}/{}", bMoved ? "Rock" : "RockX", name.RightChop(bMoved ? 6u : 5u));
+		return Tree->Exists(other) && Tree->Exists(other + ".meta");
+	}
+
+	// Each meta has the identity of the picture beside it.
+	void ExpectIdentities (bool bCopies) const
+	{
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			for (const FStringView folder : { "Rock", "RockX" })
+			{
+				if (Tree->Exists(GetMeta(folder, asset)))
+				{
+					const FString wanted =
+						bCopies && folder == "RockX" ? FString::Format("guid: нова {}", asset) : GetOldSettings(asset);
+					EXPECT_TRUE(Tree->Read(GetMeta(folder, asset)).StartsWith(wanted))
+						<< GetMeta(folder, asset).CStr() << ": " << Tree->Read(GetMeta(folder, asset)).CStr();
+				}
+			}
+		}
+	}
+};
+}
+
+
+TEST_P(OpHandedOnEventsTest_T, NothingIsLostAndEachAssetKeepsItsMeta)
+{
+	const auto [verb, state, event] = GetParam();
+	const auto countSteps = [&]
+	{
+		Prepare(state);
+		return static_cast<uint32>(Make(verb).Steps.size());
+	};
+	const uint32 steps = countSteps();
+	for (uint32 step = 0u; step <= steps; ++step)
+	{
+		for (const bool bStart : { true, false })
+		{
+			for (const bool bRetry : { true, false })
+			{
+				Prepare(state);
+				EndBefore(Make(verb), step);
+				if (!Tree->Writer->GetUnfinished().has_value())
+				{
+					continue;   // fewer steps than planned, and all of them done
+				}
+				const std::set<FString> apartInStash = event == Event_E::Stash ? FindApart() : std::set<FString>();
+				Play(event);
+				const std::set<FString> held = FindHeld();
+				const std::set<FString> apartBefore = FindApart();
+				FString story = FString::Format(
+					"before step {}, {}{}", step, bStart ? "start, " : "", bRetry ? "retry" : "abandon");
+				if (!bStart || !Start())
+				{
+					bool bOver = bRetry ? Retry() : Abandon();
+					if (!bOver && Git.HasStash())
+					{
+						story.AppendFormat(", refused: '{}'", Error);
+						EXPECT_NE(Error.Find("git stash pop"), FStringView::NotFound) << story.CStr();
+						EXPECT_TRUE(Git.Pop()) << story.CStr();
+						bOver = bRetry ? Retry() : Abandon();
+					}
+					EXPECT_TRUE(bOver) << story.CStr() << ": " << Error.CStr();
+				}
+				else
+				{
+					story += ", which finished it";
+				}
+				SCOPED_TRACE(story.CStr());
+				EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
+				const bool bEndedBesideStash = Git.HasStash();
+				if (bEndedBesideStash)
+				{
+					EXPECT_TRUE(Git.Pop()) << "a file is in the way of the stash";
+				}
+				CloseEditor();
+				const std::set<FString> apart = FindApart();
+				const bool bMoves = verb == Verb_E::Rename || verb == Verb_E::UndoOfRename;
+				if (bEndedBesideStash && bMoves && !bRetry)
+				{
+					EXPECT_EQ(apart.size(), 2u * Report.Apart);
+				}
+				const std::set<FString> heldAfter = FindHeld();
+				for (const FString& text : held)
+				{
+					EXPECT_TRUE(heldAfter.contains(text)) << "lost: " << text.CStr();
+				}
+				for (const FString& file : apart)
+				{
+					// What the stash took comes back as it stood. And where git has put back the committed files of an asset that
+					// had moved, or a half of it, the asset is whole there.
+					if ((bEndedBesideStash && apartInStash.contains(file)) || (bMoves && IsWholeInTheOtherFolder(file)))
+					{
+						continue;
+					}
+					// What is ended where it stands may stand between a file and its meta: the file goes to the Bin first, and
+					// the meta is written first.
+					const bool bMeta = GetMetaSource(file).has_value();
+					const bool bLeftSo = verb == Verb_E::Delete
+						? CountInBin() % 2u != 0u
+						: (verb == Verb_E::Duplicate || verb == Verb_E::UndoOfDelete) && apartBefore.contains(file);
+					EXPECT_TRUE(!bRetry && bMeta && bLeftSo) << "apart: " << file.CStr();
+				}
+				ExpectIdentities(verb == Verb_E::Duplicate);
+			}
+		}
+	}
+}
+
+INSTANTIATE_TEST_SUITE_P(
+	Events,
+	OpHandedOnEventsTest_T,
+	::testing::Combine(
+		::testing::Values(
+			Verb_E::Delete,
+			Verb_E::Rename,
+			Verb_E::Duplicate,
+			Verb_E::UndoOfDelete,
+			Verb_E::UndoOfRename),
+		::testing::Values(State_E::New, State_E::Committed, State_E::Changed),
+		::testing::Values(Event_E::None, Event_E::Clean, Event_E::Reset, Event_E::ResetAndClean, Event_E::Stash)),
+	[] (const ::testing::TestParamInfo<OpHandedOnEventsTest_T::ParamType>& Info)
+{
+	return (::testing::Message() << kVerbNames[static_cast<size_t>(std::get<0>(Info.param))] << "_"
+		<< kStateNames[static_cast<size_t>(std::get<1>(Info.param))] << "_"
+		<< kEventNames[static_cast<size_t>(std::get<2>(Info.param))]).GetString();
+});
+
+
 // ---- What a person reads of it ----
 
 #if FRT_WITH_DEV_TOOLS

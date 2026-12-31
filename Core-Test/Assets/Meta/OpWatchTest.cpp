@@ -3229,18 +3229,24 @@ TEST_F(OpWatchPairTest_T, AMetaThatIsBackWithoutItsAssetIsMovedAndWrittenAgain)
 	EXPECT_FALSE(Tree->Exists(kMeta));
 }
 
-// Import settings that nobody had committed: what the operation wrote has them, and the meta at the old place has not.
-TEST_F(OpWatchPairTest_T, WhatWasWrittenOverAChangedMetaComesBack)
+// Import settings that nobody had committed, and the meta at the old place has not got them. A meta alone at the new place would
+// be nobody's: they stay in the undo folder, which does not go then.
+TEST_F(OpWatchPairTest_T, TheSettingsOfAMetaThatGitPutBackAsItWasBeforeStayInTheUndoFolder)
 {
 	SetPairBack();
-	EndBefore(MakePairMove(), 3u);
+	const SAssetOp op = MakePairMove();
+	EndBefore(op, 3u);
 	EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/BulkA")));
 	Tree->Write(kFile, kPicture);
 	Tree->Write(kMeta, "guid: 1, before");
 	SAssetWriteReport ended;
 	Finish(false, ended);
 	EXPECT_EQ(Tree->Read(kMeta), "guid: 1, before");
-	EXPECT_EQ(Tree->Read(kNewMeta), kNewText);
+	EXPECT_FALSE(Tree->Exists(kNewMeta));
+	FString stays;
+	EXPECT_FALSE(RemoveUndoFolder(Tree->Tree.ProjectDir(), GetFolder(op), &stays));
+	EXPECT_TRUE(stays.Contains("has the only copy of 'Content/Bulk/Бочка.png.meta'")) << stays.CStr();
+	EXPECT_EQ(platform::ReadFileText(GetFolder(op) / "second-1").value_or(FString()), kOldText);
 }
 
 // The file was changed and its meta is new to the VCS, which has the older file at the old place now: the two stay together.

@@ -584,25 +584,63 @@ bool OpWatch_T::IsLeftToItsSteps (size_t Step)
 
 /**
  * A meta that has moved is written over at its new place, and a command that has put its asset back at the old one has most often
- * put the meta there too, as it was. What was written would only be a meta without an asset. Where the VCS knew the asset alone,
- * the meta has to be beside it again. One that is there with other bytes is another state: it had changes that are only in what
- * was written.
+ * put the meta there too, as it was or in an older state. What was written would only be a meta without an asset: what the file
+ * held before the operation stays in the undo folder then. Where the VCS knew the asset alone, the meta has to be beside it
+ * again. Beside an asset that is at both places, one with other bytes at the old one is another state: it had changes that are
+ * only in what was written. And a meta that the operation has made where none was is nothing without its asset.
  */
 OpWatch_T::Place_E OpWatch_T::FindPlace (size_t Step)
 {
-	const size_t moved = Steps[Step].Step->Kind != EAssetOpStep::Move ? FindMoveUnder(Step) : kNoStep;
+	const SAssetOpStep& step = *Steps[Step].Step;
+	const bool bMove = step.Kind == EAssetOpStep::Move;
+	const size_t moved = bMove ? Step : FindMoveUnder(Step);
 	if (moved == kNoStep)
+	{
+		const bool bNewMeta = step.Prior == EAssetOpPrior::Absent
+			&& GetMetaSource(step.Kind == EAssetOpStep::CopyFile ? step.ToPath : step.Path).has_value();
+		return bNewMeta && !HasItsAsset(Step) ? Place_E::Nowhere : Place_E::New;
+	}
+	const size_t pair = Pairs[moved];
+	if (bMove && (pair == kNoStep || !GetMetaSource(step.ToPath).has_value()))
 	{
 		return Place_E::New;
 	}
-	const size_t pair = Pairs[moved];
 	const bool bPairAtOld = pair != kNoStep && StatFile(Steps[pair].From).has_value();
-	const bool bPairAtNew = pair != kNoStep && StatFile(Steps[pair].To).has_value();
+	const bool bPairAtNew = pair != kNoStep
+		&& (StatFile(Steps[pair].To).has_value()
+			|| (States[pair].bReplaced && !States[pair].bStays && HasLastBytes(pair)));   // it comes there
+	const bool bApart = bPairAtOld && !bPairAtNew;
 	if (const std::optional<platform::SFileStat> from = StatFile(Steps[moved].From); from.has_value())
 	{
-		return (!bPairAtNew || bPairAtOld) && HasLastBytesAtOldPlace(moved, *from) ? Place_E::Nowhere : Place_E::New;
+		return bApart || (!bMove && (!bPairAtNew || bPairAtOld) && HasLastBytesAtOldPlace(moved, *from))
+			? Place_E::Nowhere
+			: Place_E::New;
 	}
-	return bPairAtOld && !bPairAtNew && !FindLastName(moved).empty() ? Place_E::Old : Place_E::New;
+	return bApart ? Place_E::Old : Place_E::New;
+}
+
+bool OpWatch_T::HasItsAsset (size_t Step) const
+{
+	const SAssetOpStep& step = *Steps[Step].Step;
+	const FString asset(
+		GetMetaSource(step.Kind == EAssetOpStep::CopyFile ? step.ToPath : step.Path).value_or(FStringView()));
+	std::filesystem::path file = GetTarget(Step);
+	if (StatFile(file.replace_extension()).has_value())
+	{
+		return true;
+	}
+	for (size_t index = 0u; index < Steps.size(); ++index)
+	{
+		const SAssetOpStep& other = *Steps[index].Step;
+		const bool bWritten = other.Kind == EAssetOpStep::WriteFile;
+		if (MakesFile(other) && (bWritten ? other.Path : other.ToPath) == asset)
+		{
+			return std::ranges::binary_search(PutAway, index)
+				|| ((States[index].bDone || other.Kind == EAssetOpStep::Move) && !States[index].bStays
+					&& HasLastBytes(index));
+		}
+	}
+	return false;
 }
 
 std::filesystem::path OpWatch_T::FindLastName (size_t Step) const
@@ -1347,23 +1385,34 @@ size_t OpWatch_T::BringBack (const std::vector<size_t>& Lost)
 	{
 		return 0u;
 	}
-	for (const size_t lost : Lost)
+	// An asset has its place by now when the turn of its meta comes.
+	std::vector<size_t> inOrder = Lost;
+	std::ranges::stable_partition(inOrder, [this] (size_t Step)
 	{
-		// In the order of the steps: an asset has its place by now when the turn of its meta comes.
+		const SAssetOpStep& step = *Steps[Step].Step;
+		return !GetMetaSource(step.ToPath.IsEmpty() ? step.Path : step.ToPath).has_value();
+	});
+	for (const size_t lost : inOrder)
+	{
 		const Place_E place = std::ranges::binary_search(PutAway, lost) ? Place_E::Nowhere : FindPlace(lost);
 		if (place == Place_E::Nowhere)
 		{
 			continue;
 		}
 		size_t step = lost;
+		const std::filesystem::path* target = nullptr;
 		if (place == Place_E::Old && !States[lost].bStays)
 		{
-			step = FindMoveUnder(lost);
-			States[step].bWrittenOver = false;
-			States[step].bDone = false;
-			States[step].bBack = true;
+			const size_t moved = Steps[lost].Step->Kind == EAssetOpStep::Move ? lost : FindMoveUnder(lost);
+			States[moved].bWrittenOver = false;
+			States[moved].bDone = false;
+			States[moved].bBack = true;
+			// As it was before; else as it was written.
+			const bool bAsBefore = moved == lost || !FindLastName(moved).empty();
+			step = bAsBefore ? moved : lost;
+			target = bAsBefore ? nullptr : &Steps[moved].From;
 		}
-		if (States[lost].bStays || !GiveBack(step))
+		if (States[lost].bStays || !GiveBack(step, target))
 		{
 			Gone.push_back(lost);
 			continue;
@@ -1374,6 +1423,8 @@ size_t OpWatch_T::BringBack (const std::vector<size_t>& Lost)
 			PutBack.push_back(step);
 		}
 	}
+	std::ranges::sort(PutBack);
+	std::ranges::sort(Gone);
 	return count;
 }
 
@@ -1853,12 +1904,12 @@ std::vector<std::pair<std::filesystem::path, std::vector<OnlyCopy_D>>> OpWatch_T
 
 // The file that Step had moved or made, at the place where it wanted it, or where it had gone back to, never over another one:
 // where an older state of it has the old place, it gets the new one.
-bool OpWatch_T::GiveBack (size_t Step)
+bool OpWatch_T::GiveBack (size_t Step, const std::filesystem::path* Place)
 {
 	const SAssetOpStep& step = *Steps[Step].Step;
 	State_D& state = States[Step];
 	const bool bToOldPlace = !state.bReplaced && (state.bBack || WaitsBesideMoved(Step));
-	const std::filesystem::path& target = bToOldPlace ? Steps[Step].From : GetTarget(Step);
+	const std::filesystem::path& target = Place != nullptr ? *Place : bToOldPlace ? Steps[Step].From : GetTarget(Step);
 	const std::filesystem::path name =
 		step.Kind != EAssetOpStep::WriteFile ? FindLastName(Step) : std::filesystem::path();
 	platform::MakeFolder(target.parent_path());
@@ -1885,7 +1936,7 @@ bool OpWatch_T::GiveBack (size_t Step)
 		}
 		return false;
 	}
-	state.bDone = !bToOldPlace;
+	state.bDone = !bToOldPlace && Place == nullptr;
 	state.bBack = state.bBack && bToOldPlace;
 	(bToOldPlace ? state.Source : state.Target) = StatFile(target);
 	return true;
