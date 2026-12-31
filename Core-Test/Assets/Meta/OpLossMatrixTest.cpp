@@ -1218,7 +1218,7 @@ private:
 	// What a verb does with it once the operation is over, as MetaCommandlets.cpp has it.
 	void EmptyFolderOfVerb ()
 	{
-		platform::RemoveTree(Tree.GetUndoFolder(Op));
+		(void)RemoveUndoFolder(Tree.Tree.Tree.ProjectDir(), Tree.GetUndoFolder(Op));
 		Tell([] { return FString("the verb empties the undo folder"); });
 	}
 
@@ -1241,7 +1241,7 @@ private:
 		});
 		if (result.Error == EVcsError::None)
 		{
-			CheckFinished(report, report.Whys.empty(), "the operation is done");
+			CheckFinished(report, ListLeft(report).empty(), "the operation is done");
 		}
 		else if (report.bLeftUnfinished && report.bAsksPerson)
 		{
@@ -1274,13 +1274,13 @@ private:
 					return FString::Format(
 						"a start: {}",
 						!bDone ? error
-							: report.Whys.empty() ? FString("finished")
-							: FString::Format("finished, {}", DescribeLeftFiles(report.Whys.size())));
+							: ListLeft(report).empty() ? FString("finished")
+							: FString::Format("finished, {}", DescribeLeft(report)));
 				});
 			}
 			if (bDone)
 			{
-				CheckFinished(report, report.Whys.empty(), "a start says that it has finished it");
+				CheckFinished(report, ListLeft(report).empty(), "a start says that it has finished it");
 				break;
 			}
 			if (turn == 0u && report.bAsksPerson)
@@ -1305,14 +1305,13 @@ private:
 				!bDone
 					? error
 					: FString::Format(
-						"finished; {}; {}",
-						report.Whys.empty() ? FString("nothing left") : DescribeLeftFiles(report.Whys.size()),
+						"finished; {}; {}", ListLeft(report).empty() ? FString("nothing left") : DescribeLeft(report),
 						DescribeRest(report.Rest)));
 		});
 		if (bDone)
 		{
 			CheckFinished(
-				report, report.Whys.empty() && (bVerb || report.Rest == AssetOpRest_D()),
+				report, ListLeft(report).empty() && (bVerb || report.Rest == AssetOpRest_D()),
 				bVerb ? "`fix --retry` says that it has finished it" : "Retry says that it has finished it");
 			CheckRest(report);
 			CheckPromise();
@@ -1587,7 +1586,8 @@ private:
 				{
 					surely.insert(target);
 				}
-				if (step.Kind == EAssetOpStep::Trash ? !bThere : bMove || !HoldsWritten(step))
+				// Whatever is at the place of a file that was to go, the stash may have the one from before.
+				if (step.Kind == EAssetOpStep::Trash || bMove || !HoldsWritten(step))
 				{
 					atMost.insert(target);
 				}
