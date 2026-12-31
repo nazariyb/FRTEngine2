@@ -3900,7 +3900,8 @@ end. A cook in a terminal is noticed within some seconds.
   within each by path, those of a cause last. A group stays open or closed as the user left it, whatever the filter
   leaves of it.
 - **The buttons of a line stand whole.** Its text gives way with its end, and the tooltip has all of it. Where a narrow panel
-  leaves less than about twelve letters of the text beside them, they are on lines of their own under it.
+  leaves less than about twelve letters of the text beside them, they are on lines of their own under it. Only a button
+  whose file name is longer than such a line is cut, in the middle of the name, and its tooltip names the file.
 - **"Go to"** (Enter, a double click) opens the asset or the row of the problem in the inspector, a table as a list of
   its rows in the Data Browser, and a source or rule file in the program that the system has for it. The inspector does
   not scroll to the field: the line of the problem names it. A Content Browser that is on the screen goes to the folder of

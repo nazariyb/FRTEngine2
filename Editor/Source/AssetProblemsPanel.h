@@ -188,7 +188,8 @@ private:
 	void DrawEntryButtons (const EditorContext_H& Context, uint32 Index, const ButtonLines_D& Placed, uint32 Line);
 	void DrawEntry (const EditorContext_H& Context, uint32 Index);
 	void DrawOutcome (const assets::ProblemFix_D& Fix);
-	void DrawFixIt (const EditorContext_H& Context, uint32 Index, const assets::SProblemFixIt& Fix);
+	// Width: the most that its button may take (ButtonLines_D::ButtonWidth).
+	void DrawFixIt (const EditorContext_H& Context, uint32 Index, const assets::SProblemFixIt& Fix, float Width);
 	[[nodiscard]] bool IsEnabled (const EditorContext_H& Context, const assets::SProblemFixIt& Fix) const;
 	void PressFixIt (const EditorContext_H& Context, uint32 Index, const assets::SProblemFixIt& Fix);
 	[[nodiscard]] const std::vector<assets::SProblemFixIt>& GetFixIts (const EditorContext_H& Context, uint32 Index);

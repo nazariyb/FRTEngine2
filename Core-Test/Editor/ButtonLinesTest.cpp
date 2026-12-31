@@ -1,5 +1,5 @@
 // Where the buttons of a line of the Asset problems panel stand (Editor/Source/ButtonLines.h). Invariants:
-// - every button is whole, and none is left out;
+// - every button is whole, and none is left out; one that is wider than a line learns how much of it there is;
 // - they stand behind the text while a readable piece of it, or all of it, has room beside them, and it gives way to them;
 // - else they have lines of their own, in their order, and the text has its whole line.
 #include <gtest/gtest.h>
@@ -50,7 +50,8 @@ TEST(ButtonLinesTest, ButtonsWithoutRoomStandWholeOnLinesOfTheirOwn)
 	EXPECT_EQ(two.Lines, (Lines_T { 1u, 1u, 2u }));
 	EXPECT_EQ(two.Count, 2u);
 	const ButtonLines_D each = PlaceIn(50.0f);
-	EXPECT_EQ(each.Lines, (Lines_T { 1u, 2u, 3u })) << "one that is wider than its line still stands in it";
+	EXPECT_EQ(each.Lines, (Lines_T { 1u, 2u, 3u })) << "one that is wider than its line has it for itself";
+	EXPECT_FLOAT_EQ(each.ButtonWidth, 70.0f) << "and its label is cut to it";
 	EXPECT_EQ(each.Count, 3u);
 }
 

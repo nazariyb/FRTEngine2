@@ -283,6 +283,16 @@ void ContinueLine (float Width)
 	return bNamed ? Fix.Label : FString::Format("Copy: {}", Fix.Label);
 }
 
+// The label of a button that may take Width pixels: a file's name in it may be longer than that, and gives way in its middle. It
+// stays the same button, whatever is left of the label.
+[[nodiscard]] FString CutButtonText (const FString& Text, float Width)
+{
+	const float beside = GetButtonWidth(Text) - GetTextWidth(Text);
+	return GetTextWidth(Text) + beside <= Width
+		? Text
+		: FString::Format("{}###{}", ui::CutText(Text, std::max(Width - beside, 1.0f), 1u).front(), Text);
+}
+
 [[nodiscard]] bool IsFixing (const assets::ProblemFixes_T& Fixes, const SDiagnostic& Problem)
 {
 	const assets::ProblemFix_D* const fix = Fixes.Find(Problem);
@@ -1194,7 +1204,7 @@ void CAssetProblemsPanel::DrawHeaderButtons (
 		if (IsOfHeader(Group, fix) && Placed.Lines[next++] == Line)
 		{
 			ImGui::SameLine();
-			DrawFixIt(Context, Group.Entries.front(), fix);
+			DrawFixIt(Context, Group.Entries.front(), fix, Placed.ButtonWidth);
 		}
 	}
 }
@@ -1389,7 +1399,7 @@ void CAssetProblemsPanel::DrawEntryButtons (
 			if (IsOfEntry(entry, offered) && isHere())
 			{
 				PushId(offered.Text);   // two files of one name have one label
-				DrawFixIt(Context, Index, offered);
+				DrawFixIt(Context, Index, offered, Placed.ButtonWidth);
 				ImGui::PopID();
 			}
 		}
@@ -1406,7 +1416,11 @@ void CAssetProblemsPanel::DrawEntryButtons (
 	Tooltip(IsOfTextFile(entry) ? "Opens the file" : "Shows the asset, at the field that it is about where it has one");
 }
 
-void CAssetProblemsPanel::DrawFixIt (const EditorContext_H& Context, uint32 Index, const assets::SProblemFixIt& Fix)
+void CAssetProblemsPanel::DrawFixIt (
+	const EditorContext_H& Context,
+	uint32 Index,
+	const assets::SProblemFixIt& Fix,
+	float Width)
 {
 	if (Fix.Kind == assets::EProblemFixKind::Note)
 	{
@@ -1415,7 +1429,7 @@ void CAssetProblemsPanel::DrawFixIt (const EditorContext_H& Context, uint32 Inde
 		return;
 	}
 	ImGui::BeginDisabled(!IsEnabled(Context, Fix));
-	const bool bPressed = ImGui::SmallButton(GetButtonText(Fix).CStr());
+	const bool bPressed = ImGui::SmallButton(CutButtonText(GetButtonText(Fix), Width).CStr());
 	ImGui::EndDisabled();
 	DrawFixItTooltip(Fix);
 	if (bPressed)
