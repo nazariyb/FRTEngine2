@@ -2842,6 +2842,45 @@ TEST_F(OpWatchTest_T, AStartWhoseTimeIsUpKeepsItsReasonWithoutNumbers)
 	}
 }
 
+// Which of the files the stash has is asked once more for the reason that the journal keeps. Git may take long to answer that.
+TEST_F(OpWatchTest_T, AStartThatFindsFilesInTheStashAsksAgainWithinItsTime)
+{
+	std::vector<SAssetOpStep> steps;
+	for (uint32 file = 0u; file < kFiles; ++file)
+	{
+		steps.push_back(FileStep(EAssetOpStep::Trash, GetPath("Bulk", file), GetText(file)));
+	}
+	const SAssetOp op = MakeOp(std::move(steps));
+	FString why;
+	ASSERT_TRUE(KeepForUndo(op, Tree->Mounts, GetUndoFolder(Tree->Tree.ProjectDir(), op.Id), why)) << why.CStr();
+	Tree->Writer->SetStopAfterStepForTest(4u);
+	EXPECT_NE(Run(op).Error, EVcsError::None);
+	Take("Bulk", 6u, true);
+	uint32 questions = 0u;
+	uint32 endless = 0u;
+	Provider.OnAsk = [&questions, &endless] (const std::function<bool()>& ShouldStop)
+	{
+		if (++questions == 1u)
+		{
+			return;
+		}
+		const auto began = std::chrono::steady_clock::now();
+		while (!ShouldStop() && endless == 0u)
+		{
+			endless += std::chrono::steady_clock::now() - began > std::chrono::seconds(10) ? 1u : 0u;
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+	};
+	Tree->Writer = Tree->MakeWriter(true, &Provider);
+	SAssetWriteReport started;
+	FString error;
+	EXPECT_FALSE(Tree->Writer->FinishByItself(started, &error, 1000u));
+	EXPECT_EQ(error, "1 of 8 files is in Git's stash: take it out first (git stash pop), then retry");
+	EXPECT_TRUE(started.bAsksPerson);
+	EXPECT_EQ(questions, 2u);
+	EXPECT_EQ(endless, 0u) << "a start has no time for that";
+}
+
 // To ask for a file that the operation had written over another one, its bytes are written for git to read, which takes a while
 // for thousands.
 TEST_F(OpWatchTest_T, AStartWhoseTimeIsUpWritesNothingForItsQuestion)

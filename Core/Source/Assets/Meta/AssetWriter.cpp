@@ -1410,12 +1410,17 @@ SVcsResult CAssetWriter::StopForVcs (SPlan& Plan, bool bReplay, bool bMayWait, S
 	return Failure(why);
 }
 
-void CAssetWriter::HoldAgain (const SAssetOp& Op, const FString& Reason, bool bLooked, SAssetWriteReport& OutReport)
+void CAssetWriter::HoldAgain (
+	const SAssetOp& Op,
+	const FString& Reason,
+	bool bLooked,
+	uint32 LongestWaitMs,
+	SAssetWriteReport& OutReport)
 {
 	SOpJournalContents contents;
 	(void)ReadOpJournal(Journal.GetPath(), contents);   // with what that run has done
 	OpWatch_T watch(ListWatched(Op), GetUndoFolder(Desc.OwnerRoot, Op.Id), Journal.GetPath(), Desc.bEndsWaits);
-	watch.FindLost(contents.Done);
+	watch.FindLost(contents.Done, LongestWaitMs);
 	OutReport.bAsksPerson = true;
 	if (watch.WasCutShort())
 	{
@@ -2708,6 +2713,7 @@ bool CAssetWriter::FinishLogged (
 	FString* OutError)
 {
 	OutReport = SAssetWriteReport();
+	const auto began = std::chrono::steady_clock::now();
 	SOpJournalContents contents;
 	if (!ReadOpJournal(Journal.GetPath(), contents, OutError))
 	{
@@ -2824,7 +2830,13 @@ bool CAssetWriter::FinishLogged (
 			&& (bStashed
 				|| (bAsked && (!contents.Held.IsEmpty() || !DescribeUndone(entry.Op, contents.Done).IsEmpty()))))
 		{
-			HoldAgain(entry.Op, bStashed ? FString() : result.Message, plan.bLooked, OutReport);
+			// A second question, within the time that the first one has left.
+			const auto took =
+				std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began);
+			const uint32 tookMs = static_cast<uint32>(std::min<int64>(took.count(), LongestWaitMs));
+			HoldAgain(
+				entry.Op, bStashed ? FString() : result.Message, plan.bLooked,
+				LongestWaitMs == ~0u ? ~0u : LongestWaitMs - tookMs, OutReport);
 		}
 		if (bStashed)
 		{

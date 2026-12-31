@@ -358,7 +358,12 @@ private:
 	[[nodiscard]] std::vector<WatchedStep_D> ListWatched (const SAssetOp& Op) const;
 	// After a run that a person had asked for: the op waits on, for Reason. Empty: the VCS has files of it put away. bLooked:
 	// SOpJournalContents.
-	void HoldAgain (const SAssetOp& Op, const FString& Reason, bool bLooked, SAssetWriteReport& OutReport);
+	void HoldAgain (
+		const SAssetOp& Op,
+		const FString& Reason,
+		bool bLooked,
+		uint32 LongestWaitMs,
+		SAssetWriteReport& OutReport);
 	// Fills OutReport.Rest, for an op that is over; OutReport.Results are its.
 	void CountRest (const SAssetOp& Op, SAssetWriteReport& OutReport) const;
 	// Of an unfinished op that is not gone on with: puts back what it had moved and the VCS took away without having it. Done:
