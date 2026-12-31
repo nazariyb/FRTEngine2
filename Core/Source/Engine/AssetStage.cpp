@@ -569,7 +569,20 @@ bool StartProjectRegistry (CAssetStage::SImpl& Stage)
 			return rollProviders;
 		};
 	}
+	bool bFinishing = false;
+	if (Stage.Desc.OnFinishingAssetOp)
+	{
+		request.OnFinishing = [&Stage, &bFinishing] (const assets::SAssetOp& Op)
+		{
+			bFinishing = true;
+			Stage.Desc.OnFinishingAssetOp(&Op);
+		};
+	}
 	assets::SAssetOwnership ownership = assets::ClaimAssetOwnership(request);
+	if (bFinishing)
+	{
+		Stage.Desc.OnFinishingAssetOp(nullptr);
+	}
 	const std::vector<FString> unfinished = assets::DescribeUnfinishedOperations(
 		request, ownership, ownership.IsWriter() && registry.Lifecycle != nullptr && registry.Lifecycle->bRepairs);
 	switch (ownership.Role)

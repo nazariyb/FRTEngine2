@@ -183,8 +183,8 @@ struct ProblemListInputs_D
 [[nodiscard]] FRT_CORE_API uint64 FindMigrationsState (const CMountTable& Mounts);
 
 // RunValidation over View with Options, each problem with its asset and type, in RunValidation's order. Without the files that
-// only wait for an unfinished operation: its own line stands for them all (ListUnfinishedOperations). Reads files and asks the
-// providers: on a worker.
+// only wait for an unfinished operation: its own line stands for them all (ListUnfinishedOperations). The lone metas that it
+// left (Options.WaitingRoots) have one Cause. Reads files and asks the providers: on a worker.
 [[nodiscard]] FRT_CORE_API std::vector<SProblemEntry> ListAssetProblems (
 	const CRegistryView& View,
 	const SValidateOptions& Options);

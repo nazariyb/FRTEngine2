@@ -403,6 +403,31 @@ TEST(OpSummaryTest, AnOperationThatMakesFilesIsNamedAsItsCommand)
 	}
 }
 
+TEST(OpSummaryTest, AStartSaysHowManyFilesOfAnInterruptedOperationAreDone)
+{
+	SAssetOp op = MakeOp({
+		PathStep(EAssetOpStep::MakeFolder, "/Project/B"),
+		FileStep(EAssetOpStep::Move, "/Project/A/1.png", "x", "/Project/B/1.png"),
+		FileStep(EAssetOpStep::Move, "/Project/A/2.png", "x", "/Project/B/2.png")
+	});
+	op.Id = SGuid::NewRandom();
+	const auto say = [&] (std::vector<bool> Done, const SGuid& Id)
+	{
+		SOpJournalContents journal;
+		journal.Unfinished.emplace().Op.Id = Id;
+		journal.Done = std::move(Done);
+		return DescribeFinishing(op, journal);
+	};
+	EXPECT_EQ(say({}, op.Id), "Finishing what was interrupted: Move 2 assets to B (2 files), 0 of 2");
+	EXPECT_EQ(
+		say({ true, false, true }, op.Id), "Finishing what was interrupted: Move 2 assets to B (2 files), 1 of 2");
+	// Then its log is empty, or has the next one.
+	EXPECT_EQ(DescribeFinishing(op, {}), "Finishing what was interrupted: Move 2 assets to B (2 files), 2 of 2");
+	EXPECT_EQ(
+		say({ true, false, false }, SGuid::NewRandom()),
+		"Finishing what was interrupted: Move 2 assets to B (2 files), 2 of 2");
+}
+
 TEST(OpSummaryTest, WhereTheFilesOfAStoppedOperationAreIsSaidInNumbers)
 {
 	std::vector<SAssetOpStep> moves { PathStep(EAssetOpStep::MakeFolder, "/Project/B") };

@@ -37,9 +37,16 @@ constexpr size_t kFewTargets = 64u;       // so many are looked at in every fram
 	return record && View.GetRecord(View.GetOwner(*record), asset) ? FString(asset.MountPath) : Entry.Path;
 }
 
+// An asset that another one stands in for is gone, though its id still leads somewhere.
 [[nodiscard]] bool Exists (const assets::CRegistryView& View, const assets::SelectionEntry_D& Entry)
 {
-	return Entry.Asset.IsValid() ? View.Find(Entry.Asset).has_value() : View.FindFolder(Entry.Path).has_value();
+	if (!Entry.Asset.IsValid())
+	{
+		return View.FindFolder(Entry.Path).has_value();
+	}
+	assets::SAssetData owner;
+	const std::optional<assets::SRecordId> record = View.Find(Entry.Asset);
+	return record && View.GetRecord(View.GetOwner(*record), owner) && owner.Id.Guid == Entry.Asset.Guid;
 }
 
 [[nodiscard]] bool HasRules (const assets::CRegistryView& View, FStringView Folder)
@@ -209,21 +216,16 @@ void AssetBrowser_T::Show (const assets::SelectionEntry_D& Entry, const AssetBro
 	{
 		GoTo(folder, {}, Host);
 	}
-	// A file that is no asset, or is gone, has no tile: its folder is what can be shown of it.
-	if (const std::optional<assets::SRecordId> record =
-		Entry.Asset.IsValid() ? std::nullopt : Host.View->FindByPath(path))
+	// A file that is no asset, or is gone, has no tile: its folder is what can be shown of it. An old id leads to an asset that
+	// has another one, and it is that asset which is shown.
+	const std::optional<assets::SRecordId> record =
+		Entry.Asset.IsValid() ? Host.View->Find(Entry.Asset) : Host.View->FindByPath(path);
+	assets::SAssetData asset;
+	if (record && Host.View->GetRecord(*record, asset))
 	{
-		assets::SAssetData asset;
-		if (Host.View->GetRecord(*record, asset))
-		{
-			Host.Selection.Select({ { asset.Id, {} } });
-			Pane.Show({ asset.Id, {} });
-		}
-	}
-	else if (Entry.Asset.IsValid())
-	{
-		Host.Selection.Select({ Entry });
-		Pane.Show(Entry);
+		const assets::SelectionEntry_D shown = { asset.Id, Entry.Asset.IsValid() ? Entry.Path : FString() };
+		Host.Selection.Select({ shown });
+		Pane.Show(shown);
 	}
 }
 

@@ -68,6 +68,7 @@ struct SWorld
 	FString Salt = "Demo";
 	bool bCommand = false;
 	bool bVcsHold = false;
+	bool bWritesMount = false;
 	std::vector<SLifecycleSource> Sources;
 	std::vector<SLifecycleMeta> Metas;
 	std::vector<SLifecycleTombstone> Tombstones;
@@ -89,6 +90,7 @@ struct SWorld
 		facts.Salt = Salt;
 		facts.bCommand = bCommand;
 		facts.bVcsHold = bVcsHold;
+		facts.bWritesMount = bWritesMount;
 		facts.Sources = Sources;
 		facts.Metas = Metas;
 		facts.Tombstones = Tombstones;
@@ -1532,9 +1534,7 @@ TEST(LifecycleTest, ACallerThatNeverHashesStillSeesErrors)
 // a run that writes and leaves a file without its .meta says what gives it one.
 TEST(LifecycleTest, WhatARunLeavesWithoutItsMetaSaysWhichCommandHelps)
 {
-	constexpr FStringLiteral kWhy =
-		"this run does not write it (it is read-only, a guest or does other work, the mount is not its own, or the file is "
-		"read-only)";
+	constexpr FStringLiteral kWhy = "this run does not write it";
 	const auto getMessage = [] (SWorld& World)
 	{
 		const SLifecycleResult result = RunAnswering(World);
@@ -1555,6 +1555,11 @@ TEST(LifecycleTest, WhatARunLeavesWithoutItsMetaSaysWhichCommandHelps)
 		getMessage(lost),
 		FString::Format("its meta is gone; a verified copy can restore it: {}. FRT.bat assets fix restores it", kWhy));
 
+	// `new-meta` writes here, and leaves this one to the other command.
+	project.bWritesMount = true;
+	EXPECT_EQ(getMessage(project), "no meta: this run does other work. FRT.bat assets fix makes it");
+	project.bWritesMount = false;
+
 	// No command helps a file that nobody can write, the one least of all that was just given.
 	constexpr FStringLiteral kReadOnly = "the file is read-only. Make it writable, or check it out, first";
 	for (const bool bCommand : { false, true })
@@ -1570,6 +1575,46 @@ TEST(LifecycleTest, WhatARunLeavesWithoutItsMetaSaysWhichCommandHelps)
 					kReadOnly));
 		}
 	}
+
+	// Nor does a run help where the meta of such a file is to be renamed.
+	SWorld spelled;
+	SLifecycleSource& rock = spelled.AddPaired("/Project/Rock.png", G1, "rock");
+	rock.bMetaCaseDiffers = true;
+	rock.MetaSpelling = "/Project/rock.PNG.meta";
+	rock.bWritable = false;
+	rock.bReadOnly = true;
+	EXPECT_EQ(
+		getMessage(spelled),
+		FString::Format(
+			"its meta is spelled /Project/rock.PNG.meta; renaming it to /Project/Rock.png.meta: {}", kReadOnly));
+
+	// Nor where a meta that nobody can write is to follow its file, or to get a GUID of its own.
+	const auto expectReason = [] (SWorld& World, FStringView Message)
+	{
+		const SLifecycleResult result = RunAnswering(World);
+		EXPECT_TRUE(std::ranges::any_of(
+			result.Problems, [&] (const SDiagnostic& Problem) { return Problem.Message.Contains(Message); }))
+			<< Message << "\n"
+			<< DescribeExactly(result).CStr();
+	};
+	SWorld moved;
+	SLifecycleMeta& left = moved.AddMeta("/Project/Old.png.meta", G1);
+	left.bWritable = false;
+	moved.AddTombstone(G1, "/Project/Old.png", "rock", moved.AddNewFile("/Project/New.png", "rock").Identity, Settled);
+	SWorld twins;
+	twins.AddPaired("/Project/Old.png", G1, "rock");
+	twins.AddPaired("/Project/New.png", G1, "rock").LastEventMs = twins.Now - Settled;
+	SLifecycleMeta& copied = twins.AddMeta("/Project/New.png.meta", G1, Settled, false);
+	copied.bWritable = false;
+	twins.CommittedOnDisk = { "/Project/Old.png.meta" };
+	constexpr const char* kMatches = "relink it rather than mint a second identity ({})";
+	constexpr const char* kTwin = "/Project/Old.png.meta keeps it, this one needs a new GUID: {}";
+	expectReason(moved, FString::Format(kMatches, kWhy));
+	expectReason(twins, FString::Format(kTwin, kWhy));
+	left.bReadOnly = true;
+	copied.bReadOnly = true;
+	expectReason(moved, FString::Format(kMatches, kReadOnly));
+	expectReason(twins, FString::Format(kTwin, kReadOnly));
 }
 
 TEST(LifecycleTest, DuplicatesWaitForTheCommittedFacts)

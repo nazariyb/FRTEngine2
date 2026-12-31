@@ -43,6 +43,7 @@
 #include "../Discovery/DiscoveryTestUtils.h"
 #include "../Rules/RulesTestUtils.h"
 #include "Assets/Builders/ModelBuildTestSupport.h"
+#include "Assets/Meta/AssetWriterTestUtils.h"
 #include "Assets/Vcs/RecordingVcsProvider.h"
 #include "TestCommon.h"
 
@@ -2187,6 +2188,69 @@ TEST(ProblemList, AnOperationThatDidNotEndIsOneEntryWithRetryAndAbandon)
 		world.Press(lines[0], fix);
 		ASSERT_TRUE(world.Run([&] { return world.Fixes.Find(lines[0].Problem) == nullptr; }));
 		EXPECT_TRUE(repairs.GetUnfinishedOps().empty());
+	}
+}
+
+// The meta of a copy is written before its file. Those of an operation that waits make one group, and one that has nothing to do
+// with it stays as it is.
+TEST(ProblemList, TheLoneMetasOfAnOperationThatDidNotEndAreOneGroup)
+{
+	for (const FStringView label : { FStringView("Retry"), FStringView("Abandon") })
+	{
+		SCOPED_TRACE(FString(label).CStr());
+		BrokenProject_T project;
+		FixWorld_T world(project.Tree, project.Vcs);
+		ASSERT_TRUE(world.Rig.bOpened);
+		CAssetRepairs& repairs = *world.Rig.Registry->GetRepairs();
+		ASSERT_TRUE(world.Run([&] { return !repairs.IsWorking(); }));
+		AssetOpRequest_D copy;
+		copy.Mount = ProjectMountId;
+		copy.Make = [&] (const CAssetWriter&, const CRegistryView&, SAssetOp& Out, std::vector<SDiagnostic>&)
+		{
+			Out = test::meta::MakeOp({
+				test::meta::WriteStep(P("Textures/Перша.png.meta"), MetaText("88d1a2b3c4d5e6f708192a3b4c5d6e7f")),
+				test::meta::WriteStep(P("Textures/Друга.png.meta"), MetaText("77d1a2b3c4d5e6f708192a3b4c5d6e7f")),
+				test::meta::CopyStep(
+					P("Textures/Камінь.png"), P("Textures/Перша.png"), project.Tree.Read("Textures/Камінь.png")),
+				test::meta::CopyStep(
+					P("Textures/Камінь.png"), P("Textures/Друга.png"), project.Tree.Read("Textures/Камінь.png"))
+			});
+			return true;
+		};
+		std::optional<AssetOpState_E> ended;
+		copy.OnDone = [&] (const AssetOpOutcome_D& Outcome) { ended = Outcome.State; };
+		repairs.GetWriter()->SetStopAfterStepForTest(2u);
+		(void)repairs.SubmitOp(std::move(copy));
+		ASSERT_TRUE(world.Run([&] { return ended.has_value(); }));
+		ASSERT_EQ(*ended, AssetOpState_E::Unfinished);
+		project.Tree.WriteMeta("Textures/Сталь.png", MetaText("99d1a2b3c4d5e6f708192a3b4c5d6e7f"));
+
+		const auto findLone = [&] (FStringView Relative) { return Find(world.Entries, Meta002, P(Relative)); };
+		const auto listUntil = [&] (bool bLeft)
+		{
+			return world.Run([&]
+			{
+				world.List();
+				return (findLone("Textures/Перша.png") != nullptr) == bLeft
+					&& (findLone("Textures/Друга.png") != nullptr) == bLeft
+					&& findLone("Textures/Сталь.png") != nullptr;
+			});
+		};
+		ASSERT_TRUE(listUntil(true)) << Describe(world.Entries).CStr();
+		const FString cause = "Metas of the unfinished operation: Retry clears them";
+		EXPECT_EQ(findLone("Textures/Перша.png")->Cause, cause);
+		EXPECT_EQ(findLone("Textures/Друга.png")->Cause, cause);
+		EXPECT_EQ(findLone("Textures/Сталь.png")->Cause, "");
+
+		const std::vector<SProblemEntry> lines = ListUnfinishedOperations(repairs);
+		ASSERT_EQ(lines.size(), 1u);
+		world.Press(lines[0], world.FindFix(lines[0], label));
+		ASSERT_TRUE(world.Run([&] { return repairs.GetUnfinishedOps().empty(); }));
+		ASSERT_TRUE(listUntil(label == "Abandon")) << Describe(world.Entries).CStr();
+		if (label == "Abandon")
+		{
+			EXPECT_EQ(findLone("Textures/Перша.png")->Cause, "") << "nobody can retry it any more";
+		}
 	}
 }
 

@@ -82,6 +82,7 @@
 #include "TestCommon.h"
 #include "TestProcess.h"
 #include "Assets/Discovery/DiscoveryTestUtils.h"
+#include "Assets/Meta/AssetWriterTestUtils.h"
 #include "Assets/Meta/MigrationsTestUtils.h"
 #include "Assets/Runtime/BoundedWaits.h"
 #include "Assets/Runtime/FakeIoBackend.h"
@@ -115,6 +116,7 @@
 #include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaTypes.h"
+#include "Assets/Meta/OpJournal.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
@@ -412,6 +414,7 @@ struct SStageWorld
 		bool bManualReads = false;
 		FStringView Variant = "base";
 		bool bLoadGame = true;
+		std::function<void(const SAssetOp* Op)> OnFinishingAssetOp;
 		// Cooked mode: the stage's mount table (a package's, CMountTable::ForPackage: what the cooked raw-file resolver maps
 		// through, M7 decision 7) instead of the scratch tree's.
 		std::shared_ptr<const CMountTable> CookedMounts;
@@ -498,6 +501,7 @@ struct SStageWorld
 		desc.Ddc = &Ddc;
 		desc.ProjectDir = Options.bProject ? ProjectDirOf(Root) : std::filesystem::path();
 		desc.bAssetWriter = Options.bWriter;
+		desc.OnFinishingAssetOp = Options.OnFinishingAssetOp;
 		desc.bLoadSnapshots = Options.bLoadSnapshots;
 		desc.CookedContentDir = GetCookedDir(ProjectDirOf(Root), GetCurrentTarget()) / "Content";
 		if (!Stage->StartUp(desc))
@@ -3877,6 +3881,34 @@ TEST_F(AssetStageTest, AReadOnlyEditorSaysWhy)
 	start({ { "Automation", "ExitFrame", "100" } });
 	EXPECT_EQ(why(ProjectMountId), "/Project is read-only: a scripted run changes nothing");
 	World->Exit();
+}
+
+// What an earlier run left is finished before there is a window, and the host hears when that begins and when it is over, whether
+// it could be finished or not; a start without it hears nothing. (Fails when the end is not told: the editor went on saying that it
+// finished something, through the rest of its start.)
+TEST_F(AssetStageTest, TheHostHearsWhenAnInterruptedOperationIsFinishedAndWhenThatIsOver)
+{
+	const std::filesystem::path project = ProjectDirOf(Tree->Root);
+	const std::filesystem::path journal = GetOpJournalPath(project);
+	std::vector<FString> heard;
+	SStageWorld::SOptions options;
+	options.OnFinishingAssetOp = [&] (const SAssetOp* Op)
+	{
+		const bool bThere = std::filesystem::exists(project / u8"Content/Нова");
+		heard.push_back(FString::Format("{}{}", Op != nullptr ? Op->Verb.View() : "over", bThere ? ", done" : ""));
+	};
+	Start(options);
+	World->Exit();
+	EXPECT_EQ(heard, std::vector<FString> {});
+
+	SOpJournalEntry entry;
+	entry.Op = test::meta::MakeOp({ test::meta::PathStep(EAssetOpStep::MakeFolder, "/Project/Нова") });
+	entry.Op.Verb = "new-folder";
+	ASSERT_TRUE(platform::MakeFolder(journal.parent_path()));
+	ASSERT_TRUE(platform::WriteFileBytes(journal, EncodeOpJournalBegin(entry)));
+	Start(options);
+	World->Exit();
+	EXPECT_EQ(heard, (std::vector<FString> { "new-folder", "over, done" }));
 }
 
 // With the engine's content open to it, only who else has that open keeps an editor from it.

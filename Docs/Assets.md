@@ -850,19 +850,30 @@ Chair,12,Wooden chair
 Lamp,30,Desk lamp
 ```
 
-The row type, in the game's code. The first column holds the keys of the rows; each other column is a field of its name:
+The row type, in the game's code. The first column holds the keys of the rows; each other column is a field of its name. In
+the header of the game's data types, `Source/<Name>Data.h` of a new project:
 
 ```cpp
-struct SPropRow { int32 Price = 0; FString Title; };
+struct PropRow_D
+{
+	int32 Price = 0;
+	frt::FString Title;
+};
 
-FRT_DECLARE_TYPE(SPropRow, "Game.PropRow");
-FRT_REFLECT_STRUCT(SPropRow, meta::TableRow)
+
+FRT_DECLARE_TYPE(PropRow_D, "Game.PropRow");
+```
+
+In the `.cpp` beside it, the one place where a module describes its types:
+
+```cpp
+FRT_REFLECT_STRUCT(PropRow_D, meta::TableRow)
 	FRT_FIELD(Price)
 	FRT_FIELD(Title)
 FRT_REFLECT_END()
-
-static void RegisterTypes (SGameTypeRegistrar& Registrar) { FRT_REGISTER_TYPES(Registrar.Types, SPropRow); }
 ```
+
+And its name in the list that the game's `RegisterTypes` hands on: `FRT_REGISTER_TYPES(Registrar.Types, ..., PropRow_D);`.
 
 And the rule, in `Content/Data/Assets.yml`, which holds for the `.csv` files of this folder and of those below it ("Open
 folder rules" in the Content Browser makes the file where there is none):
@@ -3412,7 +3423,11 @@ refused by its name.
 - **One line says what the commands do**, on the toolbar and at the foot of the Content Browser: what is at work, for
   eight seconds what went well, with "Undo", and in red what was refused, with "Details", until it is dismissed or the
   next command ends. What the start finished for an editor that had been interrupted stays as long: "Finished what was
-  interrupted: Rename Bulk to BulkA (400 files)." It has no undo. A command whose plan takes longer than a moment stands there
+  interrupted: Rename Bulk to BulkA (400 files)." It has no undo. That is done before the editor has a window: where it takes
+  longer than a second, a small window of the system says so and counts, "Finishing what was interrupted: Rename Bulk to BulkA
+  (400 files), 120 of 400", until that is over (`platform::NoticeWindow_T`; it takes no focus, and a scripted or hidden start
+  has none).
+  A command whose plan takes longer than a moment stands there
   too, "Preparing: Delete 1 folder: Tiles (3,000 assets)", until its question is there; after a second a dialog says it, with
   "Cancel". No button of that one has the keyboard, so an Enter or a space that was meant for the question does nothing, and
   the question comes into the same dialog. Its usual button gets the keyboard when it can be pressed, so not while the
@@ -3444,11 +3459,13 @@ refused by its name.
   full disk, a crash) has to be finished or ended first, with "Retry" or "Abandon" in the Asset problems panel. The
   edits that were made to an open document since then stay.
 - **During Play** the edits of assets are kept when you stop; the changes of the world are not. The editor says so once.
-- **Closing the editor** waits until no command waits or runs. "Close now" waits only for the operation that is writing
-  at that moment. What had not begun is dropped, the other files of a "Save all" or a "Fix all safe" too: no journal has
-  it, so the next start does not do it either. Unsaved documents are asked about all the same. Only an operation that
-  did not end, as after a crash, is finished at the next start ("An operation of the journal"). An operation that waits
-  for git at that moment keeps nobody: it stops where it is, and the next start goes on with it.
+- **Closing the editor** waits until no command waits or runs: "Finishing: Moving 3,000 assets: 1,200 of 3,000". "Close
+  now" drops what has not begun, the other files of a "Save all" or a "Fix all safe" too: no journal has it, so the next
+  start does not do it either. Unsaved documents are asked about all the same. Then the editor waits only for the operation
+  that is writing at that moment, however long that takes. It goes on drawing meanwhile, with the same line without the
+  button, and ends when the operation has. Nothing else keeps it, not a build, an import or a scan either. Nor does an
+  operation that waits for git at that moment: it stops where it is, and the next start goes on with it, as with one that
+  did not end because of a crash ("An operation of the journal").
 
 ### What each command writes
 
@@ -3492,12 +3509,15 @@ More on some of them:
   that is; "Move anyway" moves only what was chosen, and stands alone where nothing but the source code uses it. The
   dialog of a rename names the users too, and has "Rename anyway" alone: they keep working through the old path.
 - **Copying what uses files by their path**, as a glTF, into another folder asks the same, with "Copy together" and "Copy
-  anyway": the copy looks from its new place for what it names. Where what would come along lies in the target folder
-  already, neither a copy nor a move offers to take it along, and a note says so. A file that is no asset, as the glTF's
-  `.bin`, is copied with it in any case, as a move takes it along, and one that is there with the same bytes already will
-  do: for that alone the plan reads such files, where their sizes are the same. A copy beside its original shares those
-  files with it, also one of several that are taken to a folder where it lies already, and what uses the original goes on
-  using that.
+  anyway": the copy looks from its new place for what it names. A file that is no asset, as the glTF's `.bin`, is copied
+  with it in any case, as a move takes it along, and one that is there with the same bytes already will do: for that alone
+  the plan reads such files, where their sizes are the same. A copy beside its original shares those files with it, also
+  one of several that are taken to a folder where it lies already, and what uses the original goes on using that.
+- **What can come along**, with a copy or a move, keeps its place to the rest of it. So nothing does into a folder that
+  holds a part of it already, nor where a folder would go into itself, nor what is found only by a path that it had before
+  it was moved: a note names the file, and `--together` is refused with the same words. Where everything is found without
+  it, nothing has to come along and nothing is asked, and `--together` does what the verb does without it: an image that
+  had been moved away goes back beside its model alone.
 - **In the middle of a merge** a `.meta` or a `.frt` document has the lines of both sides, and either may be right. No command
   writes or moves it, nor the asset that it belongs to, nor a folder around the two: "Rock.png.meta has merge conflicts:
   resolve them first". Of a document in that state the `.meta` can still be edited.
@@ -3892,9 +3912,13 @@ end. A cook in a terminal is noticed within some seconds.
   the whole list again, with what the project's own validators say; a file that changed does it by itself.
 - **It filters** by text (what a line says, its field, its code, the name or path of its asset or file), severity, type
   and the browser's folder, and groups by asset, or by cause where one fix helps many files ("Blender is not available",
-  137 files). An operation that did not end stands first, then the groups with an error, with a warning, and the rest;
+  137 files; "Metas of the unfinished operation: Retry clears them", for the `META002` of such an operation). An operation
+  that did not end stands first, then the groups with an error, with a warning, and the rest;
   within each by path, those of a cause last. A group stays open or closed as the user left it, whatever the filter
   leaves of it.
+- **The buttons of a line stand whole.** Its text gives way with its end, and the tooltip has all of it. Where a narrow panel
+  leaves less than about twelve letters of the text beside them, they are on lines of their own under it. Only a button
+  whose file name is longer than such a line is cut, in the middle of the name, and its tooltip names the file.
 - **"Go to"** (Enter, a double click) opens the asset or the row of the problem in the inspector, a table as a list of
   its rows in the Data Browser, and a source or rule file in the program that the system has for it. The inspector does
   not scroll to the field: the line of the problem names it. A Content Browser that is on the screen goes to the folder of
@@ -5036,8 +5060,8 @@ run from the engine checkout's own `FRT.bat`: a project's `FRT.bat` always names
 | `fix [paths]`, `fix --retry`, `fix --abandon` | `validate --fix` under another name: the safe repairs (create a missing meta, restore a verified copy, fix a meta's case, re-GUID duplicates while `Safety.AutoResolveDuplicates` is on; a `.frt` copy's `$asset` references to the other copies of its batch follow their new GUIDs, in the same op), then (M5) the row pin of each `REF002` that names the row which took the lost id's place (`$id` written into that row of the `.frt` table, as "Pin row" in the Asset problems panel does), and the id ledger of each root whose mounts have `Safety.IdLedger` on gets the redirects it lacks (exit 1 when one could not be written); then what remains. Never a relink, "keep A, alias B" or a canonical rewrite. With `--retry` or `--abandon` it is about the operation that an earlier run left unfinished and nothing else, as the two buttons of the Asset problems panel are: `--retry` goes on with the files that are there now, `--abandon` ends it where it stands, puts back files that got lost on the way and leaves every other file as it is. `--retry` is refused while git's stash holds files of the operation. Exit 0 when it is done or when nothing is unfinished, 1 when it could not be ended or left files as they were, which it names |
 | `scan-code [--fix] [--dry-run]` | every use of `FRT_ASSET` in the project's `Source/` (with `--engine`, in `Core/Source/`) with its place, its form and the asset it names, then the problems, with the severities that the rule files' `Validation:` gives them. `--fix` writes the right GUID and path into the uses of `REF010` and `REF006` and lists those it left, each with the reason; with `--dry-run` it only says so. It takes no writer lock, so it runs beside an open editor. Exit 1 for an error, a `REF008` unless the rules make it an info, a whole asset's use that could not be fixed and a file that could not be read; with `--ci` for any warning |
 | `new-meta <file...>` | a meta now for each file named, with the GUID automatic creation derives (not gated by `Safety.AutoRepairMetas`); a file that has a meta, or takes none, is an error, and then nothing is written. Exit 1 then |
-| `move <asset\|folder>... <to> [--together] [--dry-run]` | moves or renames files and folders with their metas, companions and rule files. Whatever names them by their GUID goes on finding them, and a file's meta keeps the path, a primary asset's also the name, that it had (`FormerPaths`, `FormerNames`). So does what names a moved file by its path, as a glTF does its images; a glTF that moves without its images loses them. `--together` takes along what uses a moved file by its path and what a moved file so uses, to another folder only: with it a rename, or a move within the folder, is refused |
-| `duplicate <asset\|folder>... [--to=<path>] [--together] [--dry-run]` | copies with GUIDs of their own, beside the original under the next free name (`Rifle_1`) or to `--to`; what a copied folder's files say of one another they say of the copies. With `--to` the original may lie in a mount that the run only reads, as `/Engine` for a project's. A copy in another folder looks from there for what it names by its path, as a glTF does: what it would not find is listed as left behind, and `--together` copies that along, to another folder only |
+| `move <asset\|folder>... <to> [--together] [--dry-run]` | moves or renames files and folders with their metas, companions and rule files. Whatever names them by their GUID goes on finding them, and a file's meta keeps the path, a primary asset's also the name, that it had (`FormerPaths`, `FormerNames`). So does what names a moved file by its path, as a glTF does its images; a glTF that moves without its images loses them. `--together` takes along what uses a moved file by its path and what a moved file so uses, if one of them would be lost else, to a folder that holds none of them only: with it such a rename, or a move within the folder, is refused |
+| `duplicate <asset\|folder>... [--to=<path>] [--together] [--dry-run]` | copies with GUIDs of their own, beside the original under the next free name (`Rifle_1`) or to `--to`; what a copied folder's files say of one another they say of the copies. With `--to` the original may lie in a mount that the run only reads, as `/Engine` for a project's. A copy in another folder looks from there for what it names by its path, as a glTF does: what it would not find is listed as left behind, with the file of that name that it would find there instead, if there is one or the same command brings one, and `--together` copies that along, to a folder that holds none of it only |
 | `delete <asset\|folder>... [--dry-run]` | to the Recycle Bin, through the version control system, with the metas and with each file beside or below an asset that is none itself and that nothing else uses (a glTF's `.bin`); the assets that it used stay. Whoever refers to them is named and then has a reference to nothing (`REF001`), or, where the id ledger leads on from what goes (it was consolidated once, and that was undone) or another asset had the name or the path before, to the asset that a note names: `consolidate` puts another asset in the place of one that is still used |
 | `migrate <step>\|--all [--dry-run] [--material-uses=<file>[,<file>...]]` | content migrations (design §14.8) through the step table (`Migrations.h`; M7 decisions 17-19): `metas`, `material-refs`, `documents`, `texture-colorspaces`, `model-materials`, in that order, each a function; a step this engine cannot run yet is refused naming the milestone that brings it (exit 2). A step records itself in the root's `Schemas/Migrations.yml` once it is complete (nothing refused, no error); `documents` records each of its available parts instead (`documents.material` from M7, `documents.input` from M10). A named step runs whatever the root records; `--all` runs every pending step (one whose names the file lacks) in order and names the ones it records already. `metas`: a meta for every included file that has none, with reproducible GUIDs; recorded once no file is left without one (exit 1 until then). `texture-colorspaces` (M8): each used texture's colour space written into its meta (`Settings.ColorSpace`, and `Settings.Variants` for a texture used in two or more spaces, whose documents' fields then claim `sub: "variant:<Space>"`), from the material documents' texture fields, since M9a the glTF models' material slots, and with `--material-uses` the recorded default-string uses; refused while the root does not record `material-refs` and while a `REF007` remains (until M9a also in a root with a glTF model but no `--material-uses`). `model-materials` (M9a): each `<stem>_mat<N>.frt` document a recorded model call used becomes the override of the model's imported material (its `base:`, and the model meta's `SubAssets.Remap`), compared per recorded call site through the real pipeline first; it needs `--material-uses` while such a document is not migrated and the root does not record the step ("The meta verbs"). `--material-uses` names the material-use recordings (§14.1; comma-separated, each relative to the working directory unless absolute) that the material steps compare over and from which `texture-colorspaces` takes the default-string uses; an empty list or a missing file is a usage error. `--dry-run` writes nothing, neither content nor the registry's own `Local/Assets` files: it is read-only by request, as `--ci` is, so it takes no lock and runs beside an open editor. Its preview is the run's: a file or meta with the read-only attribute, which the run leaves without a meta, is listed as refused. A dry run previews each step over the tree as it is, so once one step would write files the steps after it are not previewed (`not previewed`: each waits for that step, whose run they would build on, and counts neither way); run that step, then preview again. A step that would write no file but would record itself counts as recorded for the steps after it, so `texture-colorspaces` previews after a `material-refs` that has nothing to convert, as the run records `material-refs` first; `migrate texture-colorspaces --dry-run` alone still refuses a root that does not record it. A root whose `Schemas/Migrations.yml` cannot be read (malformed, or a newer engine's) runs no step (exit 1). Exit 0 when every step that ran is complete, 1 when one left a file for a person or failed (its problems alone decide neither its record nor the exit code), 2 for a usage error, 3 for an internal error |
 | `resave --metas` | every meta that parses and is not canonical (`META005`), rewritten as the emitter writes it, as its own commit; a broken meta is left alone, and so is one a newer engine wrote (a `FormatVersion` past this build's). There is no `--references`: `migrate material-refs` converts legacy material references (M7 decision 17) |
@@ -5077,7 +5101,7 @@ commands as verbs"). A query that does not parse or compile, and an `<asset>` th
 | `validate`, `fix` | `fix`: one `{"kind":"repair"}` per planned repair (`action`, `path`, `to`, `outcome`: `applied`, `refused` (the VCS refused it, `VCS002`, or its operation failed, perhaps with a part written: its problem says which) or `not-run`, `guid` of a meta it created, "" unless applied, `reason` of a refused one, else ""); the text line of one not applied says so; both: one `{"kind":"problem"}` per problem (`code`, `severity`, `subject`, `file`, `line`, `column`, `field`, `message`), then `{"kind":"summary"}` (`verb`, `errors`, `warnings`, `infos`, `clean`, `staged`, `quick`, `repaired`, `refused`; since M9c `translated` (0) and `tools`); `fix` also: `{"kind":"repair","action":"PinRow"}` per row pin (`path`, `row`, `pin`, `outcome`, `reason` of one not applied; the pins of one table go in as one op) and `{"kind":"ledger"}` per id ledger (`file`, `added`, `written`, `error`); `fix --retry` and `fix --abandon` instead: one `{"kind":"operation"}` (`outcome`: `finished`, `abandoned` or `none`; but for the last also `operation`, which one it was, and `left`, how many files it left as they were) |
 | `scan-code` | with `--fix`, one `{"kind":"left"}` per use left (`file`, `line`, `column`, `why`) and one `{"kind":"fix"}` per use written (`file`, `line`, `column`: where it was; `guid`, `path`: what it says now; `dryRun`), then one `{"kind":"use"}` per use (`file`, `line`, `column`, `form`: `guid` or `path`, `guid`, `path`: as written; `asset`: the mount path of what it names, else ""; `code`), one `{"kind":"problem"}` per problem (as `validate`'s; `field` is the whole place), `{"kind":"summary"}` (`verb`, `files`, `uses`, `dead`, `pathOnly`, `stale`, `fixed`, `refused`, `unread`, `dryRun`, `clean`) |
 | `new-meta` | one `{"kind":"meta"}` per meta created (`path` of the source, `meta`, `guid`), the problems, `{"kind":"summary"}` (`verb`, `created`, `refused`) |
-| `move`, `duplicate`, `delete` | with `--dry-run`, one `{"kind":"step"}` per step (`step`: `Move`, `CopyFile`, `WriteFile`, `MakeFolder`, `Trash` or `RemoveEmptyFolder`; `path`, `to`); one `{"kind":"use"}` per user of what goes (`use`: `reference`, `path`, `row` or `code`; `path`, `where`: the field, or the line and column); one `{"kind":"left"}` per file that stays behind (`path`), `{"kind":"renamed"}` per primary asset whose copy gets another name (`name`, `to`), `{"kind":"note"}` per remark (`text`), `{"kind":"asset"}` per asset made or moved (`path`, `guid`), `{"kind":"problem"}` per reason it was not done (as `validate`'s), then `{"kind":"summary"}` (`verb`, `files`: the plan's steps; `dryRun`, `done`, `text`, for `move` and `delete` in a project with code `note`: that paths in plain text are not found; and, where some of what was named was left out, `leftOut`: how much, with `done` false) |
+| `move`, `duplicate`, `delete` | with `--dry-run`, one `{"kind":"step"}` per step (`step`: `Move`, `CopyFile`, `WriteFile`, `MakeFolder`, `Trash` or `RemoveEmptyFolder`; `path`, `to`); one `{"kind":"use"}` per user of what goes (`use`: `reference`, `path`, `row` or `code`; `path`, `where`: the field, or the line and column); one `{"kind":"left"}` per file that stays behind (`path`; `instead`: the file of its name that is at the new place already and is used from then on, else ""), `{"kind":"renamed"}` per primary asset whose copy gets another name (`name`, `to`), `{"kind":"note"}` per remark (`text`), `{"kind":"asset"}` per asset made or moved (`path`, `guid`), `{"kind":"problem"}` per reason it was not done (as `validate`'s), then `{"kind":"summary"}` (`verb`, `files`: the plan's steps; `dryRun`, `done`, `text`, for `move` and `delete` in a project with code `note`: that paths in plain text are not found; and, where some of what was named was left out, `leftOut`: how much, with `done` false) |
 | `migrate` | per step, its own lines (`metas`: one `{"kind":"meta"}` per meta created or, with `--dry-run`, to create: `path`, `meta`, `guid`: `random` with `Safety.DerivedAutoGuids: false`, `dryRun`; `material-refs`: one `{"kind":"material"}` per file converted or to convert: `step`, `path`, `guid`, `from` (its version), `compared` (the defaults the reads agreed over), `completedColours`, `blendEnabled`, `dryRun`; `documents.material`: one `{"kind":"material"}` per file renamed or to rename: `step`, `path`, `to`, `guid`, `compared`, `name`, `nameIsStem`, `dryRun`, and one `{"kind":"hints"}` per referrer whose hints it refreshed: `step`, `path`, `dryRun`; `documents.input` (M10): one `{"kind":"omits"}` per file of which something is left out: `step`, `path`, `lines` (`"3: ..."`), `dryRun`, one `{"kind":"action"}` per action renamed or made: `step`, `path`, `to`, `guid`, `inputKind`, `name`, `nameIsStem`, `created`, `dryRun`, one `{"kind":"map"}` per map: `step`, `path`, `to`, `guid`, `actions`, `overrides`, `reordered`, `dryRun`, and its `hints` lines; `texture-colorspaces` (M8): one `{"kind":"texture"}` per meta written or to write: `step`, `path`, `meta`, `from` (its effective space before), `colorSpace`, `variants`, `dryRun`, and one `{"kind":"document"}` per document rewritten or to rewrite: `step`, `path`, `fields`, `dryRun`), then one `{"kind":"refused"}` per file it left for a person (`step`, `path`; for `metas` a file still without a meta), its problems, and `{"kind":"summary"}` (`step`, `root`: `/Project` or `/Engine`, `changed`: files written or to write, `refused`, `complete`, `recorded`, `skipped`, `waitsFor`, `dryRun`, and since M10 `parts`: one `{part, changed, refused, complete, recorded, skipped}` per part of `documents`, `[]` for every other step); with `--all`, a step the root records already is one summary with `skipped` true; a step a dry run did not preview is one summary with `skipped` true, `complete` false and `waitsFor` the step that would write first (`""` on every other summary) |
 | `resave` | `--metas`: one `{"kind":"meta"}` per meta rewritten, left broken or left newer (`path`, `rewritten`, `broken`, `newer`), the problems, `{"kind":"summary"}` (`verb`, `rewritten`, `canonical`, `broken`, `newer`); `--type`/`--redirected`: one `{"kind":"document"}` per document rewritten or left newer (`path`, `rewritten`, `newer`), a `{"kind":"problem"}` per document left as it is, then `{"kind":"summary"}` (`verb`, `mode`, `rewritten`, `canonical`, `newer`, `skipped`, `dropped`) |
 | `replace`, `consolidate`, `fix-hints`, `fix-references`, `prune-aliases` | one `{"kind":"step"}` per file that changes (`step`: `WriteFile`, `Trash`; `path`), for `replace` one `{"kind":"referrer"}` per referrer (`path`, `uses`, `refusal`: why it stays), one `{"kind":"left"}` per file that the one which goes was read with (`path`), one `{"kind":"note"}` per remark (`text`), one `{"kind":"problem"}` per reason of a refusal, `{"kind":"summary"}` (`verb`, `files`, `dryRun`, `done`, `text`) |

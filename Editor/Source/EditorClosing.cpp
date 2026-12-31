@@ -218,8 +218,18 @@ ClosingKind_E EditorClosing_T::Update (assets::AssetCommands_T* Commands)
 	{
 		return ClosingKind_E::None;
 	}
+	const bool bDrops = bCloseNow && Commands != nullptr;
+	if (bDrops)
+	{
+		Commands->DropWaiting();   // in every frame: a command may have come since
+	}
 	// While the commands were at work the user could go on editing.
 	if (AskAboutUnsaved({}))
+	{
+		return ClosingKind_E::None;
+	}
+	// The end would wait for that one too, but in a window that does not answer.
+	if (bDrops && Commands->IsWriting())
 	{
 		return ClosingKind_E::None;
 	}

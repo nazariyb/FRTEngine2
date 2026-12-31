@@ -664,6 +664,53 @@ TEST(AssetBrowserTest, AfterADeletionTheNextOneIsSelected)
 	EXPECT_EQ(world.SelectedNames(), (Names_T { names[0] })) << "nothing is behind the last one";
 }
 
+// "Replace and delete" leads the old id to what stands in for the asset, and the asset is gone all the same: after the browser's
+// own deletion its neighbour is selected, after anybody else's nothing is, and the line below counts no asset that is not there.
+// (Fails when an id that leads anywhere is an asset that is there.)
+TEST(AssetBrowserTest, WhatAnotherAssetStandsInForIsGone)
+{
+	FRT_TEST_MEMORY_POOL();
+	for (const bool bHere : { true, false })
+	{
+		SCOPED_TRACE(bHere);
+		BrowserWorld_T world;
+		world.GoTo(kImages);
+		const Names_T names = world.Listed();   // Rock2, Rock10, Дерево, Цегла
+		world.ClickOn(world.TileAt(kRock10));
+		ASSERT_EQ(world.SelectedNames(), (Names_T { names[1] }));
+		if (bHere)
+		{
+			world.bHoldCommands = true;
+			world.Do(BrowserAction_E::Delete);
+		}
+		SAssetData gone;
+		SAssetData stands;
+		ASSERT_TRUE(world.View().GetRecord(world.Find(kRock10), gone));
+		ASSERT_TRUE(world.View().GetRecord(world.Find(kRock2), stands));
+		SRegistryDelta delta;
+		SRecordUpsert& record = world.Add(delta, kRock2, stands.Type, "Texture");
+		record.Guid = stands.Id.Guid;
+		record.Aliases.push_back(gone.Id);
+		delta.FileRemoves.emplace_back(kRock10);
+		world.Store.Commit(std::move(delta));
+		ASSERT_TRUE(world.View().Find(gone.Id)) << "the old id leads to the other one";
+		if (bHere)
+		{
+			world.Waiting.clear();
+			world.Outcomes.back() = { .State = AssetCommandState_E::Applied, .Text = "Done." };
+		}
+		world.Run(200u);
+		EXPECT_EQ(world.SelectedNames(), bHere ? Names_T { names[2] } : Names_T {});
+		EXPECT_FALSE(world.Says("elsewhere"));
+
+		// A link with the old id shows the asset that it leads to, and that stays selected.
+		world.WithHost([&] (const ui::AssetBrowserHost_H& Host) { world.Browser.Show({ gone.Id, {} }, Host); });
+		world.Run(200u);
+		EXPECT_EQ(world.SelectedNames(), (Names_T { names[0] }));
+		EXPECT_FALSE(world.Says("elsewhere"));
+	}
+}
+
 // Only what this deletion takes away leaves the selection to its neighbour. What was refused, or given up in its dialog, may
 // go much later, by somebody else's hand.
 TEST(AssetBrowserTest, ADeletionThatDoesNotHappenSelectsNothingLater)

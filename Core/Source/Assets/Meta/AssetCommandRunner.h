@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <span>
 #include <utility>
@@ -122,9 +123,12 @@ struct PlanChoice_D
  */
 struct AssetCommandPlan_D
 {
-	std::vector<SDiagnostic> Refusals;     // not empty: it cannot be done, and Submit refuses with them
-	std::vector<AssetUse_D> Uses;          // who uses what the command touches
-	std::vector<FString> LeftBehind;       // mount paths: used by path by what moves or is copied, and not coming along
+	std::vector<SDiagnostic> Refusals;   // not empty: it cannot be done, and Submit refuses with them
+	std::vector<AssetUse_D> Uses;        // who uses what the command touches
+	std::vector<FString> LeftBehind;     // mount paths: used by path by what moves or is copied, and not coming along
+	// Those of LeftBehind whose name another file has where it is looked for then, with that file's mount path: it is used. It is
+	// there already, or goes there by the same command.
+	std::map<FString, FString> Instead;
 	std::vector<FString> GoAlong;          // where something breaks by that: what bMoveTogether would take along
 	FString WhyNotTogether;                // where something breaks by that: bMoveTogether would be refused, and why
 	std::vector<FString> DirtyDocuments;   // mount paths: open with unsaved changes, and to be saved first
@@ -141,6 +145,10 @@ struct AssetCommandPlan_D
 
 // What the Notes of a deletion say of the uses that find another asset then (AssetUse_D::LeadsTo): a sentence for each asset.
 [[nodiscard]] FRT_CORE_API std::vector<FString> DescribeLedgerLeads (std::span<const AssetUse_D> Uses);
+
+// "uses the 'Rock.png' that is there already", or "that goes there too", of what is copied or moved without Path, one of
+// LeftBehind; empty: no file is.
+[[nodiscard]] FRT_CORE_API FString DescribeInstead (const AssetCommandPlan_D& Plan, const FString& Path);
 
 
 enum class AssetCommandState_E : uint8
@@ -255,6 +263,16 @@ public:
 	// The same, but only when that entry is the command of Ticket; 0: another one came after it, or it is not there.
 	uint64 UndoIfLast (uint64 Ticket);
 	uint64 Redo ();
+	/**
+	 * For a host that closes and waits no longer than it has to: what has not begun to write is dropped, each command with the
+	 * reason, and its documents are unsaved again. The operation that writes goes on, and so does a command that has done one
+	 * part and not the next. The host goes on pumping while IsWriting: Quiesce would wait for it without a frame.
+	 */
+	void DropWaiting ();
+	// Whether an operation is changing files. Not one that waits for the version control system, for as long as that takes:
+	// Quiesce ends that wait, and the next start goes on with the operation. That one counts as waiting which gets no further
+	// for a second in which the system changes files in a repository that it writes to.
+	[[nodiscard]] bool IsWriting ();
 	/**
 	 * Before the registry, the worker pool and the providers go: drops the commands that wait (NotApplied), waits for the
 	 * one that runs and takes nothing more. The destructor calls it.

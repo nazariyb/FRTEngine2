@@ -200,8 +200,15 @@ void PrintPlan (const CCommandletContext& Context, const assets::AssetCommandPla
 	}
 	for (const FString& path : Plan.LeftBehind)
 	{
-		Context.Print(FString::Format("  {:<18} {}", "left behind", ToDisplayText(path)));
-		Context.PrintJson(CJsonObject().AddString("kind", "left").AddString("path", path));
+		const FString instead = assets::DescribeInstead(Plan, path);
+		Context.Print(FString::Format(
+			"  {:<18} {}{}", "left behind", ToDisplayText(path),
+			instead.IsEmpty() ? FString() : FString::Format("  ({})", instead)));
+		const auto there = Plan.Instead.find(path);
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "left")
+			.AddString("path", path)
+			.AddString("instead", there != Plan.Instead.end() ? there->second : FString()));
 	}
 	for (const assets::PlanChoice_D& choice : Plan.Choices)
 	{

@@ -17,6 +17,8 @@
 
 #if FRT_WITH_DEV_TOOLS
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <fcntl.h>
 #include <filesystem>
 #include <functional>
@@ -27,6 +29,7 @@
 #include <set>
 #include <share.h>
 #include <sys/stat.h>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -42,6 +45,7 @@
 #include "Assets/Registry/RegistryView.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
+#include "Platform/Timestamp.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -343,6 +347,69 @@ TEST(ReferenceCommandsTest, AVerbThatDidAPartSaysOnlyWhatIsDone)
 			{ MakeItem(IdOf(kGuidA), {}, kOldGuid), MakeItem(IdOf(kGuidB), {}, kOlderGuid) }),
 		AssetCommandState_E::NotApplied);
 	EXPECT_TRUE(outcome.Text.EndsWith(". A part of it is done ('Нова.png.meta')")) << outcome.Text.CStr();
+}
+
+// A host that closes drops what waits. A command that goes on with its rest, after somebody saved one of its files, is none of
+// that, nor an undo between two of its operations: half of either would stay for good, and no history would take it back.
+// (Fails when all that the queue holds is dropped, whatever is done already.)
+TEST(ReferenceCommandsTest, WhatIsHalfDoneIsNotDroppedWhenTheHostCloses)
+{
+	ReferenceWorld_T world("Закриття");
+	world.WritePng("Арт/Стара.png", kGuidB, 10u);
+	world.WritePng("Арт/Нова.png", kGuidA, 90u);
+	world.WriteGun("Зброя/Лук.frt", kGuidC, FString::Format("Icon: {}\n", RefTo(kGuidB)));
+	world.WriteGun("Зброя/Меч.frt", kGuidE, FString::Format("Icon: {}\n", RefTo(kGuidB)));
+	world.Open();
+	const SAssetCommand replace = MakeReplace(IdOf(kGuidB), IdOf(kGuidA));
+	FString later;
+	for (const SAssetOpStep& step : world.Plan(replace).Op.Steps)
+	{
+		later = step.Kind == EAssetOpStep::WriteFile
+			? FString(step.Path.View().RightChop(FStringView("/Project/").Len()))
+			: later;
+	}
+	const Files_T before = world.Capture();
+	std::atomic<bool> bBegun = false;
+	// The host goes on with its frames, and drops what waits once the first operation writes.
+	const auto close = [&world, &bBegun]
+	{
+		const uint64 deadline = platform::MakeDeadline(60.0);
+		while (!bBegun || world.Commands->IsWriting())
+		{
+			ASSERT_LT(platform::ReadTimestamp(), deadline);
+			(void)world.Pool.PumpCompletions();
+			world.Registry->Pump();
+			world.Commands->Pump();
+			if (bBegun)
+			{
+				world.Commands->DropWaiting();
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	};
+	world.Vcs.SetDuringNextCheckOut([&]
+	{
+		SaveMore(world, later);
+		bBegun = true;
+	});
+	const uint64 replaced = world.Commands->Submit(replace);
+	const uint64 waits = world.Commands->Submit(MakeConsolidate(kGuidB, kGuidA));
+	close();
+	EXPECT_EQ(world.Commands->GetOutcome(replaced).State, AssetCommandState_E::Applied);
+	for (const char* gun : { "Зброя/Лук.frt", "Зброя/Меч.frt" })
+	{
+		EXPECT_TRUE(world.Read(gun).Contains(kGuidA)) << world.Read(gun).CStr();
+	}
+	EXPECT_EQ(world.Commands->GetOutcome(waits).State, AssetCommandState_E::Refused);
+	EXPECT_TRUE(world.Commands->GetOutcome(waits).Text.EndsWith(": the project is closing"))
+		<< world.Commands->GetOutcome(waits).Text.CStr();
+
+	bBegun = false;
+	world.Vcs.SetDuringNextCheckOut([&bBegun] { bBegun = true; });
+	const uint64 undone = world.Commands->Undo();
+	close();
+	EXPECT_EQ(world.Commands->GetOutcome(undone).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.ChangesSince(before), FString::Format("changed {}", later));
 }
 
 // ---------------- What is open and not saved ----------------

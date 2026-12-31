@@ -228,6 +228,74 @@ TEST_F(AssetCommandletsTest_T, DuplicateTakesAlongWhatAModelNamesByItsPath)
 	EXPECT_EQ(ReadContent().size(), after.size());
 }
 
+// Where another file has the name already at the new place, the model uses that one from then on: whoever leaves the partner
+// behind hears it, from both verbs and from every line of --json. (Fails when "left behind" is all that is said.)
+TEST_F(AssetCommandletsTest_T, WhatStaysBehindNamesTheFileThatIsUsedInItsPlace)
+{
+	Tree->WriteProjectContent("Дані/Качка.gltf", R"({"asset":{"version":"2.0"},"images":[{"uri":"Барви/Перо.png"}]})");
+	Tree->WriteProjectContent("Дані/Качка.gltf.meta", "FormatVersion: 1\nGuid: 7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061\n");
+	Tree->WriteProjectContent("Дані/Барви/Перо.png", "перо");
+	Tree->WriteProjectContent("Дані/Барви/Перо.png.meta", "FormatVersion: 1\nGuid: 8f3b405c6d7e4f809b1c2d3e4f506172\n");
+	Tree->WriteProjectContent("Став/Барви/Перо.png", "чуже");
+	Tree->WriteProjectContent("Став/Барви/Перо.png.meta", "FormatVersion: 1\nGuid: 9f4b405c6d7e4f809b1c2d3e4f506183\n");
+	const std::vector<std::vector<FString>> commands = {
+		{ "duplicate", "/Project/Дані/Качка.gltf", "--to=/Project/Став/" },
+		{ "move", "/Project/Дані/Качка.gltf", "/Project/Став/" }
+	};
+	for (const std::vector<FString>& command : commands)
+	{
+		SCOPED_TRACE(command[0].CStr());
+		std::vector<FString> arguments = command;
+		arguments.push_back("--dry-run");
+		const test::SProcessResult asked = Run(arguments);
+		EXPECT_EQ(asked.ExitCode, 0) << asked.Output.CStr() << asked.Errors.CStr();
+		EXPECT_TRUE(asked.Output.Contains(
+			"left behind        /Project/Дані/Барви/Перо.png  (uses the 'Перо.png' that is there already)"))
+			<< asked.Output.CStr();
+		arguments.push_back("--json");
+		const test::SProcessResult json = Run(arguments);
+		EXPECT_TRUE(json.Output.Contains(
+			R"("kind":"left","path":"/Project/Дані/Барви/Перо.png","instead":"/Project/Став/Барви/Перо.png")"))
+			<< json.Output.CStr();
+		arguments[arguments.size() - 3u] = command[0] == "move" ? "/Project/Ліс/" : "--to=/Project/Ліс/";
+		const test::SProcessResult elsewhere = Run(arguments);
+		EXPECT_TRUE(elsewhere.Output.Contains(R"("path":"/Project/Дані/Барви/Перо.png","instead":"")"))
+			<< elsewhere.Output.CStr();
+	}
+}
+
+// Whoever put the picture somewhere else puts it back, with --together or without: it goes where the model looks for it, and
+// nothing else moves. (Fails when the model comes along: its folder was built into itself, and the model had lost its picture.)
+TEST_F(AssetCommandletsTest_T, APictureGoesBackBesideItsModel)
+{
+	Tree->WriteProjectContent("Дані/Качка.gltf", R"({"asset":{"version":"2.0"},"images":[{"uri":"Барви/Перо.png"}]})");
+	Tree->WriteProjectContent("Дані/Качка.gltf.meta", "FormatVersion: 1\nGuid: 7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061\n");
+	Tree->WriteProjectContent("Дані/Барви/Перо.png", "перо");
+	Tree->WriteProjectContent("Дані/Барви/Перо.png.meta", "FormatVersion: 1\nGuid: 8f3b405c6d7e4f809b1c2d3e4f506172\n");
+	const std::map<FString, FString> before = ReadContent();
+	for (const bool bTogether : { false, true })
+	{
+		SCOPED_TRACE(bTogether);
+		const test::SProcessResult away = Run({ "move", "/Project/Дані/Барви/Перо.png", "/Project/Склад/" });
+		ASSERT_EQ(away.ExitCode, 0) << away.Output.CStr() << away.Errors.CStr();
+		std::vector<FString> back = { "move", "/Project/Склад/Перо.png", "/Project/Дані/Барви/" };
+		if (bTogether)
+		{
+			back.push_back("--together");
+		}
+		const test::SProcessResult moved = Run(back);
+		EXPECT_EQ(moved.ExitCode, 0) << moved.Output.CStr() << moved.Errors.CStr();
+		EXPECT_FALSE(moved.Output.Contains("used by")) << moved.Output.CStr();
+		const std::map<FString, FString> after = ReadContent();
+		EXPECT_EQ(after.size(), before.size());
+		for (const auto& [path, text] : before)
+		{
+			ASSERT_TRUE(after.contains(path)) << path.CStr();
+			EXPECT_TRUE(after.at(path) == text || path == "Дані/Барви/Перо.png.meta") << path.CStr();
+		}
+	}
+}
+
 // A picture is moved and that is not committed; then a commit comes in which somebody changed its meta, and git writes that meta
 // again at the old place. The picture keeps its GUID, and with it all that refers to it. (Fails when what is committed decides:
 // the picture gets another GUID, and the material points at nothing.)

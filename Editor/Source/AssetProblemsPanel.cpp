@@ -4,6 +4,7 @@
 #include <ctime>
 
 #include "imgui.h"
+#include "imgui_internal.h"   // a text cut with an ellipsis
 
 #include "CommandLine.h"
 #include "EditorCommands.h"
@@ -49,6 +50,8 @@ constexpr size_t kMaxOpenCauseFiles = 20u;
 constexpr double kWatchCooksSeconds = 2.0;
 // The one tool whose program can be chosen here.
 constexpr const char* kBlender = "Blender";
+constexpr const char* kGoTo = "Go to";
+constexpr const char* kFixing = "fixing...";   // in place of the buttons of a line whose fix is under way
 
 [[nodiscard]] const ui::AssetGlyph_D& GetSeverityGlyph (ESeverity Severity) noexcept
 {
@@ -170,6 +173,12 @@ void PushId (FStringView Text)
 	ImGui::PushID(Text.GetData(), Text.GetData() + Text.Len());
 }
 
+// It is only the path of the file: the header says what they have in common.
+[[nodiscard]] bool IsPathOnly (const assets::SProblemEntry& Entry) noexcept
+{
+	return Entry.Origin != assets::ProblemOrigin_E::Operation && !Entry.Cause.IsEmpty();
+}
+
 // The entry's line under its group's header.
 [[nodiscard]] FString MakeLineText (const assets::SProblemEntry& Entry)
 {
@@ -179,9 +188,9 @@ void PushId (FStringView Text)
 	{
 		return FString(text.View().SplitFirst(". ").Left);   // it is the short one, and the tooltip has them all
 	}
-	if (!Entry.Cause.IsEmpty())
+	if (IsPathOnly(Entry))
 	{
-		return unicode::ToDisplayText(Entry.Asset);   // the header says what they have in common
+		return unicode::ToDisplayText(Entry.Asset);
 	}
 	if (IsOfTextFile(Entry))
 	{
@@ -224,6 +233,40 @@ void DrawColored (FStringView Text, const ImVec4& Color)
 	return GetTextWidth(Text) + style.FramePadding.x * 2.0f + style.ItemSpacing.x;
 }
 
+// The piece of a text that can still be read, beside buttons: about twelve letters.
+[[nodiscard]] float GetLeastTextWidth ()
+{
+	return ImGui::GetFontSize() * 6.0f;
+}
+
+// Text in at most Width pixels: its end gives way.
+void DrawTextStart (const FString& Text, float Width)
+{
+	const ImVec2 size = ImGui::CalcTextSize(Text.CStr());
+	if (size.x <= Width)
+	{
+		ui::TextUnformatted(Text);
+		return;
+	}
+	const ImVec2 min = ImGui::GetCursorScreenPos();
+	const ImVec2 max(min.x + std::max(Width, 1.0f), min.y + size.y);
+	ImGui::Dummy(ImVec2(max.x - min.x, size.y));
+	ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), min, max, max.x, Text.CStr(), nullptr, &size);
+}
+
+// Text, whole in its tooltip where it is cut, and then, on the same line or under it, a button that goes whole.
+void DrawTextBeforeButton (FStringView Text, FStringView Button)
+{
+	const float button = GetButtonWidth(Button);
+	const float room = ImGui::GetContentRegionAvail().x;
+	const ButtonLines_D placed = PlaceButtons({ &button, 1u }, GetTextWidth(Text), GetLeastTextWidth(), room, room);
+	ui::DrawTextCut(Text, std::max(placed.TextWidth, 1.0f));
+	if (placed.Count == 0u)
+	{
+		ImGui::SameLine();
+	}
+}
+
 // On the same line where Width pixels are left on it, else on the next one.
 void ContinueLine (float Width)
 {
@@ -238,6 +281,51 @@ void ContinueLine (float Width)
 {
 	const bool bNamed = Fix.Kind != assets::EProblemFixKind::Copy || Fix.Label.StartsWith("Copy");
 	return bNamed ? Fix.Label : FString::Format("Copy: {}", Fix.Label);
+}
+
+// The label of a button that may take Width pixels: a file's name in it may be longer than that, and gives way in its middle. It
+// stays the same button, whatever is left of the label.
+[[nodiscard]] FString CutButtonText (const FString& Text, float Width)
+{
+	const float beside = GetButtonWidth(Text) - GetTextWidth(Text);
+	return GetTextWidth(Text) + beside <= Width
+		? Text
+		: FString::Format("{}###{}", ui::CutText(Text, std::max(Width - beside, 1.0f), 1u).front(), Text);
+}
+
+[[nodiscard]] bool IsFixing (const assets::ProblemFixes_T& Fixes, const SDiagnostic& Problem)
+{
+	const assets::ProblemFix_D* const fix = Fixes.Find(Problem);
+	return fix != nullptr && fix->State == assets::ProblemFixState_E::Fixing;
+}
+
+// The header of a cause has the choice of the tool, and its entries the rest: one press repairs them all.
+[[nodiscard]] bool IsOfEntry (const assets::SProblemEntry& Entry, const assets::SProblemFixIt& Fix) noexcept
+{
+	return Entry.Cause.IsEmpty() || Fix.Kind != assets::EProblemFixKind::Locate;
+}
+
+[[nodiscard]] bool IsOfHeader (const assets::SProblemGroup& Group, const assets::SProblemFixIt& Fix) noexcept
+{
+	return !Group.Cause.IsEmpty() && Fix.Kind == assets::EProblemFixKind::Locate;
+}
+
+[[nodiscard]] bool HasGoTo (const assets::SProblemEntry& Entry) noexcept
+{
+	return Entry.Origin != assets::ProblemOrigin_E::Operation;   // that is about no asset
+}
+
+[[nodiscard]] FString GetHeaderText (const assets::SProblemGroup& Group)
+{
+	const FStringView leaf = GetLeaf(Group.Asset);
+	return unicode::ToDisplayText(!Group.Cause.IsEmpty() ? Group.Cause.View() : leaf.IsEmpty() ? Group.Asset : leaf);
+}
+
+[[nodiscard]] FString GetHeaderCount (const assets::SProblemGroup& Group)
+{
+	return Group.Cause.IsEmpty()
+		? FString::Format("{}", Group.Entries.size())
+		: FString::Format("{}{}", Group.Files, Group.Files == 1u ? " file" : " files");
 }
 
 [[nodiscard]] bool IsOpenAtFirst (const assets::SProblemGroup& Group) noexcept
@@ -577,15 +665,50 @@ bool CAssetProblemsPanel::IsOpen (const assets::SProblemGroup& Group) const
 	return told != Opened.end() ? told->second : IsOpenAtFirst(Group);
 }
 
+void CAssetProblemsPanel::AddButtonRows (const FString& Id, std::map<FString, uint32>& Kept)
+{
+	const auto known = ButtonRows.find(Id);
+	if (known == ButtonRows.end())
+	{
+		return;
+	}
+	SRow row = Rows.back();
+	for (row.Buttons = 1u; row.Buttons <= known->second; ++row.Buttons)
+	{
+		Rows.push_back(row);
+	}
+	Kept.insert(*known);
+}
+
+void CAssetProblemsPanel::SetButtonRows (const FString& Id, uint32 Count)
+{
+	const auto known = ButtonRows.find(Id);
+	if (Count == (known != ButtonRows.end() ? known->second : 0u))
+	{
+		return;
+	}
+	bRowsDirty = true;
+	if (Count == 0u)
+	{
+		ButtonRows.erase(known);
+	}
+	else
+	{
+		ButtonRows.insert_or_assign(Id, Count);
+	}
+}
+
 void CAssetProblemsPanel::RebuildRows ()
 {
 	bRowsDirty = false;
 	Rows.clear();
+	std::map<FString, uint32> buttonRows;   // what is not in Rows any more goes
 	const int32 was = std::exchange(CurrentRow, -1);
 	for (uint32 g = 0u; g < Groups.size(); ++g)
 	{
 		const assets::SProblemGroup& group = Groups[g];
 		Rows.push_back({ g, -1 });
+		AddButtonRows(GetGroupName(group), buttonRows);
 		if (!IsOpen(group))
 		{
 			continue;
@@ -597,6 +720,10 @@ void CAssetProblemsPanel::RebuildRows ()
 				CurrentRow = static_cast<int32>(Rows.size());
 			}
 			Rows.push_back({ g, static_cast<int32>(index) });
+			if (!ButtonRows.empty())
+			{
+				AddButtonRows(MakeLineId(GetLine(index)), buttonRows);
+			}
 			const assets::ProblemFix_D* const fix = Fixes.Find(GetLine(index).Problem);
 			if (fix != nullptr && fix->State != assets::ProblemFixState_E::Fixing)
 			{
@@ -604,6 +731,7 @@ void CAssetProblemsPanel::RebuildRows ()
 			}
 		}
 	}
+	ButtonRows = std::move(buttonRows);
 	RowsMoved = was >= 0 && CurrentRow >= 0 ? CurrentRow - was : 0;
 }
 
@@ -698,18 +826,19 @@ void CAssetProblemsPanel::DrawStatus ()
 	{
 		return;
 	}
-	const float button = bStatusIsError ? GetButtonWidth(ui::kClearText) : 0.0f;
-	const float width = ImGui::GetContentRegionAvail().x - button;
 	ImGui::PushStyleColor(ImGuiCol_Text, bStatusIsError ? ui::kErrorColor : ui::kInfoColor);
-	ui::DrawTextCut(Status, std::max(std::min(GetTextWidth(Status), width), ImGui::GetFontSize() * 8.0f));
-	ImGui::PopStyleColor();
 	if (bStatusIsError)
 	{
-		ImGui::SameLine();
-		if (ImGui::SmallButton(ui::kClearText))
-		{
-			Status.Clear();
-		}
+		DrawTextBeforeButton(Status, ui::kClearText);
+	}
+	else
+	{
+		ui::DrawTextCut(Status, std::max(ImGui::GetContentRegionAvail().x, 1.0f));
+	}
+	ImGui::PopStyleColor();
+	if (bStatusIsError && ImGui::SmallButton(ui::kClearText))
+	{
+		Status.Clear();
 	}
 }
 
@@ -886,16 +1015,19 @@ void CAssetProblemsPanel::DrawTools (const EditorContext_H& Context)
 	{
 		ImGui::PushID(tool.Tool.CStr());
 		const bool bSettable = tool.Tool == kBlender;
-		const float button = bSettable ? GetButtonWidth("Set location...") : 0.0f;
 		const FString text = unicode::ToDisplayText(tool.Text);
-		const float width = std::max(
-			std::min(GetTextWidth(text), ImGui::GetContentRegionAvail().x - button), ImGui::GetFontSize() * 8.0f);
 		ImGui::PushStyleColor(ImGuiCol_Text, tool.bAvailable ? ui::kInfoColor : ui::kWarningColor);
-		ui::DrawTextCut(text, width);
+		if (bSettable)
+		{
+			DrawTextBeforeButton(text, "Set location...");
+		}
+		else
+		{
+			ui::DrawTextCut(text, std::max(ImGui::GetContentRegionAvail().x, 1.0f));
+		}
 		ImGui::PopStyleColor();
 		if (bSettable)
 		{
-			ImGui::SameLine();
 			ImGui::BeginDisabled(ToolAnswer != nullptr);
 			if (ImGui::SmallButton("Set location..."))
 			{
@@ -947,7 +1079,13 @@ void CAssetProblemsPanel::DrawRows (const EditorContext_H& Context)
 		clipper.Begin(static_cast<int>(Rows.size()), rowHeight);
 		if (CurrentRow >= 0)
 		{
-			clipper.IncludeItemByIndex(CurrentRow);   // what is not drawn loses the keyboard
+			// What is not drawn loses the keyboard: the line, and its buttons under it.
+			int last = CurrentRow + 1;
+			while (static_cast<size_t>(last) < Rows.size() && Rows[static_cast<size_t>(last)].Buttons != 0u)
+			{
+				++last;
+			}
+			clipper.IncludeItemsByIndex(CurrentRow, last);
 		}
 		while (clipper.Step())
 		{
@@ -955,7 +1093,29 @@ void CAssetProblemsPanel::DrawRows (const EditorContext_H& Context)
 			{
 				++RowsDrawn;
 				const SRow row = Rows[static_cast<size_t>(i)];
-				if (row.Entry < 0)
+				if (row.Buttons != 0u)
+				{
+					// The ids are the same as behind the text.
+					PushId(
+						row.Entry < 0
+							? GetGroupName(Groups[row.Group])
+							: MakeLineId(GetLine(static_cast<uint32>(row.Entry))));
+					const ButtonLines_D placed = row.Entry < 0
+						? PlaceHeaderButtons(Context, Groups[row.Group])
+						: PlaceEntryButtons(Context, static_cast<uint32>(row.Entry));
+					ImGui::Dummy(
+						ImVec2(ImGui::GetTreeNodeToLabelSpacing() - ImGui::GetStyle().ItemSpacing.x, rowHeight * 0.5f));
+					if (row.Entry < 0)
+					{
+						DrawHeaderButtons(Context, Groups[row.Group], placed, row.Buttons);
+					}
+					else
+					{
+						DrawEntryButtons(Context, static_cast<uint32>(row.Entry), placed, row.Buttons);
+					}
+					ImGui::PopID();
+				}
+				else if (row.Entry < 0)
 				{
 					DrawHeader(Context, Groups[row.Group]);
 				}
@@ -987,6 +1147,8 @@ void CAssetProblemsPanel::DrawHeader (const EditorContext_H& Context, const asse
 	const bool bShown = IsOpen(Group);
 	PushId(name);
 	const ImVec2 start = ImGui::GetCursorScreenPos();
+	const ButtonLines_D placed = PlaceHeaderButtons(Context, Group);
+	SetButtonRows(name, placed.Count);
 	ImGui::SetNextItemOpen(bShown, ImGuiCond_Always);
 	const bool bNowOpen = ImGui::TreeNodeEx(
 		"##group",
@@ -1005,27 +1167,46 @@ void CAssetProblemsPanel::DrawHeader (const EditorContext_H& Context, const asse
 	ui::DrawOverItem([&]
 	{
 		ImGui::SetCursorScreenPos(ImVec2(start.x + ImGui::GetTreeNodeToLabelSpacing(), start.y));
-		const FStringView leaf = GetLeaf(Group.Asset);
-		ui::TextUnformatted(unicode::ToDisplayText(
-			!bOfAsset ? Group.Cause.View() : leaf.IsEmpty() ? Group.Asset : leaf));
+		DrawTextStart(GetHeaderText(Group), placed.TextWidth);
 		ImGui::SameLine(0.0f, ImGui::GetFontSize());
-		DrawColored(
-			FString::Format(
-				"{}{}", bOfAsset ? Group.Entries.size() : Group.Files,
-				bOfAsset ? "" : Group.Files == 1u ? " file" : " files"),
-			GetSeverityGlyph(Group.Worst).Color);
-		// One press repairs them all.
-		const std::vector<assets::SProblemFixIt>& fixIts = GetFixIts(Context, Group.Entries.front());
-		for (const assets::SProblemFixIt& fix : fixIts)
-		{
-			if (!bOfAsset && fix.Kind == assets::EProblemFixKind::Locate)
-			{
-				ImGui::SameLine();
-				DrawFixIt(Context, Group.Entries.front(), fix);
-			}
-		}
+		DrawColored(GetHeaderCount(Group), GetSeverityGlyph(Group.Worst).Color);
+		DrawHeaderButtons(Context, Group, placed, 0u);
 	});
 	ImGui::PopID();
+}
+
+ButtonLines_D CAssetProblemsPanel::PlaceHeaderButtons (
+	const EditorContext_H& Context,
+	const assets::SProblemGroup& Group)
+{
+	std::vector<float> buttons;
+	for (const assets::SProblemFixIt& fix : GetFixIts(Context, Group.Entries.front()))
+	{
+		if (IsOfHeader(Group, fix))
+		{
+			buttons.push_back(GetButtonWidth(GetButtonText(fix)));
+		}
+	}
+	const float ownRoom = ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing();
+	const float count = ImGui::GetFontSize() + GetTextWidth(GetHeaderCount(Group));
+	return PlaceButtons(buttons, GetTextWidth(GetHeaderText(Group)), GetLeastTextWidth(), ownRoom - count, ownRoom);
+}
+
+void CAssetProblemsPanel::DrawHeaderButtons (
+	const EditorContext_H& Context,
+	const assets::SProblemGroup& Group,
+	const ButtonLines_D& Placed,
+	uint32 Line)
+{
+	size_t next = 0u;
+	for (const assets::SProblemFixIt& fix : GetFixIts(Context, Group.Entries.front()))
+	{
+		if (IsOfHeader(Group, fix) && Placed.Lines[next++] == Line)
+		{
+			ImGui::SameLine();
+			DrawFixIt(Context, Group.Entries.front(), fix, Placed.ButtonWidth);
+		}
+	}
 }
 
 void CAssetProblemsPanel::DrawOutcome (const assets::ProblemFix_D& Fix)
@@ -1053,15 +1234,14 @@ void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Inde
 {
 	const assets::SProblemEntry& entry = GetLine(Index);
 	const SDiagnostic& problem = entry.Problem;
-	const ImGuiStyle& style = ImGui::GetStyle();
-	const float em = ImGui::GetFontSize();
-	PushId(MakeLineId(entry));
+	const FString id = MakeLineId(entry);
+	PushId(id);
 
-	const assets::ProblemFix_D* const fix = Fixes.Find(problem);
-	const bool bFixing = fix != nullptr && fix->State == assets::ProblemFixState_E::Fixing;
+	const bool bFixing = IsFixing(Fixes, problem);
 	const std::vector<assets::SProblemFixIt>& fixIts = GetFixIts(Context, Index);
 	const ImVec2 start = ImGui::GetCursorScreenPos();
-	const float available = ImGui::GetContentRegionAvail().x;
+	const ButtonLines_D placed = PlaceEntryButtons(Context, Index);
+	SetButtonRows(id, placed.Count);
 	if (ImGui::Selectable(
 		"##line", Current == static_cast<int32>(Index),
 		ImGuiSelectableFlags_AllowOverlap | ImGuiSelectableFlags_AllowDoubleClick))
@@ -1093,7 +1273,7 @@ void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Inde
 		{
 			CopyLine(entry);
 		}
-		// Its buttons too: a narrow panel has no room for them.
+		// Its buttons too.
 		bool bFirst = true;
 		for (const assets::SProblemFixIt& offered : fixIts)
 		{
@@ -1132,24 +1312,6 @@ void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Inde
 		ImGui::EndPopup();
 	}
 
-	// The header of a cause has the choice of the tool.
-	const auto isShown = [&] (const assets::SProblemFixIt& Fix)
-	{
-		return entry.Cause.IsEmpty() || Fix.Kind != assets::EProblemFixKind::Locate;
-	};
-	const bool bGoesTo = entry.Origin != assets::ProblemOrigin_E::Operation;   // it is about no asset
-	float buttons = bGoesTo ? GetButtonWidth("Go to") : 0.0f;
-	if (bFixing)
-	{
-		buttons += GetTextWidth("fixing...") + style.ItemSpacing.x;
-	}
-	else
-	{
-		for (const assets::SProblemFixIt& offered : fixIts)
-		{
-			buttons += isShown(offered) ? GetButtonWidth(GetButtonText(offered)) : 0.0f;
-		}
-	}
 	ui::DrawOverItem([&]
 	{
 		ImGui::SetCursorScreenPos(ImVec2(start.x + ImGui::GetTreeNodeToLabelSpacing(), start.y));
@@ -1161,46 +1323,104 @@ void CAssetProblemsPanel::DrawEntry (const EditorContext_H& Context, uint32 Inde
 			DrawColored(code, ui::kInfoColor);
 			ImGui::SameLine();
 		}
-		// The buttons follow the text while there is room for it, and it gives way to them, to a point.
-		const float used = ImGui::GetCursorScreenPos().x - start.x;
 		const FString text = MakeLineText(entry);
-		const float width = std::max(available - used - buttons, std::min(em * 12.0f, available - used));
-		ui::TextUnformatted(ui::CutText(text, std::max(width, em), 1u).front());
-		if (bFixing)
+		if (IsPathOnly(entry))
 		{
-			ImGui::SameLine();
-			DrawColored("fixing...", ui::kPendingColor);
+			ui::TextUnformatted(ui::CutText(text, std::max(placed.TextWidth, 1.0f), 1u).front());   // the name is its end
 		}
 		else
 		{
-			for (const assets::SProblemFixIt& offered : fixIts)
-			{
-				if (isShown(offered))
-				{
-					PushId(offered.Text);   // two files of one name have one label
-					ImGui::SameLine();
-					DrawFixIt(Context, Index, offered);
-					ImGui::PopID();
-				}
-			}
+			DrawTextStart(text, placed.TextWidth);
 		}
-		if (!bGoesTo)
-		{
-			return;
-		}
-		ImGui::SameLine();
-		if (ImGui::SmallButton("Go to"))
-		{
-			Current = static_cast<int32>(Index);
-			GoTo(Context, entry);
-		}
-		Tooltip(
-			IsOfTextFile(entry) ? "Opens the file" : "Shows the asset, at the field that it is about where it has one");
+		DrawEntryButtons(Context, Index, placed, 0u);
 	});
 	ImGui::PopID();
 }
 
-void CAssetProblemsPanel::DrawFixIt (const EditorContext_H& Context, uint32 Index, const assets::SProblemFixIt& Fix)
+ButtonLines_D CAssetProblemsPanel::PlaceEntryButtons (const EditorContext_H& Context, uint32 Index)
+{
+	const assets::SProblemEntry& entry = GetLine(Index);
+	std::vector<float> buttons;
+	for (const assets::SProblemFixIt& offered : GetFixIts(Context, Index))
+	{
+		if (IsOfEntry(entry, offered))
+		{
+			buttons.push_back(GetButtonWidth(GetButtonText(offered)));
+		}
+	}
+	const float gap = ImGui::GetStyle().ItemSpacing.x;
+	if (IsFixing(Fixes, entry.Problem))
+	{
+		// It stands where the first of them stood, and the others keep their room: no line moves by a press.
+		buttons.resize(std::max<size_t>(buttons.size(), 1u));
+		buttons.front() = std::max(buttons.front(), GetTextWidth(kFixing) + gap);
+	}
+	if (HasGoTo(entry))
+	{
+		buttons.push_back(GetButtonWidth(kGoTo));
+	}
+	const float ownRoom = ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing();
+	const FString code = FormatDiagnosticCode(entry.Problem.Code);
+	const float used = GetTextWidth(GetSeverityGlyph(entry.Problem.Severity).Text) + gap
+		+ (code.IsEmpty() ? 0.0f : GetTextWidth(code) + gap);
+	return PlaceButtons(buttons, GetTextWidth(MakeLineText(entry)), GetLeastTextWidth(), ownRoom - used, ownRoom);
+}
+
+void CAssetProblemsPanel::DrawEntryButtons (
+	const EditorContext_H& Context,
+	uint32 Index,
+	const ButtonLines_D& Placed,
+	uint32 Line)
+{
+	const assets::SProblemEntry& entry = GetLine(Index);
+	size_t next = 0u;
+	// Whether the next button stands on Line: the cursor is where it goes, then.
+	const auto isHere = [&]
+	{
+		const bool bHere = Placed.Lines[next++] == Line;
+		if (bHere)
+		{
+			ImGui::SameLine();
+		}
+		return bHere;
+	};
+	if (IsFixing(Fixes, entry.Problem))
+	{
+		if (isHere())
+		{
+			DrawColored(kFixing, ui::kPendingColor);
+		}
+		next = Placed.Lines.size() - (HasGoTo(entry) ? 1u : 0u);
+	}
+	else
+	{
+		for (const assets::SProblemFixIt& offered : GetFixIts(Context, Index))
+		{
+			if (IsOfEntry(entry, offered) && isHere())
+			{
+				PushId(offered.Text);   // two files of one name have one label
+				DrawFixIt(Context, Index, offered, Placed.ButtonWidth);
+				ImGui::PopID();
+			}
+		}
+	}
+	if (!HasGoTo(entry) || !isHere())
+	{
+		return;
+	}
+	if (ImGui::SmallButton(kGoTo))
+	{
+		Current = static_cast<int32>(Index);
+		GoTo(Context, entry);
+	}
+	Tooltip(IsOfTextFile(entry) ? "Opens the file" : "Shows the asset, at the field that it is about where it has one");
+}
+
+void CAssetProblemsPanel::DrawFixIt (
+	const EditorContext_H& Context,
+	uint32 Index,
+	const assets::SProblemFixIt& Fix,
+	float Width)
 {
 	if (Fix.Kind == assets::EProblemFixKind::Note)
 	{
@@ -1209,7 +1429,7 @@ void CAssetProblemsPanel::DrawFixIt (const EditorContext_H& Context, uint32 Inde
 		return;
 	}
 	ImGui::BeginDisabled(!IsEnabled(Context, Fix));
-	const bool bPressed = ImGui::SmallButton(GetButtonText(Fix).CStr());
+	const bool bPressed = ImGui::SmallButton(CutButtonText(GetButtonText(Fix), Width).CStr());
 	ImGui::EndDisabled();
 	DrawFixItTooltip(Fix);
 	if (bPressed)

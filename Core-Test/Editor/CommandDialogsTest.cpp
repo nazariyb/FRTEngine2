@@ -572,6 +572,14 @@ TEST(CommandDialogsTest, ReferencesAreReplacedInTheTickedFiles)
 		}))
 		<< "one reason is said once";
 	EXPECT_EQ(world.Show(command, {}).Buttons[0].Refusal, "Nothing refers to it") << "whatever is picked";
+
+	// A document that cannot be read may refer to it, and the dialog says no more than it knows.
+	AssetCommandPlan_D unread;
+	unread.Notes = { "1 document cannot be read, so what it uses is not known: Chimney.frt" };
+	const EditorDialog_D unknown = world.Show(command, unread);
+	EXPECT_EQ(unknown.Text, "Nothing that can be read uses it.");
+	EXPECT_EQ(unknown.Buttons[0].Refusal, "Nothing that can be read uses it");
+	EXPECT_EQ(unknown.Notes, unread.Notes);
 }
 
 TEST(CommandDialogsTest, TheDialogsOfAModelWriteTheirLinesIntoTheItems)
@@ -1352,6 +1360,17 @@ TEST(CommandDialogsTest, ACopyThatLeavesFilesBehindAsksAsAMoveDoes)
 	EXPECT_EQ(ButtonsOf(dialog), (Names_T { "Copy together", "Copy anyway", "Cancel" }));
 	EXPECT_TRUE(MakeAnsweredCommand(copy, dialog, 0u)->Options.bMoveTogether);
 	EXPECT_EQ(MakeAnsweredCommand(copy, dialog, 1u), copy);
+
+	// Another file has the name of one of them there already.
+	plan.Instead = { { "/Project/Models/Лак.png", "/Project/Data/Лак.png" } };
+	const Names_T paths = {
+		"/Project/Models/Кора.png", "/Project/Models/Лак.png | uses the 'Лак.png' that is there already"
+	};
+	EXPECT_EQ(LinesOf(world.Show(copy, plan).Lists.at(0u)), paths);
+	SAssetCommand taken = world.Make(Move, { "/Project/Models/Crate.gltf" });
+	taken.Items[0].To = copy.Items[0].To;
+	EXPECT_EQ(LinesOf(world.Show(taken, plan).Lists.at(0u)), paths);
+	plan.Instead.clear();
 
 	// What can only be refused is not offered.
 	AssetCommandPlan_D nowhere = plan;

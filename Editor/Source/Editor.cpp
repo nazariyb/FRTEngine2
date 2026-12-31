@@ -980,7 +980,7 @@ void CEditor::DrawToolbar ()
 	toolbar.PauseShortcut = Input.GetShortcutText(EEditorCommand::TogglePause);
 	toolbar.StepShortcut = Input.GetShortcutText(EEditorCommand::Step);
 	assets::AssetCommands_T* const commands = Engine.GetAssetStage()->GetAssetCommands();
-	CommandLine.Update(commands, Closing.IsFinishing(), ImGui::GetTime());
+	CommandLine.Update(commands, Closing.IsFinishing(), ImGui::GetTime(), Closing.IsClosingNow());
 	const auto drawLine = [this, commands] (float Width) { CommandLine.Draw(commands, Width); };
 	if (const std::optional<EEditorCommand> command = DrawMainToolbar(toolbar, drawLine))
 	{

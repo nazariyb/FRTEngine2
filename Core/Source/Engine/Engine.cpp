@@ -280,6 +280,7 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 			stage.ProjectSalt = FString(paths::GetProject().GetAssetSalt());
 		}
 		stage.bAssetWriter = Desc.bAssetWriter;
+		stage.OnFinishingAssetOp = Desc.OnFinishingAssetOp;
 		AssetStage = std::make_unique<CAssetStage>();
 		const bool bStageStarted = AssetStage->StartUp(stage);
 		MigrationNotice = AssetStage->GetMigrationNotice();

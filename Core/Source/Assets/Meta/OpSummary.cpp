@@ -245,6 +245,22 @@ FString DescribeOpAsCommand (const SAssetOp& Op)
 		files);
 }
 
+FString DescribeFinishing (const SAssetOp& Op, const SOpJournalContents& Journal)
+{
+	const OpSummary_D summary = Summarize(Op);
+	size_t done = summary.Files;
+	if (Journal.Unfinished.has_value() && Journal.Unfinished->Op.Id == Op.Id)
+	{
+		done = 0u;
+		for (size_t step = 0u; step < std::min(Op.Steps.size(), Journal.Done.size()); ++step)
+		{
+			done += Journal.Done[step] && IsCounted(summary.Kind, Op.Steps[step].Kind) ? 1u : 0u;
+		}
+	}
+	return FString::Format(
+		"Finishing what was interrupted: {}, {} of {}", DescribeOpAsCommand(Op), done, summary.Files);
+}
+
 FString DescribeWaitingOp (const SAssetOp& Op, FStringView Why)
 {
 	return FString::Format("{} is not finished: {}. {}{}", DescribeOpAtStart(Op), Why, GetStashAdvice(Why), kWaysOn);

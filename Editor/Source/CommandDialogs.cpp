@@ -294,6 +294,14 @@ constexpr auto kPathUse = [] (const AssetUse_D& Use) { return kFileUse(Use) || U
 	return list;
 }
 
+// Of an asset that no known reference is to: a document that cannot be read may have one.
+[[nodiscard]] FString DescribeNoUsers (const AssetCommandPlan_D& Plan)
+{
+	return std::ranges::any_of(Plan.Notes, assets::IsAboutUnreadDocuments)
+		? "Nothing that can be read uses it"
+		: "Nothing refers to it";
+}
+
 [[nodiscard]] DialogList_D ListPaths (FString Text, const std::vector<FString>& Paths)
 {
 	DialogList_D list;
@@ -301,6 +309,16 @@ constexpr auto kPathUse = [] (const AssetUse_D& Use) { return kFileUse(Use) || U
 	for (const FString& path : Paths)
 	{
 		list.Lines.push_back({ path, {} });
+	}
+	return list;
+}
+
+[[nodiscard]] DialogList_D ListLeftBehind (const AssetCommandPlan_D& Plan)
+{
+	DialogList_D list = ListPaths("These files are used by it and would stay behind:", Plan.LeftBehind);
+	for (size_t i = 0u; i < list.Lines.size(); ++i)
+	{
+		list.Lines[i].Where = assets::DescribeInstead(Plan, Plan.LeftBehind[i]);
 	}
 	return list;
 }
@@ -640,7 +658,7 @@ void MakeMoveDialog (
 	}
 	if (!Plan.LeftBehind.empty())
 	{
-		Dialog.Lists.push_back(ListPaths("These files are used by it and would stay behind:", Plan.LeftBehind));
+		Dialog.Lists.push_back(ListLeftBehind(Plan));
 	}
 	if (Dialog.Lists.empty())
 	{
@@ -744,7 +762,7 @@ void MakeDuplicateDialog (
 	Dialog.Buttons = { { "Duplicate" }, { kCancel } };
 	if (!Plan.LeftBehind.empty())
 	{
-		Dialog.Lists.push_back(ListPaths("These files are used by it and would stay behind:", Plan.LeftBehind));
+		Dialog.Lists.push_back(ListLeftBehind(Plan));
 		AddTogether(Plan, kCopyTogether, "Copy anyway", Dialog);
 	}
 }
@@ -781,7 +799,7 @@ void MakeReplaceDialog (
 		reason->second.Append(reason->second.IsEmpty() ? "" : ", ").Append(GetLeaf(choice.Subject));
 	}
 	Dialog.Text = Plan.Choices.empty()
-		? FString(Plan.Refusals.empty() ? "Nothing refers to it." : "")
+		? FString(Plan.Refusals.empty() ? DescribeNoUsers(Plan) + "." : "")
 		: FString::Format("in {}{}", Count(Dialog.Lines.size(), "file"), Dialog.Lines.empty() ? "." : ":");
 	Dialog.bTicks = true;
 	for (const auto& [reason, names] : fixed)
@@ -1091,7 +1109,7 @@ void UpdateCommandDialog (const SAssetCommand& Command, const AssetCommandPlan_D
 		case AssetCommandKind_E::RenameRow: second = GetRewriteRefusal(Plan); break;
 		case AssetCommandKind_E::ReplaceReferences:
 			missing = !Plan.Refusals.empty() || !Dialog.Lines.empty() ? pickRefusal
-				: Plan.Choices.empty() ? FString("Nothing refers to it")
+				: Plan.Choices.empty() ? DescribeNoUsers(Plan)
 				: FString("None of them can be changed");
 			refusal = bAnyTick ? "" : "No file is ticked";
 			break;

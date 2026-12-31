@@ -1,11 +1,13 @@
 #include "Assets/Meta/ProblemList.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <tuple>
 #include <utility>
 
@@ -26,6 +28,7 @@
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/Migrations.h"
+#include "Assets/Meta/OpJournal.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/QueryEngine.h"
@@ -1349,6 +1352,13 @@ SValidateOptions MakeProblemListOptions (
 				options.Providers.emplace_back(mount.Id, provider);
 			}
 		}
+		for (const UnfinishedOp_D& op : repairs->GetUnfinishedOps())
+		{
+			if (const SMount* const mount = options.Mounts->Find(op.Mount); mount != nullptr)
+			{
+				options.WaitingRoots.push_back(mount->OwnerRoot);
+			}
+		}
 	}
 #if FRT_WITH_DEV_TOOLS
 	if (CodeUses != nullptr)
@@ -1408,6 +1418,31 @@ uint64 FindMigrationsState (const CMountTable& Mounts)
 	return hash::Xxh3_64(text);
 }
 
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+// Both ends of what the operations that wait in the journals of Roots move, and the paths of what else they do.
+[[nodiscard]] std::set<FString> FindPathsOfWaiting (std::span<const std::filesystem::path> Roots)
+{
+	std::set<FString> paths;
+	for (const std::filesystem::path& root : Roots)
+	{
+		SOpJournalContents journal;
+		if (!ReadOpJournal(GetOpJournalPath(root), journal) || !journal.Unfinished.has_value())
+		{
+			continue;   // its own line says why it cannot be read, or it is over by now
+		}
+		for (const SAssetOpStep& step : journal.Unfinished->Op.Steps)
+		{
+			paths.insert(step.Path);
+			paths.insert(step.ToPath);
+		}
+	}
+	return paths;
+}
+}
+#endif
+
 std::vector<SProblemEntry> ListAssetProblems (const CRegistryView& View, const SValidateOptions& Options)
 {
 	std::vector<SDiagnostic> problems;
@@ -1417,6 +1452,7 @@ std::vector<SProblemEntry> ListAssetProblems (const CRegistryView& View, const S
 	entries.reserve(problems.size());
 #if FRT_WITH_DEV_TOOLS
 	BrokenReferences_T references(View, Options.Mounts);
+	const std::set<FString> waiting = FindPathsOfWaiting(Options.WaitingRoots);
 #endif
 	for (SDiagnostic& problem : problems)
 	{
@@ -1427,6 +1463,10 @@ std::vector<SProblemEntry> ListAssetProblems (const CRegistryView& View, const S
 		if (entry.Problem.Code == Meta002 && Options.Mounts != nullptr)
 		{
 			entry.Moved = FindMovedOrphan(View, *Options.Mounts, entry.Problem.Subject);
+		}
+		if (entry.Problem.Code == Meta002 && waiting.contains(entry.Problem.Subject))
+		{
+			entry.Cause = "Metas of the unfinished operation: Retry clears them";
 		}
 #endif
 	}

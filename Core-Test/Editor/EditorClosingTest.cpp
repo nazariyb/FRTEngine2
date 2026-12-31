@@ -6,18 +6,24 @@
 //   question back with the reason beside its file and the ways out of it, and so does an edit that was made while it waited,
 //   also in a file whose changes were given up, but not one that waited already when they were;
 // - nobody to ask: it ends, and the log names what is lost;
-// - it waits for the command at work, unless it is told not to.
+// - it waits for the command at work. Told not to, it drops what has not begun, waits for the operation that is writing and for
+//   nothing else, and draws its frames meanwhile.
 #include <gtest/gtest.h>
 
 #include "BuildConfig.h"
 
 #if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <memory>
 #include <optional>
+#include <thread>
 
 #include "TestCommon.h"
 #include "Assets/Editing/OpenDocumentsTestUtils.h"
 #include "Log/LogCapture.h"
+#include "Platform/Timestamp.h"
 
 #include "EditorClosing.h"
 
@@ -90,10 +96,75 @@ public:
 		return ClosingKind_E::None;
 	}
 
+	// Frames beside an operation that goes on, until Done or for so long. None: it said nothing in that time.
+	template <typename TDone>
+	[[nodiscard]] ClosingKind_E RunBeside (double Seconds, TDone Done)
+	{
+		const uint64 deadline = platform::MakeDeadline(Seconds);
+		while (!Done() && platform::ReadTimestamp() < deadline)
+		{
+			(void)World.Pool.PumpCompletions();
+			World.Registry->Pump();
+			World.Commands->Pump();
+			(void)World.Documents.ApplyPending();
+			if (const ClosingKind_E kind = Closing.Update(World.Commands.get()); kind != ClosingKind_E::None)
+			{
+				return kind;
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		return ClosingKind_E::None;
+	}
+
+	[[nodiscard]] ClosingKind_E RunBeside (double Seconds)
+	{
+		return RunBeside(Seconds, [] { return false; });
+	}
+
 	test::documents::OpenDocuments_T World;
 	std::optional<Question_D> Question;
 	uint32 Asked = 0u;
 	editor::EditorClosing_T Closing;
+};
+
+
+// The next save stands still in the middle of its write until it is let go.
+class HeldWrite_T
+{
+public:
+	explicit HeldWrite_T (ClosingWorld_T& InWorld)
+		: World(InWorld)
+	{
+		World.World.Tree.Vcs.SetDuringNextCheckOut([held = Held]
+		{
+			held->bBegun.store(true);
+			while (!held->bReleased.load())
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+		});
+	}
+
+	~HeldWrite_T () { Release(); }
+
+	void WaitUntilItWrites ()
+	{
+		(void)World.RunBeside(60.0, [this] { return Held->bBegun.load(); });
+		ASSERT_TRUE(Held->bBegun.load());
+	}
+
+	void Release () { Held->bReleased.store(true); }
+
+private:
+	struct Held_T
+	{
+		std::atomic<bool> bBegun = false;
+		std::atomic<bool> bReleased = false;
+	};
+
+
+	ClosingWorld_T& World;
+	std::shared_ptr<Held_T> Held = std::make_shared<Held_T>();
 };
 }
 
@@ -346,12 +417,118 @@ TEST(EditorClosingTest, ItWaitsForTheCommandAtWorkUnlessItIsToldNotTo)
 	EXPECT_EQ(world.Run(), ClosingKind_E::None);
 	EXPECT_TRUE(world.Closing.IsFinishing());
 	world.Closing.CloseNow();
-	EXPECT_EQ(world.Run(1u), ClosingKind_E::Exit);
+	EXPECT_EQ(world.Run(1u), ClosingKind_E::Exit) << "nothing is written, so there is nothing to wait for";
 	EXPECT_FALSE(world.Closing.IsFinishing());
 
+	(void)world.World.Save({ 0u });
 	world.Closing.Request(ClosingKind_E::Exit, false);
 	EXPECT_EQ(world.Run(), ClosingKind_E::None) << "the next time it waits again";
 	world.World.bBusy = false;
 	EXPECT_EQ(world.Run(), ClosingKind_E::Exit);
+}
+
+// The end waits for the operation that writes in any case. Whoever waits there without a frame has a dead window, and Windows
+// offers to end the program in the middle of its write. (Fails when "Close now" ends the editor while an operation writes.)
+TEST(EditorClosingTest, CloseNowGoesOnWithItsFramesUntilTheOperationThatWritesHasEnded)
+{
+	ClosingWorld_T world("Зараз же");
+	world.World.SetDamage(0u, "24");
+	world.World.SetDamage(1u, "25");
+	HeldWrite_T held(world);
+	const uint64 written = world.World.Save({ 0u });
+	const uint64 waits = world.World.Save({ 1u });
+	held.WaitUntilItWrites();
+	world.Closing.Request(ClosingKind_E::Exit, false);
+	EXPECT_EQ(world.RunBeside(0.1), ClosingKind_E::None);
+	world.Closing.CloseNow();
+	EXPECT_EQ(world.RunBeside(0.5), ClosingKind_E::None);
+	EXPECT_TRUE(world.Closing.IsFinishing());
+	EXPECT_EQ(world.World.Commands->GetOutcome(written).State, AssetCommandState_E::Running);
+	EXPECT_EQ(world.World.Commands->GetStatus().Ticket, written) << "the line goes on telling of it";
+	const AssetCommandOutcome_D dropped = world.World.Commands->GetOutcome(waits);
+	EXPECT_EQ(dropped.State, AssetCommandState_E::Refused);
+	EXPECT_EQ(dropped.Text, "Not saved: Меч.frt: the project is closing");
+	EXPECT_TRUE(world.World.Get(1u).IsDirty() && !world.World.Get(1u).IsSaving());
+
+	held.Release();
+	EXPECT_EQ(world.RunBeside(60.0), ClosingKind_E::Exit);
+	EXPECT_EQ(world.World.GetDamageOnDisk(0u), "24");
+	EXPECT_EQ(world.World.GetDamageOnDisk(1u), "10") << "it had not begun";
+}
+
+// What was dropped is unsaved again, and is asked about at once; whoever cancels then goes on working.
+TEST(EditorClosingTest, WhatCloseNowDroppedIsAskedAboutAndCancelGoesOn)
+{
+	ClosingWorld_T world("Передумав");
+	world.World.SetDamage(0u, "24");
+	world.World.SetDamage(1u, "25");
+	HeldWrite_T held(world);
+	const uint64 written = world.World.Save({ 0u });
+	(void)world.World.Save({ 1u });
+	held.WaitUntilItWrites();
+	// Both have changes until they are written, and a person has said that these may be lost.
+	world.Closing.Request(ClosingKind_E::Exit, true);
+	(void)world.RunBeside(0.1);
+	ASSERT_TRUE(world.Question.has_value());
+	world.Press(kDiscard);
+	EXPECT_EQ(world.RunBeside(0.1), ClosingKind_E::None);
+	world.Closing.CloseNow();
+	EXPECT_EQ(world.RunBeside(0.1), ClosingKind_E::None);
+	(void)world.World.Commands->Submit(world.World.MakeEdit(world.World.Ids[1], "Damage", "26"));
+	(void)world.RunBeside(0.1);
+	ASSERT_TRUE(world.Question.has_value()) << "an edit after the answer";
+	world.Press(kCancel);
+	EXPECT_FALSE(world.Closing.IsFinishing());
+	held.Release();
+	EXPECT_EQ(world.World.Commands->WaitFor(written).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.World.Commands->WaitFor(world.World.Save({ 1u })).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.World.GetDamageOnDisk(1u), "26");
+	EXPECT_EQ(world.World.Commands->CountCommands(), 0u);
+}
+
+// An operation that waits for git keeps nobody: how long that takes is git's, and the next start goes on with it.
+TEST(EditorClosingTest, CloseNowDoesNotWaitForAnOperationThatGitHolds)
+{
+	ClosingWorld_T world("Поруч із git");
+	world.World.SetDamage(0u, "24");
+	HeldWrite_T held(world);
+	(void)world.World.Save({ 0u });
+	held.WaitUntilItWrites();
+	world.World.Tree.Vcs.SetBusy(true, true);
+	world.Closing.Request(ClosingKind_E::Exit, false);
+	EXPECT_EQ(world.RunBeside(0.1), ClosingKind_E::None);
+	world.Closing.CloseNow();
+	EXPECT_EQ(world.RunBeside(60.0), ClosingKind_E::Exit);
+	world.World.Tree.Vcs.SetBusy(false, false);
+}
+
+// One that counts no step for a while, since it looks at its files first or copies a large one, is not one that git holds: a
+// program that shows the state of a repository takes the lock for a moment, and a checkout in the engine's repository has
+// nothing to do with a project's file. (Fails when a lock in one frame, or one anywhere, is enough: the window is dead for the
+// rest of the write.)
+TEST(EditorClosingTest, CloseNowGoesOnWhenGitIsBusyForAMomentOrInAnotherRepository)
+{
+	test::CRecordingVcsProvider engine;
+	ClosingWorld_T world("Мить git");
+	world.World.Registry->GetRepairs()->SetProvider(EngineMountId, &engine);
+	world.World.SetDamage(0u, "24");
+	HeldWrite_T held(world);
+	(void)world.World.Save({ 0u });
+	held.WaitUntilItWrites();
+	world.Closing.Request(ClosingKind_E::Exit, false);
+	world.Closing.CloseNow();
+	EXPECT_EQ(world.RunBeside(1.5), ClosingKind_E::None) << "nothing is counted, and no git is there";
+
+	world.World.Tree.Vcs.SetBusy(true, true);
+	EXPECT_EQ(world.RunBeside(0.2), ClosingKind_E::None) << "for a moment";
+	world.World.Tree.Vcs.SetBusy(false, false);
+	engine.SetBusy(true, true);
+	EXPECT_EQ(world.RunBeside(1.5), ClosingKind_E::None) << "in the engine's repository";
+	engine.SetBusy(false, false);
+	EXPECT_TRUE(world.Closing.IsFinishing());
+
+	held.Release();
+	EXPECT_EQ(world.RunBeside(60.0), ClosingKind_E::Exit);
+	EXPECT_EQ(world.World.GetDamageOnDisk(0u), "24");
 }
 #endif

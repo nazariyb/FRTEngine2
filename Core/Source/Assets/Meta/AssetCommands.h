@@ -203,6 +203,7 @@ struct AssetCommandOptions_D
 	bool bEndsInteraction = false;   // Edit: the drag is over; without path and value it only ends it
 	bool bSaveDirty = false;         // the unsaved documents that the command touches are saved first
 	// Move: what uses the moved files by path, and what they use so, goes along. Duplicate: a copy of what they use so.
+	// Nothing does where nothing would be lost without it.
 	bool bMoveTogether = false;
 	bool bSkipUnwritable = false;      // ReplaceReferences: the referrers that cannot be rewritten stay as they are
 	bool bUpdateReferences = false;    // RenameRow: the referrers get the new key, instead of the row keeping its id
