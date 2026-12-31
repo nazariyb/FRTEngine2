@@ -1922,10 +1922,7 @@ std::vector<SProblemEntry> ListUnfinishedOperations (const CAssetRepairs& Repair
 		SProblemEntry& entry = entries.emplace_back();
 		entry.Problem.Severity = ESeverity::Error;
 		entry.Problem.Subject = op.Root;
-		entry.Problem.Message = op.Verb.IsEmpty()
-			? op.Why
-			: FString::Format(
-				"'{}' could not be finished, and nothing else is written until it is: {}", op.Verb, op.Why);
+		entry.Problem.Message = op.Why;
 		if (View != nullptr)
 		{
 			entry.Problem.Message += DescribeWaitingFiles(*View, op.Root == "/Engine");

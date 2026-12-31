@@ -434,11 +434,17 @@ int32 EndUnfinishedOperation (CCommandletContext& Context, bool bRetry)
 	}
 	if (unfinished.has_value())
 	{
-		platform::RemoveTree(assets::GetUndoFolder(Context.GetMountRoot(), unfinished->Op.Id));   // nobody undoes it
+		// Nobody undoes it.
+		if (FString stays; !assets::RemoveUndoFolder(
+			Context.GetMountRoot(), assets::GetUndoFolder(Context.GetMountRoot(), unfinished->Op.Id), &stays))
+		{
+			Context.Print("  " + stays);
+		}
 	}
-	for (const FString& why : report.Whys)
+	const std::vector<assets::LeftFile_D> stays = assets::ListLeft(report);
+	for (const assets::LeftFile_D& file : stays)
 	{
-		Context.Print("  " + why);
+		Context.Print("  " + file.Why);
 	}
 	if (!bRetry)
 	{
@@ -450,27 +456,36 @@ int32 EndUnfinishedOperation (CCommandletContext& Context, bool bRetry)
 		{
 			for (const FString& file : files)
 			{
-				Context.Print(FString::Format("  '{}' {}", unicode::ToDisplayText(file), state));
+				const bool bJoined = &files == &report.PutBack && std::ranges::contains(report.Joined, file);
+				Context.Print(FString::Format(
+					"  '{}' {}", unicode::ToDisplayText(file),
+					bJoined ? FStringView("was apart from its file, and was put beside it") : state));
 			}
 		}
+	}
+	if (report.Apart != 0u)
+	{
+		Context.Print(FString::Format("  {}", assets::DescribeApart(report.Apart)));
+	}
+	if (!report.Binned.empty())
+	{
+		Context.Print(FString::Format("  {}", assets::DescribeBinned(report.Binned.size())));
 	}
 	const FStringView outcome = bRetry ? "finished" : "abandoned";
 	Context.Print(
 		bRetry
-			? FString::Format(
-				"Finished {}{}{}", what, report.Whys.empty() ? "" : ": ",
-				report.Whys.empty() ? FString() : assets::DescribeLeftFiles(report.Whys.size()))
+			? FString::Format("Finished {}{}{}", what, stays.empty() ? "" : ": ", assets::DescribeLeft(report))
 			: FString::Format(
 				"Abandoned {}: {}", what,
 				report.PutBack.empty()
 					? FString("every file stays as it is")
-					: assets::DescribePutBack(report.PutBack.size())));
+					: assets::DescribePutBack(report.PutBack.size(), report.Joined.size())));
 	Context.PrintJson(CJsonObject()
 		.AddString("kind", "operation")
 		.AddString("outcome", outcome)
 		.AddString("operation", what)
-		.AddUInt("left", report.Whys.size()));
-	return report.Whys.empty() ? ExitSuccess : ExitProblems;
+		.AddUInt("left", stays.size()));
+	return stays.empty() ? ExitSuccess : ExitProblems;
 }
 
 /**

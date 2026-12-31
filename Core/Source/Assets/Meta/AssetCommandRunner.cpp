@@ -867,6 +867,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			Status.Text = FString::Format("Finished what was interrupted: {}.", finished);
 			Status.bOfStart = true;
+			Status.bWarns = !Desc.Repairs->GetLeftAtStart().empty();
 		}
 	}
 
@@ -2556,9 +2557,14 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 							DescribeOpAsCommand(Outcome.Op));
 					}
 					FString rest = DescribeRest(Outcome.Report.Rest);
-					if (const size_t left = Outcome.Report.Whys.size(); rest.IsEmpty() && bFinished && left != 0u)
+					SAssetWriteReport left = Outcome.Report;
+					if (!rest.IsEmpty() || !bFinished)
 					{
-						rest = DescribeLeftFiles(left);
+						left.Whys.clear();   // the numbers have them
+					}
+					if (const FString also = DescribeLeft(left); !also.IsEmpty())
+					{
+						rest.AppendFormat("{}{}", rest.IsEmpty() ? "" : ". ", also);
 					}
 					if (!rest.IsEmpty())
 					{
@@ -2567,7 +2573,17 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 					}
 					if (Outcome.State == AssetOpState_E::Abandoned && !Outcome.Report.PutBack.empty())
 					{
-						ticket->Remark += FString::Format(" {}.", DescribePutBack(Outcome.Report.PutBack.size()));
+						ticket->Remark += FString::Format(
+							" {}.", DescribePutBack(Outcome.Report.PutBack.size(), Outcome.Report.Joined.size()));
+					}
+					if (Outcome.Report.Apart != 0u)
+					{
+						ticket->bWarns = true;
+						ticket->Remark += FString::Format(" {}.", DescribeApart(Outcome.Report.Apart));
+					}
+					if (!Outcome.Report.Binned.empty())
+					{
+						ticket->Remark += FString::Format(" {}.", DescribeBinned(Outcome.Report.Binned.size()));
 					}
 				}
 				AskForStatus();
@@ -3528,6 +3544,25 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 
 	[[nodiscard]] static bool IsError (const SDiagnostic& Problem) { return Problem.Severity == ESeverity::Error; }
 
+	// An asset and its meta are one; an error about no file counts by itself.
+	[[nodiscard]] static size_t CountAssetsWithErrors (const std::vector<SDiagnostic>& Problems)
+	{
+		std::vector<FString> files;
+		size_t others = 0u;
+		for (const SDiagnostic& problem : Problems)
+		{
+			if (IsError(problem) && !problem.Subject.IsEmpty())
+			{
+				files.push_back(problem.Subject);
+			}
+			else if (IsError(problem))
+			{
+				++others;
+			}
+		}
+		return CountAssets(files) + others;
+	}
+
 	// Says what became of Ticket, by its problems.
 	void End (Ticket_T& Ticket)
 	{
@@ -3569,9 +3604,9 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			outcome.Text += FString::Format(" ({} of {} files)", errors, outcome.FilesTotal);
 		}
-		else if (errors > 1u)
+		else if (const size_t assets = CountAssetsWithErrors(outcome.Problems); assets > 1u)
 		{
-			outcome.Text += FString::Format(" (and {} more)", errors - 1u);
+			outcome.Text += FString::Format(" (and {} more)", assets - 1u);
 		}
 		outcome.Text += Ticket.Remark;
 		if (Ticket.Command.Kind == AssetCommandKind_E::Save && Ticket.Move == nullptr && outcome.FilesTotal == 0u)
@@ -4065,6 +4100,10 @@ AssetCommandOutcome_D AssetCommands_T::GetOutcome (uint64 Ticket) const
 	if (ticket == nullptr)
 	{
 		outcome.State = AssetCommandState_E::Forgotten;
+		if (Ticket == 0u && Impl->Desc.Repairs != nullptr)
+		{
+			outcome.Problems = Impl->Desc.Repairs->GetLeftAtStart();   // of the start's line, which has no command
+		}
 		return outcome;
 	}
 	outcome = ticket->Outcome;

@@ -1211,6 +1211,27 @@ TEST(AssetWriterTest, AFirstRunMakesACopyOnlyOfWhatWasPlannedAndOverWhatWasPlann
 	}
 }
 
+// An undo of a move with a rewrite puts the older content over a file that it has moved back. Its process ends in that copy, and
+// somebody deletes the file.
+TEST(AssetWriterTest, AReplayOfACopyWhoseFileIsGoneLeavesNoHalfOfIt)
+{
+	CWriterTree tree("Пів копії");
+	tree.Write("/Project/a.txt", "new");
+	tree.Write("/Project/old.txt", "old");
+	const SAssetOp op = MakeOp({
+		PathStep(EAssetOpStep::Move, "/Project/a.txt", "/Project/b.txt"),
+		CopyStep("/Project/old.txt", "/Project/b.txt", "old", "new")
+	});
+	tree.Writer->SetStopInCopyForTest(1u);
+	EXPECT_NE(tree.Writer->Run(op).Error, EVcsError::None);
+	ASSERT_TRUE(HasTemporaryFile(tree.Tree.ProjectContent()));
+	ASSERT_TRUE(platform::RemoveFile(tree.Abs("/Project/b.txt")));
+	SAssetWriteReport report;
+	FString error;
+	EXPECT_TRUE(tree.MakeWriter()->RollForward(report, &error)) << error.CStr();
+	EXPECT_FALSE(HasTemporaryFile(tree.Tree.ProjectContent()));
+}
+
 TEST(AssetWriterTest, AReplayOfACopyFinishesOrKeepsWhatTheTableSays)
 {
 	for (const CopyRow_D& row : kCopyRows)

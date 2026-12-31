@@ -36,6 +36,7 @@ struct OpSummary_D
 // What a journal keeps of why an op stopped: the words by which a row finds a shorter sentence for it.
 constexpr FStringLiteral kChangedFiles = " changed files while they were being ";
 constexpr FStringLiteral kStillChanging = " is changing files, and has not come to an end";
+constexpr FStringLiteral kLookedAtLast = "When it was looked at last, ";
 constexpr FStringLiteral kWaysOn =
 	"\"Retry\" in the Asset problems panel, or \"assets fix --retry\", goes on with what is there "
 	"now; \"Abandon\", or \"assets fix --abandon\", ends it where it stands and puts back files that got lost on the way";
@@ -272,19 +273,36 @@ FString DescribeWaitingOpInPanel (const SAssetOp& Op, FStringView Why)
 	const FStringView what = kind == OpSummaryKind_E::Move ? "a move"
 		: kind == OpSummaryKind_E::Delete ? "a deletion"
 		: "an operation";
-	// The two with "that it had" are CAssetWriter::DescribeUndone's.
+	// Those behind the first two are CAssetWriter::DescribeUndone's.
 	const FString row = Why.Contains(kChangedFiles)
 			? FString::Format("{} changed files of {}", Why.SplitFirst(kChangedFiles).Left, what)
 		: Why.Contains(kStillChanging)
 			? FString::Format("{} got in the way of {}", Why.SplitFirst(kStillChanging).Left, what)
 		: Why.StartsWith("files that it had ") ? FString::Format("Files of {} are gone", what)
-		: Why.StartsWith("the files that it had ") ? FString::Format("Files of {} are back", what)
+		: Why.StartsWith("the files that it had ") || Why.StartsWith("there are files again ")
+			? FString::Format("Files of {} are back", what)
 		: FString::Format("A{} could not go on", what.RightChop(1u));
 	return FString::Format(
-		"{}. {} is not finished: {}. {}\"Retry\" goes on with what is there now, \"Abandon\" ends it where it stands and puts back "
-		"files that got lost on the way",
-		row, DescribeOpAtStart(Op), Why, GetStashAdvice(Why));
+		"{}. {} is not finished: {}. {}\"Retry\" {}goes on with what is there now, \"Abandon\" ends it where it stands and puts "
+		"back files that got lost on the way",
+		row, DescribeOpAtStart(Op), Why, GetStashAdvice(Why), Why.Contains(kLookedAtLast) ? "looks again and " : "");
 }
+
+
+namespace
+{
+// Why an op stopped, before what became of its files.
+[[nodiscard]] FString DescribeStop (OpSummaryKind_E Kind, const VcsStop_D& Stop)
+{
+	const FStringView verb = Kind == OpSummaryKind_E::Move ? "moved"
+		: Kind == OpSummaryKind_E::Delete ? "deleted"
+		: "written";
+	return !Stop.Reason.IsEmpty() ? Stop.Reason
+		: Stop.bChanged ? FString::Format("{}{}{}", Stop.Vcs, kChangedFiles, verb)
+		: Stop.Vcs + kStillChanging;
+}
+}
+
 
 FString DescribeStoppedOp (const SAssetOp& Op, const VcsStop_D& Stop)
 {
@@ -298,10 +316,23 @@ FString DescribeStoppedOp (const SAssetOp& Op, const VcsStop_D& Stop)
 		: summary.Kind == OpSummaryKind_E::Delete ? "deleted"
 		: "written";
 	const auto are = [] (size_t Count, FStringView One, FStringView Several) { return Count == 1u ? One : Several; };
-	FString text = !Stop.Reason.IsEmpty() ? Stop.Reason
-		: Stop.bChanged ? FString::Format("{}{}{}", Stop.Vcs, kChangedFiles, verb)
-		: Stop.Vcs + kStillChanging;
+	FString text = DescribeStop(summary.Kind, Stop);
 	const FString lock = DescribeLockFile(Stop.LockFile);
+	if (summary.Kind == OpSummaryKind_E::Delete && Stop.bChanged && Stop.Reason.IsEmpty() && done == 0u)
+	{
+		// Most often it never began.
+		text += ": nothing was deleted";
+		if (Stop.PutAway != 0u)
+		{
+			text.AppendFormat(
+				"; {} {} in {}'s stash", CountFiles(Stop.PutAway), are(Stop.PutAway, "is", "are"), Stop.Vcs);
+		}
+		if (Stop.Gone != 0u)
+		{
+			text.AppendFormat("; {} {} gone", CountFiles(Stop.Gone), are(Stop.Gone, "is", "are"));
+		}
+		return text + lock;
+	}
 	if (done + Stop.PutBack + Stop.PutAway + Stop.Gone == 0u)
 	{
 		return text + lock;   // nothing has happened to a file
@@ -325,6 +356,22 @@ FString DescribeStoppedOp (const SAssetOp& Op, const VcsStop_D& Stop)
 		text.AppendFormat(", {} {} gone", Stop.Gone, are(Stop.Gone, "is", "are"));
 	}
 	return text + lock;
+}
+
+FString DescribeHeldOp (const SAssetOp& Op, const VcsStop_D& Stop)
+{
+	FString text = DescribeStop(Summarize(Op).Kind, Stop);
+	if (Stop.PutAway != 0u)
+	{
+		text.AppendFormat(
+			". {}files of it were in {}'s stash{}", kLookedAtLast, Stop.Vcs,
+			Stop.Gone != 0u ? ", and others were gone" : "");
+	}
+	else if (Stop.Gone != 0u)
+	{
+		text.AppendFormat(". {}files of it were gone", kLookedAtLast);
+	}
+	return text + DescribeLockFile(Stop.LockFile);
 }
 
 FString DescribeStillChanging (FStringView Vcs, const FString& LockFile)
@@ -370,6 +417,66 @@ FString DescribeLeftFiles (size_t Files)
 	return Files == 1u ? FString("1 file was left as it is") : FString::Format("{} files were left as they are", Files);
 }
 
+FString DescribeLeft (const SAssetWriteReport& Report)
+{
+	FString text = Report.Whys.empty() ? FString() : DescribeLeftFiles(Report.Whys.size());
+	if (!Report.Kept.empty())
+	{
+		// Of a meta that was written over there may be two, and to a person that is one file.
+		FStringSetIgnoreCase names;
+		const FString folder(GetMountPathParent(Report.Kept.front().File));
+		bool bMore = false;
+		for (const KeptFile_D& file : Report.Kept)
+		{
+			names.insert(file.Path.IsEmpty() ? file.File : file.Path);
+			bMore = bMore || GetMountPathParent(file.File) != folder;
+		}
+		const size_t files = names.size();
+		text.AppendFormat(
+			"{}{} nowhere but in '{}'{}", text.IsEmpty() ? "" : ", ",
+			files == 1u
+				? FString("1 file as it was before is")
+				: FString::Format("{} files as they were before are", files),
+			unicode::ToDisplayText(folder), bMore ? " and in a folder beside it" : "");
+	}
+	if (const size_t metas = Report.LoneMetas.size(); metas != 0u)
+	{
+		text.AppendFormat(
+			"{}{}", text.IsEmpty() ? "" : ", ",
+			metas == 1u
+				? FString("1 .meta is in the Recycle Bin, because its file is gone")
+				: FString::Format("{} .meta files are in the Recycle Bin, because their files are gone", metas));
+	}
+	return text;
+}
+
+std::vector<LeftFile_D> ListLeft (const SAssetWriteReport& Report)
+{
+	std::vector<LeftFile_D> files;
+	for (size_t index = 0u; index < Report.Changed.size() && index < Report.Whys.size(); ++index)
+	{
+		files.push_back({ Report.Changed[index], Report.Whys[index] });
+	}
+	for (const KeptFile_D& file : Report.Kept)
+	{
+		const FString kept = unicode::ToDisplayText(file.File);
+		files.push_back({
+			file.Path,
+			file.Path.IsEmpty()
+				? FString::Format("'{}' is nowhere else", kept)
+				: FString::Format(
+					"'{}' as it was before is nowhere but in '{}'", unicode::ToDisplayText(file.Path), kept)
+		});
+	}
+	for (const FString& meta : Report.LoneMetas)
+	{
+		files.push_back({
+			meta, FString::Format("'{}' is in the Recycle Bin, because its file is gone", unicode::ToDisplayText(meta))
+		});
+	}
+	return files;
+}
+
 FString DescribeRest (const AssetOpRest_D& Rest)
 {
 	const struct
@@ -402,11 +509,37 @@ FString DescribeRest (const AssetOpRest_D& Rest)
 	return text;
 }
 
-FString DescribePutBack (size_t Files)
+FString DescribePutBack (size_t Files, size_t Joined)
+{
+	const FStringView gone = Joined != 0u ? FStringView() : Files == 1u ? "that was gone " : "that were gone ";
+	return Files == 1u
+		? FString::Format("1 file {}was put back", gone)
+		: FString::Format("{} files {}were put back", Files, gone);
+}
+
+FString DescribeBinned (size_t Files)
 {
 	return Files == 1u
-		? FString("1 file that was gone was put back")
-		: FString::Format("{} files that were gone were put back", Files);
+		? FString("1 file that had changed is in the Recycle Bin as it was before")
+		: FString::Format("{} files that had changed are in the Recycle Bin as they were before", Files);
+}
+
+FString DescribeApart (size_t Assets)
+{
+	return FString::Format(
+		"After \"git stash pop\", {} will stand apart from {} .meta: taking the files out first and then abandoning "
+		"would have joined them",
+		Assets == 1u ? FString("1 asset") : FString::Format("{} assets", Assets), Assets == 1u ? "its" : "their");
+}
+
+size_t CountAssets (std::span<const FString> Files)
+{
+	FStringSetIgnoreCase assets;
+	for (const FString& file : Files)
+	{
+		assets.emplace(GetMetaSource(file).value_or(file));
+	}
+	return assets.size();
 }
 
 std::vector<SDiagnostic> ListStoppedOp (const SAssetWriteReport& Report)

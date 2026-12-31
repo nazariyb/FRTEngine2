@@ -5,12 +5,16 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
+#include <span>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "CoreTypes.h"
 #include "Assets/Meta/OpJournal.h"
+#include "Assets/Meta/OpUndo.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Containers/StringMap.h"
 #include "Platform/FileSystem.h"
@@ -31,6 +35,10 @@
  * place back from there. It is back when its last bytes are: a VCS that knows the file puts an older state of it at the old
  * place. That one stays, and the file comes to its new place. An asset and its meta have their second names together, before
  * the first of the two moves: an asset that comes back without its meta is another one to all that refer to it.
+ *
+ * A file that the operation was to trash and had not come to is in the undo folder from the beginning (KeepForUndo). Where a
+ * command has taken it, or has put another state of it at its place, it is Untrashed_D: it goes to the Recycle Bin like the
+ * others when the operation goes on, and gets its place back when it ends.
  */
 namespace frt::assets
 {
@@ -87,6 +95,27 @@ private:
 };
 
 
+// A file that a Trash step has not deleted, by the notes of the journal, and that is nowhere but in the undo folder.
+struct Untrashed_D
+{
+	size_t Step = 0u;
+	std::filesystem::path Name;   // of the kept file
+	bool bTaken = false;          // its place is not free
+};
+
+
+// A meta that was apart from its asset when the operation came to its end (OpWatch_T::MatchMetas).
+struct MatchedMeta_D
+{
+	size_t Step = 0u;       // that was about it
+	FString Path;           // its mount path
+	bool bBinned = false;   // else it was gone, and is beside its asset again
+};
+
+
+// What the second names of files begin with in an undo folder: the number of the step follows.
+inline constexpr FStringLiteral kSecondPrefix = "second-";
+
 // False as well when one of them cannot be read.
 [[nodiscard]] bool HaveSameBytes (const std::filesystem::path& One, const std::filesystem::path& Other);
 
@@ -128,8 +157,38 @@ public:
 	[[nodiscard]] FString PutBackAtEnd (const std::vector<bool>& Done, bool bLooked);
 	// Of an operation that stands still, by what the journal has of it (Done): fills the lists of the steps whose file is at none
 	// of its places, GetPutAway() where the VCS has it, and GetGone(). LongestMs: how long the VCS has for its answer. AddTakenBack
-	// is in it.
+	// is in it, and what a deletion has not come to is in GetPutAway() too where the VCS has it.
 	void FindLost (const std::vector<bool>& Done, uint32 LongestMs = ~0u);
+	// Before the steps of an operation that goes on, and at the end of one that does not (bEnds): each file that it was to trash
+	// and that is nowhere but in the undo folder gets its place back, so that its step can delete it like the others. One whose
+	// place is taken goes to the Recycle Bin from here (GetBinned). One that the VCS has is left alone (GetPutAway), and an
+	// operation that goes on leaves them all alone then; it is asked about the files that such an operation was to move as well.
+	// What cannot be done with a file is said in the log, and the file stays where it is. Not empty: nothing was done, and why.
+	[[nodiscard]] FString PutBackUntrashed (const std::vector<bool>& Done, bool bEnds);
+	// Behind the last step: the same for each file that was gone or was another one when its step wanted to delete it. All of
+	// them go to the Recycle Bin. Left, by step: true for one that is not asked for.
+	void TrashUntaken (std::vector<bool> Left);
+	// Behind all else that brings files back or deletes them. A meta that is at the one place of a Move while its asset is at the
+	// other one goes to it (GetJoined). Where the asset of a meta that the operation is about is there and
+	// the meta is nowhere, the meta comes back; where the asset is nowhere, or whole at its other place, a meta that the operation
+	// had put there, or whose asset it has taken away, goes to the Recycle Bin. Neither where the VCS has the other half put away.
+	// bEnds: of an operation that is abandoned, or that gives up with nothing done. Done: as the journal has it.
+	void MatchMetas (const std::vector<bool>& Done, bool bEnds);
+	// Of an operation that is over: counts GetApart().
+	void CountApart ();
+	// What MatchMetas has done.
+	[[nodiscard]] const std::vector<MatchedMeta_D>& GetMatched () const noexcept { return Matched; }
+	// Removes the folders that PutBackUntrashed has made, where nothing is in them.
+	void RemoveMadeFolders ();
+	// The files of the undo folder that are nowhere else, now that the operation is over: neither at a place that a step gives or
+	// has given them, nor with the VCS, and no step has replaced or deleted them. The same of those files in the folders that the
+	// operation copies from which its steps are about. By folder, each of which has an entry. bMayGo: also those that are at
+	// such a place (OnlyCopy_D::bThere), since a command is at work.
+	[[nodiscard]] std::vector<std::pair<std::filesystem::path, std::vector<OnlyCopy_D>>> FindOnlyCopies (
+		const std::vector<bool>& Done,
+		bool bMayGo);
+	// Whether a VCS of the operation's files is at work at this moment, or has a lock.
+	[[nodiscard]] bool IsVcsAtWork () const;
 	// Looks at the files as they are, and gives a second name to those that an earlier run has moved or, by Done, has copied.
 	// Before the first step. Done: of a replay, by step, what the journal has.
 	void Begin (bool bReplay, const std::vector<bool>& Done);
@@ -140,6 +199,10 @@ public:
 	void After (size_t Step);
 	// The file of the Move Step is at its old place again.
 	void AfterBack (size_t Step);
+	[[nodiscard]] const std::filesystem::path& GetUndoFolder () const noexcept { return UndoFolder; }
+	// Whether anything was another way than the operation had left it, or the VCS has written something, at any look. If not, no
+	// file of the operation's is anywhere but where its steps have brought it.
+	[[nodiscard]] bool WasDisturbed () const noexcept { return bDisturbed; }
 	// Whether a Move is at its old place again: then Finish() is asked behind the last one that went back, too.
 	[[nodiscard]] bool HasGoneBack () const { return std::ranges::any_of(States, &State_D::bBack); }
 	// Step's file could not be moved or deleted.
@@ -180,8 +243,14 @@ public:
 
 	// Steps by what became of their files, as the last look found them.
 	[[nodiscard]] const std::vector<size_t>& GetPutBack () const noexcept { return PutBack; }
+	// Behind PutBackAtEnd, of those: the metas that were not gone, but apart from their asset.
+	[[nodiscard]] const std::vector<size_t>& GetJoined () const noexcept { return Joined; }
 	[[nodiscard]] const std::vector<size_t>& GetPutAway () const noexcept { return PutAway; }
 	[[nodiscard]] const std::vector<size_t>& GetGone () const noexcept { return Gone; }
+	// Behind PutBackAtEnd: how many assets will stand apart from their meta once the VCS gives back what it has put away.
+	[[nodiscard]] size_t GetApart () const noexcept { return Apart; }
+	// Trash steps whose file went to the Recycle Bin out of the undo folder, since its place was not free.
+	[[nodiscard]] const std::vector<size_t>& GetBinned () const noexcept { return Binned; }
 	// Adds to GetPutAway() the steps that were done and whose file is as it was before them, or at its old place again, because
 	// the VCS has put away what they had made.
 	void AddTakenBack ();
@@ -210,6 +279,7 @@ private:
 		bool bReplaced = false;      // of a Move: MarkReplaced
 		bool bWrittenOver = false;   // the file that a Move brought is by now what a later step made of it
 		bool bStays = false;         // a missing file that nobody puts back
+		bool bOther = false;         // of a Trash: when its turn came the file was gone, or was not the one of the beginning
 		uint32 Retries = 0u;         // after a failure beside a command
 		std::optional<Compared_D> Compared;
 	};
@@ -220,7 +290,7 @@ private:
 	{
 		New,      // where the step had made it
 		Old,      // where the file was before it moved, and as it was then
-		Nowhere   // it is there already
+		Nowhere   // it is there already, or would be a meta without its asset
 	};
 
 
@@ -245,8 +315,8 @@ private:
 	// A moment, unless this process ends or it has been too long since BeganMs.
 	[[nodiscard]] WatchStop_E WaitABit (const Seen_D& Seen, uint64 BeganMs);
 	[[nodiscard]] WatchStop_E WaitForRest (Seen_D& Seen, uint64 BeganMs);
-	// Behind a wait that came to no end: the lock file of Seen's VCS. Empty at a start, which waits for a moment only, and
-	// while anything but a lock was in the way.
+	// Behind a wait that came to no end: the lock file of Seen's VCS. Empty while anything but a lock was in the way.
+	// A start has no time to see whether a lock stays, and goes by how long it has been there.
 	[[nodiscard]] FString FindLeftLock (const Seen_D& Seen) const;
 	// bPutsAway: a command was seen that puts files away. Without, another file in the place of the op's is somebody's save.
 	[[nodiscard]] bool HasChanged (const Seen_D& Seen, bool bPutsAway);
@@ -256,6 +326,7 @@ private:
 	[[nodiscard]] bool WaitsBesideMoved (size_t Step) const;
 	// The file of the Move Step, which is gone, is to come back to where the other one of its asset is, or comes back to.
 	void JoinPair (size_t Step);
+	void JoinHalves ();
 	void MarkWrittenOver (size_t Step);
 	void TakeNotes (const std::vector<bool>& Done);
 	[[nodiscard]] FString BringBackAtRest (bool bEnds);
@@ -267,14 +338,40 @@ private:
 	[[nodiscard]] std::vector<size_t> FindMissing ();
 	[[nodiscard]] bool HasLastBytes (size_t Step) const;
 	[[nodiscard]] Place_E FindPlace (size_t Step);
+	// Whether the asset of the meta that Step has made, where none was before, is there, comes back, or is with the VCS.
+	[[nodiscard]] bool HasItsAsset (size_t Step) const;
 	[[nodiscard]] bool IsLeftToItsSteps (size_t Step);
 	// The Move that brought the file which the WriteFile or the CopyFile Step has written over; kNoStep: none.
 	[[nodiscard]] size_t FindMoveUnder (size_t Step) const;
-	// Where the file of the Move or the CopyFile Step is yet: its second name; else what the undo keeps of a file that is written
-	// after it has moved, unless its asset would have the one of its two files without the other. Empty: nowhere.
+	// Where the file of the Move or the CopyFile Step is yet: its second name, in this operation's folder or in one that it
+	// copies from; else what the undo keeps of a file that is written after it has moved, unless its asset would have the one of
+	// its two files without the other. Empty: nowhere.
 	[[nodiscard]] std::filesystem::path FindLastName (size_t Step) const;
+	// Of the Move Step, whose file is at neither place: the name that it has in the folder of an operation that this one undoes.
+	[[nodiscard]] std::filesystem::path FindLentName (size_t Step) const;
 	[[nodiscard]] std::filesystem::path FindKeptFile (const hash::SContentHash& Hash) const;
 	[[nodiscard]] std::filesystem::path WriteForQuestion (size_t Step) const;
+	[[nodiscard]] std::vector<Untrashed_D> FindUntrashed (const std::vector<bool>& Done) const;
+	// Takes those out of InOutFiles that the VCS has put away, into PutAway.
+	void AskForUntrashed (std::vector<Untrashed_D>& InOutFiles);
+	// The same of the Moves that nobody has noted and whose file is not at its old place.
+	void AskForSources (const std::vector<bool>& Done);
+	// To the Recycle Bin, each under its own name.
+	void TrashKept (std::span<const Untrashed_D> Files);
+	// Makes the file Place, the meta that the step Step is about, from what the operation has of it. False: it has nothing.
+	// bEnds: as it was before a step that has not run.
+	[[nodiscard]] bool MakeMeta (
+		size_t Step,
+		const std::filesystem::path& Place,
+		const std::vector<bool>& Done,
+		bool bEnds);
+	[[nodiscard]] bool MakeFolderFor (const std::filesystem::path& File, FString* OutError);
+	// The folders of other operations that this one copies from.
+	[[nodiscard]] std::vector<std::filesystem::path> FindKeepers () const;
+	// Whether what a kept file with the bytes Hash holds is where the step Step has it, or was replaced or deleted by it.
+	[[nodiscard]] bool IsHandedOn (size_t Step, const hash::SContentHash& Hash, const std::vector<bool>& Done) const;
+	// Behind the Trash Step: whether a command has taken the file away after the last look, so that it never came to the Bin.
+	[[nodiscard]] bool WasTakenFirst (size_t Step);
 	// Those of Lost, which are in order, whose file the VCS has put away.
 	[[nodiscard]] std::vector<size_t> FindPutAway (const std::vector<size_t>& Lost);
 	// Sets bCutShort when this process ends meanwhile, or the time is up.
@@ -284,8 +381,11 @@ private:
 		std::vector<bool>& Out);
 	// How many of them have their place again.
 	[[nodiscard]] size_t BringBack (const std::vector<size_t>& Lost);
-	[[nodiscard]] bool GiveBack (size_t Step);
+	// Place: where to, when it is neither of its own places.
+	[[nodiscard]] bool GiveBack (size_t Step, const std::filesystem::path* Place = nullptr);
 	void GiveSecondName (size_t Step);
+	// False: it stays, and the file of now gets no second name.
+	[[nodiscard]] bool PutSecondNameAside (size_t Step) const;
 	[[nodiscard]] bool CanGiveSecondNames ();
 	[[nodiscard]] const std::filesystem::path& GetTarget (size_t Step) const;
 
@@ -303,6 +403,11 @@ private:
 	// What the undo keeps, by its bytes: it is numbered as the steps were given, and the writer may have put them in another
 	// order. Not read yet: none.
 	mutable std::optional<std::vector<std::pair<hash::SContentHash, std::filesystem::path>>> Kept;
+	mutable std::optional<std::map<size_t, std::filesystem::path>> Lent;   // FindLentName's, by step. Not looked for yet: none
+	// The kept files by the files that they are other names of, and all names. Not asked for yet: none.
+	std::optional<std::unordered_map<platform::SFileIdentity, std::filesystem::path, KeptNames_T::IdentityHash_T>>
+		KeptLinks;
+	std::optional<KeptNames_T> KeptNames;
 	std::vector<Seen_D> Providers;
 	TStringMapIgnoreCase<size_t> MovedBy;   // by a Move's ToPath: its step
 	std::filesystem::path UndoFolder;
@@ -320,10 +425,18 @@ private:
 	FString WhyNotBack;         // of the first file that BringBack could not give its place
 	bool bCameToRest = false;   // when what was lost was put back: nothing takes it again
 	bool bLooked = false;
-	bool bCompared = false;
-	bool bCutShort = false;
+	bool bDisturbed = false;
+	mutable bool bCompared = false;   // the search for a last name compares files as well
+	mutable bool bCutShort = false;
+	// The operation is abandoned, and whatever it was to trash and had not is at its place again, or the VCS has it.
+	bool bUntrashedBack = false;
 	std::vector<size_t> PutBack;
 	std::vector<size_t> PutAway;
 	std::vector<size_t> Gone;
+	std::vector<size_t> Binned;
+	std::vector<size_t> Joined;
+	std::vector<MatchedMeta_D> Matched;
+	size_t Apart = 0u;
+	std::vector<std::filesystem::path> MadeFolders;   // each after those above it
 };
 }

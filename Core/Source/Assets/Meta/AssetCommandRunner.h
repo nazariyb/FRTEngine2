@@ -189,7 +189,7 @@ struct AssetCommandStatus_D
 	bool bRefused = false;
 	bool bCanUndo = false;   // it is the history's last entry
 	// Of no command (Ticket is 0): the start finished what an earlier process had begun. It stays until DismissStatus, or until
-	// there is something to say of a command.
+	// there is something to say of a command. With bWarns, GetOutcome(0) has the files that it left as they are.
 	bool bOfStart = false;
 	// Drawn as a warning: the command is done, and Text says what is not as it should be.
 	bool bWarns = false;

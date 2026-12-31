@@ -25,6 +25,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <ranges>
 #include <set>
 #include <thread>
 #include <vector>
@@ -580,6 +581,7 @@ public:
 		std::filesystem::create_directories(Import, ec);
 		if (Pick(4u) != 0u)
 		{
+			bHasTrash = true;
 			Tree.Vcs.SetTrashFolder(Trash);   // else a delete is for good, and only what is kept for an undo is left
 		}
 		Model.Folders.insert("/Project");
@@ -1233,6 +1235,8 @@ private:
 			Done.clear();
 			ToRedo.clear();
 		}
+		std::vector<FString> made;
+		FNames binned;
 		const bool bEdits = Pick(2u) == 0u;
 		if (bEdits)
 		{
@@ -1243,6 +1247,8 @@ private:
 			const uint32 again = Pick(static_cast<uint32>(logged.size()) + 1u);
 			Tell(FString::Format("stopped again after {} steps", again));
 			Tree.Writer->SetStopAfterStepForTest(again);
+			std::vector<FString> stay;
+			PutBackKept(logged, noted, undoFolder, binned, stay);
 			SAssetWriteReport half;
 			if (Tree.Writer->RollForward(half) || !half.bLeftUnfinished)
 			{
@@ -1257,6 +1263,7 @@ private:
 				Edit(Op);
 			}
 		}
+		PutBackKept(logged, noted, undoFolder, binned, made);
 		SAssetWriteReport replay;
 		FString error;
 		if (!Tree.Writer->RollForward(replay, &error))
@@ -1264,7 +1271,16 @@ private:
 			Fail(FString::Format("the operation cannot be finished: {}", error));
 			return;
 		}
-		const Rules_T::Outcome_D outcome = Rules.Apply(Model, logged, 0u, logged.size(), true, noted);
+		Rules_T::Outcome_D outcome = Rules.Apply(Model, logged, 0u, logged.size(), true, noted);
+		note(outcome);
+		const bool bMatched = MatchMetas(logged, noted, undoFolder, outcome);
+		for (const FString& folder : std::views::reverse(made))
+		{
+			if (Rules_T::IsEmptyFolder(Model, folder))
+			{
+				Model.Folders.erase(folder);
+			}
+		}
 		for (size_t index = 0u; index < logged.size(); ++index)
 		{
 			const auto expected = outcome.Results.find(GetKey(logged[index]));
@@ -1282,7 +1298,7 @@ private:
 			AddRolledForward(Op, RolledOp_D { *unfinished, replay }, report);
 			if (std::ranges::find(report.Results, AssetStepResult_E::Ran) != report.Results.end())
 			{
-				const bool bExact = !bEdits && !first.bFolderCameBack && !outcome.bFolderCameBack;
+				const bool bExact = !bEdits && !first.bFolderCameBack && !outcome.bFolderCameBack && !bMatched;
 				History.push_back(History_D { Op, report, Before, Model, bExact });
 			}
 			return;
@@ -1294,6 +1310,215 @@ private:
 		{
 			Alive.insert(text);
 		}
+	}
+
+	// What a replay does first: a file that the operation had not come to delete and that somebody has deleted meanwhile is put
+	// back from what was kept of it, so that it goes to the trash like the others. Where another file is in its place, what was
+	// kept goes to the trash, and that is done then (InOutBinned). OutMade: the folders that this makes.
+	void PutBackKept (
+		const std::vector<SAssetOpStep>& Logged,
+		const FNames& Noted,
+		const std::filesystem::path& UndoFolder,
+		FNames& InOutBinned,
+		std::vector<FString>& OutMade)
+	{
+		FNames kept;
+		AddTextsIn(UndoFolder, kept);
+		for (const SAssetOpStep& step : Logged)
+		{
+			const auto text = Texts.find(step.Hash);
+			if (step.Kind != EAssetOpStep::Trash || Noted.contains(GetKey(step)) || InOutBinned.contains(step.Path)
+				|| text == Texts.end() || !kept.contains(text->second) || Rules_T::IsBelowAFile(Model, step.Path))
+			{
+				continue;
+			}
+			if (const FString* const there = Model.Find(step.Path); there != nullptr)
+			{
+				if (HashOf(*there) != step.Hash)
+				{
+					InOutBinned.insert(step.Path);
+				}
+				continue;
+			}
+			std::vector<FString> made;
+			for (FString folder = GetFolder(step.Path); !Model.Folders.contains(folder); folder = GetFolder(folder))
+			{
+				made.push_back(folder);
+			}
+			OutMade.insert(OutMade.end(), made.rbegin(), made.rend());
+			Rules_T::AddFolder(Model, GetFolder(step.Path));
+			Model.Files[step.Path] = text->second;
+		}
+	}
+
+	// What a replay does last. Where an asset stands without its meta, the meta comes: from the other place of a move, else as the
+	// operation has written it or as it was kept. And where the asset is at neither place, or whole at the other one, a meta that
+	// the operation has put there or left behind goes to the trash. False: there was nothing to do.
+	bool MatchMetas (
+		const std::vector<SAssetOpStep>& Logged,
+		const FNames& Noted,
+		const std::filesystem::path& UndoFolder,
+		Rules_T::Outcome_D& InOutcome)
+	{
+		struct Place_D
+		{
+			FString Other;
+			std::vector<const SAssetOpStep*> Metas;
+			bool bAsset = false;    // a step is about the asset
+			bool bTarget = false;   // a move comes there
+			bool bTaken = false;    // the operation has taken the asset away
+			bool bMayGo = false;    // it has taken the asset away, or has put the meta there
+			bool bOthers = false;   // it has not made the file that it wanted to make there
+		};
+
+		std::map<FString, Place_D, SStringLess> places;   // by the asset's path
+		const auto isDone = [&Noted] (const SAssetOpStep& Step) { return Noted.contains(GetKey(Step)); };
+		for (const SAssetOpStep& step : Logged)
+		{
+			if (step.Kind == EAssetOpStep::MakeFolder || step.Kind == EAssetOpStep::RemoveEmptyFolder)
+			{
+				continue;
+			}
+			const bool bMove = step.Kind == EAssetOpStep::Move;
+			const FString& target = bMove ? step.ToPath : GetTarget(step);
+			const bool bMeta = GetMetaSource(target).has_value();
+			const auto getAsset = [bMeta] (const FString& Path) { return bMeta ? GetPair(Path) : Path; };
+			Place_D& place = places[getAsset(target)];
+			(bMeta ? place.bMayGo : place.bOthers) |= bMeta
+				? step.Kind != EAssetOpStep::Trash && isDone(step)
+				: IsWrite(step) && step.Prior == EAssetOpPrior::Absent
+					&& !isDone(step) && (step.Kind == EAssetOpStep::WriteFile || !step.Path.Contains("Assets/Undo/"));
+			place.bAsset = place.bAsset || !bMeta;
+			if (bMeta)
+			{
+				place.Metas.push_back(&step);
+			}
+			if (!bMeta && step.Kind == EAssetOpStep::Trash && isDone(step))
+			{
+				place.bMayGo = true;
+			}
+			if (bMove)
+			{
+				place.bTarget = true;
+				place.Other = getAsset(step.Path);
+				Place_D& from = places[getAsset(step.Path)];
+				from.Other = getAsset(step.ToPath);
+				from.bAsset = from.bAsset || !bMeta;
+				from.bTaken = from.bTaken || (!bMeta && isDone(step));
+				from.bMayGo = from.bMayGo || from.bTaken;
+				if (bMeta)
+				{
+					from.Metas.push_back(&step);
+				}
+			}
+		}
+
+		bool bAny = false;
+		const auto forget = [&InOutcome] (const SAssetOpStep& Step)
+		{
+			InOutcome.Results[GetKey(Step)] = AssetStepResult_E::Ran;
+			InOutcome.Named.erase(Step.Path);
+			InOutcome.Named.erase(Step.ToPath);
+		};
+		for (const SAssetOpStep& step : Logged)
+		{
+			if (step.Kind != EAssetOpStep::Move || !GetMetaSource(step.Path).has_value())
+			{
+				continue;
+			}
+			const bool bNew = Model.Files.contains(GetPair(step.ToPath));
+			const FString& from = bNew ? step.Path : step.ToPath;
+			const FString& to = bNew ? step.ToPath : step.Path;
+			if (bNew != Model.Files.contains(GetPair(step.Path)) && Model.Files.contains(from)
+				&& !Model.Files.contains(to))
+			{
+				Model.Files[to] = Model.Files.at(from);
+				Model.Files.erase(from);
+				if (auto theirs = Theirs.extract(from); !theirs.empty())
+				{
+					theirs.key() = to;
+					Theirs.insert(std::move(theirs));
+				}
+				bAny = true;
+				if (bNew)
+				{
+					forget(step);
+				}
+			}
+		}
+		FNames kept;
+		AddTextsIn(UndoFolder, kept);
+		const auto isKnownMeta = [this] (const FString& Path, const Place_D& Place)
+		{
+			const FString& text = Model.Files.at(Path);
+			return std::ranges::any_of(Place.Metas, [&text] (const SAssetOpStep* Step)
+			{
+				return HashOf(text) == Step->Hash || HashOf(text) == Step->PriorHash
+					|| (Step->Kind == EAssetOpStep::WriteFile && text == GetText(*Step));
+			});
+		};
+		for (const auto& [asset, place] : places)
+		{
+			const FString meta = GetMetaPath(asset);
+			const bool bAsset = Model.Files.contains(asset);
+			if (place.Metas.empty() || bAsset == Model.Files.contains(meta))
+			{
+				continue;
+			}
+			const bool bOtherAsset = !place.Other.IsEmpty() && Model.Files.contains(place.Other);
+			const bool bOtherMeta = !place.Other.IsEmpty() && Model.Files.contains(GetMetaPath(place.Other));
+			if (!bAsset)
+			{
+				const bool bGoes = isKnownMeta(meta, place)
+					&& (bOtherAsset
+						? bOtherMeta && isKnownMeta(GetMetaPath(place.Other), places.at(place.Other))
+						: place.bMayGo);
+				if (bGoes)
+				{
+					if (!bHasTrash)
+					{
+						Alive.erase(Model.Files.at(meta));
+					}
+					Model.Files.erase(meta);
+					InOutcome.Results[GetKey(*place.Metas.back())] = AssetStepResult_E::Skipped;
+					bAny = true;
+				}
+				continue;
+			}
+			// Files at both places: one of them is the asset, and the other one is somebody's.
+			const bool bIsOther = bOtherAsset && (place.bTarget ? !places.at(place.Other).bTaken : place.bTaken);
+			if (bOtherMeta || bIsOther || place.bOthers || !(place.bAsset || place.bMayGo))
+			{
+				continue;
+			}
+			for (const SAssetOpStep* const step : std::views::reverse(place.Metas))
+			{
+				const auto text = Texts.find(step->Hash);
+				if (step->Kind != EAssetOpStep::WriteFile && !step->Path.StartsWith("Local/")
+					&& (text == Texts.end() || !kept.contains(text->second)))
+				{
+					continue;
+				}
+				Model.Files[meta] = step->Kind == EAssetOpStep::WriteFile ? GetText(*step) : text->second;
+				bAny = true;
+				if (step->Kind == EAssetOpStep::Trash)
+				{
+					InOutcome.Results[GetKey(*step)] = AssetStepResult_E::Skipped;
+					break;
+				}
+				// A copy stays left: whoever takes this back leaves the file as it is, and its meta with it.
+				for (const SAssetOpStep* const other : place.Metas)
+				{
+					if ((other == step && step->Kind == EAssetOpStep::WriteFile)
+						|| (other->Kind == EAssetOpStep::Move && other->ToPath == meta))
+					{
+						forget(*other);
+					}
+				}
+				break;
+			}
+		}
+		return bAny;
 	}
 
 	void CompareResults (
@@ -1466,6 +1691,7 @@ private:
 	std::mt19937 Random;
 	CWriterTree Tree;
 	std::filesystem::path Trash;
+	bool bHasTrash = false;
 	std::filesystem::path Import;
 	Tree_D Model;
 	Tree_D Before;   // as the operation found it

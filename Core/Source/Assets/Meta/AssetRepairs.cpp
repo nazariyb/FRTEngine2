@@ -1366,9 +1366,9 @@ void AddTouched (const SAssetOp& Op, const SAssetWriteReport& Report, TouchedFil
 		{
 			ended.Inverse = MakeInverseOp(ended.Op, ended.Report, folder, ended.WhyNoInverse);
 		}
-		if (!ended.Inverse.has_value())
+		if (!ended.Inverse.has_value() && !ended.Report.bStoppedByVcs)   // else a command may be at work yet
 		{
-			platform::RemoveTree(folder);   // nothing will copy from it
+			(void)RemoveUndoFolder(Writer.GetOwnerRoot(), folder);   // nothing will copy from it
 		}
 	}
 	return ended;
@@ -1402,12 +1402,16 @@ void ReadUnfinished (const WriterSet_D& Set, std::span<const FString> Whys, Writ
 		const std::optional<SOpJournalEntry> entry = Set.Writers[root]->GetUnfinished(&error);
 		if (const FString waits = entry.has_value() ? Set.Writers[root]->GetWhyItWaits() : FString(); !waits.IsEmpty())
 		{
-			Out.Unfinished[root] = Unfinished_D { entry->Op.Id, FString(), DescribeWaitingOpInPanel(entry->Op, waits) };
+			Out.Unfinished[root] =
+				Unfinished_D { entry->Op.Id, entry->Op.Verb, DescribeWaitingOpInPanel(entry->Op, waits) };
 		}
 		else if (entry.has_value())
 		{
-			Out.Unfinished[root] =
-				Unfinished_D { entry->Op.Id, entry->Op.Verb, root < Whys.size() ? Whys[root] : FString() };
+			const bool bHasWhy = root < Whys.size() && !Whys[root].IsEmpty();
+			Out.Unfinished[root] = Unfinished_D {
+				entry->Op.Id, entry->Op.Verb,
+				DescribeWaitingOpInPanel(entry->Op, bHasWhy ? Whys[root].View() : FStringView("it was interrupted"))
+			};
 		}
 		else if (!error.IsEmpty())
 		{
@@ -1943,8 +1947,16 @@ namespace
 {
 // What the claims of this process have finished (TakeOwnership), by owner root, until the repairs of a registry take it. The
 // host makes the registry long after the claim, and passes on no more than who the owner is.
+struct FinishedByClaim_D
+{
+	std::filesystem::path Root;
+	FString Text;
+	std::vector<SDiagnostic> Left;
+};
+
+
 std::mutex gFinishedByClaimMutex;
-std::vector<std::pair<std::filesystem::path, FString>> gFinishedByClaim;
+std::vector<FinishedByClaim_D> gFinishedByClaim;
 
 // How long the claims, and the start of the repairs that follows, have waited for commands of a VCS already: a host does all
 // of that before it shows anything, so they have CAssetWriter::kStartWaitMs together.
@@ -1958,27 +1970,51 @@ uint32 GetStartWaitMs () noexcept
 // An interrupted op that a start has finished.
 [[nodiscard]] FString DescribeFinishedOp (const SAssetOp& Op, const SAssetWriteReport& Report)
 {
-	const FString op = DescribeOpAsCommand(Op);
-	return Report.Whys.empty() ? op : FString::Format("{}: {}", op, DescribeLeftFiles(Report.Whys.size()));
+	FString text = DescribeOpAsCommand(Op);
+	const FString left = DescribeLeft(Report);
+	if (!left.IsEmpty())
+	{
+		text.AppendFormat(": {}", left);
+	}
+	if (!Report.Binned.empty())
+	{
+		text.AppendFormat("{}{}", left.IsEmpty() ? ": " : ", ", DescribeBinned(Report.Binned.size()));
+	}
+	return text;
 }
 
-void AddFinishedByClaim (const std::filesystem::path& Root, FString What)
+// The files that such an op left as they are, or without which it had to end.
+[[nodiscard]] std::vector<SDiagnostic> ListLeftFiles (const SAssetWriteReport& Report)
+{
+	std::vector<SDiagnostic> problems;
+	for (LeftFile_D& file : ListLeft(Report))
+	{
+		problems.push_back(MakeOpProblem(ESeverity::Warning, std::move(file.Why), file.Path));
+	}
+	return problems;
+}
+
+void AddFinishedByClaim (const std::filesystem::path& Root, FString Text, std::vector<SDiagnostic> Left)
 {
 	const std::lock_guard lock(gFinishedByClaimMutex);
-	gFinishedByClaim.emplace_back(platform::NormalizePath(Root), std::move(What));
+	gFinishedByClaim.push_back({ platform::NormalizePath(Root), std::move(Text), std::move(Left) });
 }
 
-void TakeFinishedByClaim (const std::filesystem::path& Root, std::vector<FString>& Out)
+void TakeFinishedByClaim (
+	const std::filesystem::path& Root,
+	std::vector<FString>& Out,
+	std::vector<SDiagnostic>& OutLeft)
 {
 	const std::filesystem::path root = platform::NormalizePath(Root);
 	const std::lock_guard lock(gFinishedByClaimMutex);
-	std::erase_if(gFinishedByClaim, [&] (std::pair<std::filesystem::path, FString>& Finished)
+	std::erase_if(gFinishedByClaim, [&] (FinishedByClaim_D& Finished)
 	{
-		if (Finished.first != root)
+		if (Finished.Root != root)
 		{
 			return false;
 		}
-		Out.push_back(std::move(Finished.second));
+		Out.push_back(std::move(Finished.Text));
+		OutLeft.insert(OutLeft.end(), Finished.Left.begin(), Finished.Left.end());
 		return true;
 	});
 }
@@ -3058,21 +3094,18 @@ struct CAssetRepairs::SImpl
 		return mount != nullptr ? mount->GetSourceFile(relative) : FString();
 	}
 
-	// What an op that wrote something left as somebody else had made it: each file with its reason, but not once more where a
-	// problem says it already.
+	// What an op that wrote something left as somebody else had made it, and what of its files is only in an undo folder: each
+	// file with its reason, but not once more where a problem says it already.
 	void AddLeftFiles (AssetOpOutcome_D& Outcome) const
 	{
-		const SAssetWriteReport& report = Outcome.Report;
-		for (size_t index = 0u; index < report.Changed.size() && index < report.Whys.size(); ++index)
+		for (const auto& [file, why] : ListLeft(Outcome.Report))
 		{
-			const FString& why = report.Whys[index];
 			if (std::any_of(
 				Outcome.Problems.begin(), Outcome.Problems.end(),
-				[&why] (const SDiagnostic& Problem) { return Problem.Message.Contains(why); }))
+				[&why = why] (const SDiagnostic& Problem) { return Problem.Message.Contains(why); }))
 			{
 				continue;
 			}
-			const FString& file = report.Changed[index];
 			SDiagnostic problem = MakeOpProblem(ESeverity::Warning, why, GetMetaSource(file).value_or(file.View()));
 			problem.File = GetSourceFile(file);
 			Outcome.Problems.push_back(std::move(problem));
@@ -3097,7 +3130,9 @@ struct CAssetRepairs::SImpl
 		{
 			AddRefusedAdd(Op.Outcome);
 		}
-		if (State == AssetOpState_E::Applied || (State == AssetOpState_E::NotApplied && Op.Outcome.Report.bChangedDisk))
+		const SAssetWriteReport& report = Op.Outcome.Report;
+		if (State == AssetOpState_E::Applied || (State == AssetOpState_E::NotApplied && report.bChangedDisk)
+			|| (State != AssetOpState_E::Unfinished && !(report.Kept.empty() && report.LoneMetas.empty())))
 		{
 			AddLeftFiles(Op.Outcome);
 		}
@@ -3495,6 +3530,7 @@ struct CAssetRepairs::SImpl
 
 	std::vector<SRoot> Roots;
 	std::vector<FString> FinishedAtStart;
+	std::vector<SDiagnostic> LeftAtStart;
 	bool bRebuildWriter = false;
 	bool bBusyQuerySet = false;
 
@@ -3583,7 +3619,7 @@ void CAssetRepairs::Start ()
 		CAssetWriter* writer = impl.Roots[index].Writer.get();
 		if (writer != nullptr)
 		{
-			TakeFinishedByClaim(writer->GetOwnerRoot(), impl.FinishedAtStart);
+			TakeFinishedByClaim(writer->GetOwnerRoot(), impl.FinishedAtStart, impl.LeftAtStart);
 		}
 		FString& error = whys[index];
 		std::optional<SOpJournalEntry> unfinished;
@@ -3597,6 +3633,8 @@ void CAssetRepairs::Start ()
 		if (bFinished && !report.bStoppedByVcs)
 		{
 			impl.FinishedAtStart.push_back(DescribeFinishedOp(unfinished->Op, report));
+			const std::vector<SDiagnostic> left = ListLeftFiles(report);
+			impl.LeftAtStart.insert(impl.LeftAtStart.end(), left.begin(), left.end());
 			log::Info(
 				log::Assets, "finished an operation a previous run left unfinished ({})",
 				FString::FromPath(writer->GetJournalPath()));
@@ -3989,6 +4027,11 @@ const std::vector<FString>& CAssetRepairs::GetFinishedAtStart () const noexcept
 	return Impl->FinishedAtStart;
 }
 
+const std::vector<SDiagnostic>& CAssetRepairs::GetLeftAtStart () const noexcept
+{
+	return Impl->LeftAtStart;
+}
+
 std::optional<FString> CAssetRepairs::GetRewriteRefusal (MountId Mount) const
 {
 	return Impl->GetRewriteRefusal(Mount);
@@ -4328,7 +4371,7 @@ SOwnership TakeOwnership (
 	if (bFinished && !report.bStoppedByVcs)
 	{
 		out.bRolledForward = true;
-		AddFinishedByClaim(Root, DescribeFinishedOp(unfinished->Op, report));
+		AddFinishedByClaim(Root, DescribeFinishedOp(unfinished->Op, report), ListLeftFiles(report));
 		log::Info(
 			log::Assets, "finished an operation a previous run left unfinished: {} ({})", DescribeOp(unfinished->Op),
 			FString::FromPath(writer.GetJournalPath()));

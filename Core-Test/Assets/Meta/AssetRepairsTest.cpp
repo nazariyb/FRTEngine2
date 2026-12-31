@@ -3342,13 +3342,17 @@ TEST(AssetRepairs, AStaleOpIsPlannedAgainAsOftenAsItAskedForAndAnUndoNever)
 	// Both are over, so neither is told as if somebody would try again; both say which file it was, and what became of it.
 	for (const size_t index : { size_t(1u), size_t(2u) })
 	{
-		ASSERT_EQ(told.Outcomes[index].Problems.size(), 1u) << told.Describe().CStr();
+		// What the file held before the first write is in the folder of that one alone, and the undo would have brought it back.
+		ASSERT_EQ(told.Outcomes[index].Problems.size(), index) << told.Describe().CStr();
 		const FString& message = told.Outcomes[index].Problems[0].Message;
 		EXPECT_FALSE(message.Contains("planned again")) << message.CStr();
 		EXPECT_TRUE(message.Contains("'/Project/a.png.meta'")) << message.CStr();
 		EXPECT_TRUE(message.Contains("it changed, or is gone")) << message.CStr();
 		EXPECT_TRUE(message.EndsWith("nothing was written")) << message.CStr();
 	}
+	EXPECT_TRUE(told.Outcomes[2].Problems[1].Message.StartsWith(
+		"'/Project/a.png.meta' as it was before is nowhere but in 'Local/Assets/Undo/"))
+		<< told.Describe().CStr();
 }
 
 // Each of the refusals comes before anything is written or asked of the VCS.
@@ -3933,11 +3937,9 @@ TEST(AssetRepairs, AnOpLeftUnfinishedIsToldOfAgainWhenItEnds)
 		{
 			EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Abandoned);
 			EXPECT_EQ(told.Outcomes[2].State, AssetOpState_E::Abandoned);
-			ASSERT_EQ(told.Outcomes[2].Problems.size(), 1u) << told.Describe().CStr();
-			EXPECT_EQ(
-				told.Outcomes[2].Problems[0].Message, "'/Project/a.png.meta' was not moved to '/Project/b.png.meta'");
-			EXPECT_TRUE(tree.Exists("a.png.meta"));
-			EXPECT_FALSE(tree.Exists("b.png.meta"));
+			EXPECT_TRUE(told.Outcomes[2].Problems.empty()) << told.Describe().CStr();
+			EXPECT_FALSE(tree.Exists("a.png.meta"));
+			EXPECT_EQ(tree.MetaGuid("b.png"), MakeGuid(GuidA)) << "beside its asset, which had moved";
 			(void)repairs.SubmitRetry(ProjectMountId, lines[0].Id, told.Listen());
 			ASSERT_TRUE(repairs.WaitForOps(30.0));
 			EXPECT_EQ(told.Outcomes.back().State, AssetOpState_E::Refused) << "nothing is unfinished any more";
@@ -4378,11 +4380,11 @@ TEST(AssetRepairs, AnOpThatRunsSaysHowFarItIsAndOneThatWaitsForTheScanDoesNot)
 
 namespace
 {
-std::filesystem::path MakeKept (const CRepairTree& Tree, const SGuid& Id)
+std::filesystem::path MakeKept (const CRepairTree& Tree, const SGuid& Id, FStringView Text = "kept")
 {
 	const std::filesystem::path folder = GetUndoFolder(Tree.Tree.ProjectDir(), Id);
 	EXPECT_TRUE(platform::MakeFolder(folder));
-	EXPECT_TRUE(platform::WriteFileText(folder / "0", "kept"));
+	EXPECT_TRUE(platform::WriteFileText(folder / "0", Text));
 	return folder;
 }
 
@@ -4405,7 +4407,8 @@ TEST(AssetRepairs, AStartAndAnEndForgetWhatIsKeptForUndosButNotWhatAnUnfinishedO
 	WritePair(tree, "a.png", GuidA);
 	const std::filesystem::path old = MakeKept(tree, SGuid::NewRandom());
 	const SGuid unfinished = LeaveUnfinishedTrash(tree, "/Project/a.png");
-	const std::filesystem::path needed = MakeKept(tree, unfinished);
+	const std::filesystem::path needed =
+		MakeKept(tree, unfinished, platform::ReadFileText(tree.Tree.ProjectContent() / "a.png").value_or(FString()));
 	std::filesystem::path kept;
 	{
 		CRig rig(tree);
@@ -4502,7 +4505,11 @@ TEST(AssetRepairs, AnUnfinishedOperationKeepsItsOwnReason)
 		ASSERT_EQ(lines.size(), 1u);
 		EXPECT_EQ(lines[0].Id, unfinished);
 		EXPECT_EQ(lines[0].Verb, "delete");
-		EXPECT_EQ(lines[0].Why, "locked by Оля");
+		EXPECT_EQ(
+			lines[0].Why,
+			"A deletion could not go on. The deletion of /Project/a.png (2 files) is not finished: locked by Оля. \"Retry\" "
+			"goes on with what is there now, \"Abandon\" ends it where it stands and puts back files that got lost on the "
+			"way");
 	};
 	checkLine();
 	Told_T told;

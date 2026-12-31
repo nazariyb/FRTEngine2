@@ -5,9 +5,12 @@
 #include <set>
 #include <span>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "Assets/FileHash.h"
 #include "Assets/Meta/LifecycleTypes.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/OpSummary.h"
 #include "Assets/Meta/OpUndo.h"
@@ -134,7 +137,7 @@ bool MakesNewMeta (const SAssetOpStep& Step)
 
 std::filesystem::path GetSecondNamePath (const std::filesystem::path& UndoFolder, size_t Step)
 {
-	return UndoFolder / FString::Format("second-{}", Step).ToPath();
+	return UndoFolder / FString::Format("{}{}", FStringView(kSecondPrefix), Step).ToPath();
 }
 
 
@@ -287,13 +290,31 @@ void OpWatch_T::GiveSecondName (size_t Step)
 		{
 			return;
 		}
-		platform::RemoveFile(name);
+		if (!PutSecondNameAside(Step))
+		{
+			return;
+		}
 	}
 	bool bLinked = false;
 	if (!platform::LinkOrCopyFile(file, name, nullptr, &bLinked) || !bLinked)
 	{
 		platform::RemoveFile(name);
 	}
+}
+
+// Another file has the place of the one with the second name of Step, which may be nowhere else by now.
+bool OpWatch_T::PutSecondNameAside (size_t Step) const
+{
+	const std::filesystem::path name = GetSecondName(Step);
+	std::filesystem::path aside;
+	uint32 number = 0u;
+	do
+	{
+		aside = name;
+		aside += FString::Format(".{}", ++number).ToPath();
+	}
+	while (platform::Stat(aside).has_value());
+	return platform::MoveFileNoReplace(name, aside);
 }
 
 FString OpWatch_T::PutBackOfEarlierRun (const std::vector<bool>& Done)
@@ -366,6 +387,12 @@ void OpWatch_T::FindLost (const std::vector<bool>& Done, uint32 LongestMs)
 		return std::ranges::binary_search(PutAway, Step) || FindPlace(Step) == Place_E::Nowhere;
 	});
 	AddTakenBack();
+	if (!bCutShort)
+	{
+		std::vector<Untrashed_D> untrashed = FindUntrashed(Done);
+		AskForUntrashed(untrashed);
+		AskForSources(Done);
+	}
 }
 
 // Of an earlier run, whose journal says which steps were done; it may have lost that, and then every Move may be done.
@@ -528,6 +555,7 @@ std::vector<size_t> OpWatch_T::FindMissing ()
 			MarkReplaced(*seen.Provider);
 		}
 	}
+	Lent.reset();   // others may be missing now
 	std::vector<size_t> missing;
 	for (size_t index = 0u; index < Steps.size(); ++index)
 	{
@@ -571,25 +599,67 @@ bool OpWatch_T::IsLeftToItsSteps (size_t Step)
 
 /**
  * A meta that has moved is written over at its new place, and a command that has put its asset back at the old one has most often
- * put the meta there too, as it was. What was written would only be a meta without an asset. Where the VCS knew the asset alone,
- * the meta has to be beside it again. One that is there with other bytes is another state: it had changes that are only in what
- * was written.
+ * put the meta there too, as it was or in an older state. What was written would only be a meta without an asset: what the file
+ * held before the operation stays in the undo folder then. Where the VCS knew the asset alone, the meta has to be beside it
+ * again. Beside an asset that is at both places, one with other bytes at the old one is another state: it had changes that are
+ * only in what was written. And a meta that the operation has made where none was is nothing without its asset.
  */
 OpWatch_T::Place_E OpWatch_T::FindPlace (size_t Step)
 {
-	const size_t moved = Steps[Step].Step->Kind != EAssetOpStep::Move ? FindMoveUnder(Step) : kNoStep;
+	const SAssetOpStep& step = *Steps[Step].Step;
+	const bool bMove = step.Kind == EAssetOpStep::Move;
+	const size_t moved = bMove ? Step : FindMoveUnder(Step);
 	if (moved == kNoStep)
+	{
+		const bool bNewMeta = step.Prior == EAssetOpPrior::Absent
+			&& GetMetaSource(step.Kind == EAssetOpStep::CopyFile ? step.ToPath : step.Path).has_value();
+		return bNewMeta && !HasItsAsset(Step) ? Place_E::Nowhere : Place_E::New;
+	}
+	const size_t pair = Pairs[moved];
+	if (bMove && (pair == kNoStep || !GetMetaSource(step.ToPath).has_value()))
 	{
 		return Place_E::New;
 	}
-	const size_t pair = Pairs[moved];
 	const bool bPairAtOld = pair != kNoStep && StatFile(Steps[pair].From).has_value();
-	const bool bPairAtNew = pair != kNoStep && StatFile(Steps[pair].To).has_value();
+	const bool bPairAtNew = pair != kNoStep
+		&& (StatFile(Steps[pair].To).has_value()
+			|| (States[pair].bReplaced && !States[pair].bStays && HasLastBytes(pair)));   // it comes there
+	const bool bApart = bPairAtOld && !bPairAtNew;
 	if (const std::optional<platform::SFileStat> from = StatFile(Steps[moved].From); from.has_value())
 	{
-		return (!bPairAtNew || bPairAtOld) && HasLastBytesAtOldPlace(moved, *from) ? Place_E::Nowhere : Place_E::New;
+		return bApart || (!bMove && (!bPairAtNew || bPairAtOld) && HasLastBytesAtOldPlace(moved, *from))
+			? Place_E::Nowhere
+			: Place_E::New;
 	}
-	return bPairAtOld && !bPairAtNew && !FindLastName(moved).empty() ? Place_E::Old : Place_E::New;
+	return bApart ? Place_E::Old : Place_E::New;
+}
+
+bool OpWatch_T::HasItsAsset (size_t Step) const
+{
+	const SAssetOpStep& step = *Steps[Step].Step;
+	const FString asset(
+		GetMetaSource(step.Kind == EAssetOpStep::CopyFile ? step.ToPath : step.Path).value_or(FStringView()));
+	std::filesystem::path file = GetTarget(Step);
+	if (StatFile(file.replace_extension()).has_value())
+	{
+		return true;
+	}
+	for (size_t index = 0u; index < Steps.size(); ++index)
+	{
+		const SAssetOpStep& other = *Steps[index].Step;
+		const bool bWritten = other.Kind == EAssetOpStep::WriteFile;
+		if (other.Kind == EAssetOpStep::Trash && other.Path == asset && std::ranges::binary_search(PutAway, index))
+		{
+			return true;
+		}
+		if (MakesFile(other) && (bWritten ? other.Path : other.ToPath) == asset)
+		{
+			return std::ranges::binary_search(PutAway, index)
+				|| ((States[index].bDone || other.Kind == EAssetOpStep::Move) && !States[index].bStays
+					&& HasLastBytes(index));
+		}
+	}
+	return false;
 }
 
 std::filesystem::path OpWatch_T::FindLastName (size_t Step) const
@@ -598,14 +668,77 @@ std::filesystem::path OpWatch_T::FindLastName (size_t Step) const
 	{
 		return name;
 	}
+	if (std::filesystem::path name = FindLentName(Step); !name.empty())
+	{
+		return name;
+	}
 	const size_t pair = Pairs[Step];
 	if (pair == kNoStep || Overwriters[Step] == kNoStep
 		|| (!StatFile(Steps[pair].To).has_value() && !StatFile(Steps[pair].From).has_value()
-			&& !StatFile(GetSecondName(pair)).has_value()))
+			&& !StatFile(GetSecondName(pair)).has_value() && FindLentName(pair).empty()))
 	{
 		return {};
 	}
 	return FindKeptFile(Steps[Overwriters[Step]].Step->PriorHash);
+}
+
+/**
+ * A file gets its second name only shortly before it moves. An undo copies from the folder of the operation that it takes back,
+ * which had moved the same files: that folder has a name of each. Which one is whose is told by the bytes, and each file goes to
+ * one step alone, or two assets with the same bytes would be one file from then on.
+ */
+std::filesystem::path OpWatch_T::FindLentName (size_t Step) const
+{
+	if (!Lent.has_value())
+	{
+		Lent.emplace();
+		std::map<hash::SContentHash, std::vector<size_t>> wanted;   // by the bytes, the last step first
+		const std::vector<std::filesystem::path> folders = FindKeepers();
+		for (size_t index = folders.empty() ? 0u : Steps.size(); index-- > 0u;)
+		{
+			const SAssetOpStep& step = *Steps[index].Step;
+			if (step.Kind == EAssetOpStep::Move && step.Hash.IsValid() && !StatFile(Steps[index].From).has_value()
+				&& !StatFile(Steps[index].To).has_value() && !StatFile(GetSecondName(index)).has_value())
+			{
+				wanted[step.Hash].push_back(index);
+			}
+		}
+		const std::optional<KeptNames_T> names =
+			wanted.empty() ? std::nullopt : std::make_optional<KeptNames_T>(UndoFolder.parent_path());
+		std::unordered_set<platform::SFileIdentity, KeptNames_T::IdentityHash_T> seen;   // one file may have two names there
+		for (size_t at = 0u; at < folders.size() && !wanted.empty(); ++at)
+		{
+			for (std::filesystem::path& file : names->FindOnlyCopies(folders[at]))
+			{
+				if (wanted.empty() || bCutShort)
+				{
+					break;
+				}
+				const std::optional<platform::SFileIdentity> identity = platform::GetFileIdentity(file);
+				if (identity.has_value() && !seen.insert(*identity).second)
+				{
+					continue;
+				}
+				// The files may be large, and nobody waits any longer.
+				bCutShort = IsEnding() || GetClockMs() >= AnswerUntilMs;
+				bCompared = true;
+				const std::optional<hash::SContentHash> hash = bCutShort ? std::nullopt : HashFileStable(file);
+				const auto found = hash.has_value() ? wanted.find(*hash) : wanted.end();
+				if (found == wanted.end())
+				{
+					continue;
+				}
+				Lent->emplace(found->second.back(), std::move(file));
+				found->second.pop_back();
+				if (found->second.empty())
+				{
+					wanted.erase(found);
+				}
+			}
+		}
+	}
+	const auto lent = Lent->find(Step);
+	return lent != Lent->end() ? lent->second : std::filesystem::path();
 }
 
 std::filesystem::path OpWatch_T::FindKeptFile (const hash::SContentHash& Hash) const
@@ -642,6 +775,9 @@ void OpWatch_T::Begin (bool bReplay, const std::vector<bool>& Done)
 		if (step.Step->Kind == EAssetOpStep::Trash)
 		{
 			state.Source = StatFile(step.From);
+			// It was there when the operation was planned.
+			state.bOther = !bReplay && !state.Source.has_value() && IsWatched(index);
+			bDisturbed = bDisturbed || state.bOther;
 		}
 		else if (step.Step->Kind == EAssetOpStep::Move)
 		{
@@ -695,7 +831,16 @@ bool OpWatch_T::Before (size_t Step)
 		GiveSecondName(Step);
 	}
 	const VcsLook_D look = seen->Provider->Look();
-	return (look.Activity == VcsActivity_E::Quiet && look.Stamp == seen->Stamp) || Settle(*seen, false);
+	if (!(look.Activity == VcsActivity_E::Quiet && look.Stamp == seen->Stamp) && !Settle(*seen, false))
+	{
+		return false;
+	}
+	// A `git clean` writes nothing that a look could tell of, and a file that is gone counts as deleted.
+	States[Step].bOther = States[Step].bOther
+		|| (Steps[Step].Step->Kind == EAssetOpStep::Trash && seen->Stamp != 0u
+			&& !IsStill(Steps[Step].From, States[Step].Source));
+	bDisturbed = bDisturbed || States[Step].bOther;
+	return true;
 }
 
 size_t OpWatch_T::FindMoveUnder (size_t Step) const
@@ -719,7 +864,9 @@ void OpWatch_T::After (size_t Step)
 	const WatchedStep_D& step = Steps[Step];
 	State_D& state = States[Step];
 	state.bDone = true;
-	if (OnStep)
+	state.bOther = state.bOther || (step.Step->Kind == EAssetOpStep::Trash && WasTakenFirst(Step));
+	bDisturbed = bDisturbed || state.bOther;
+	if (OnStep && !state.bOther)   // else the kept file is still to go: also when this process ends before TrashUntaken
 	{
 		OnStep(Step, true);
 	}
@@ -762,6 +909,31 @@ void OpWatch_T::AfterBack (size_t Step)
 	{
 		OnStep(Step, false);
 	}
+}
+
+// A file that went to the Bin has a name there.
+bool OpWatch_T::WasTakenFirst (size_t Step)
+{
+	const std::optional<platform::SFileStat>& source = States[Step].Source;
+	if (!IsWatched(Step) || !source.has_value() || !source->Identity.IsValid())
+	{
+		return false;
+	}
+	if (!KeptLinks.has_value())
+	{
+		KeptNames.emplace(UndoFolder.parent_path());
+		KeptLinks.emplace();
+		for (std::filesystem::path& file : KeptNames_T::FindAll(UndoFolder))
+		{
+			if (const std::optional<platform::SFileIdentity> identity = platform::GetFileIdentity(file);
+				identity.has_value())
+			{
+				KeptLinks->emplace(*identity, std::move(file));
+			}
+		}
+	}
+	const auto kept = KeptLinks->find(source->Identity);
+	return kept != KeptLinks->end() && !KeptNames->HasNameElsewhere(kept->second);
 }
 
 VcsFailure_E OpWatch_T::OnFailure (size_t Step)
@@ -853,9 +1025,9 @@ WatchStop_E OpWatch_T::WaitForRest (Seen_D& Seen, uint64 BeganMs)
 
 FString OpWatch_T::FindLeftLock (const Seen_D& Seen) const
 {
-	return LongestWaitMs == ~0u && Seen.Provider->Look().Activity == VcsActivity_E::Locked
-		? Seen.Provider->FindLockFile()
-		: FString();
+	const VcsLook_D look = Seen.Provider->Look();
+	const bool bStays = look.Activity == VcsActivity_E::Locked && (LongestWaitMs == ~0u || look.QuietMs >= kQuietMs);
+	return bStays ? Seen.Provider->FindLockFile() : FString();
 }
 
 /**
@@ -868,6 +1040,7 @@ FString OpWatch_T::FindLeftLock (const Seen_D& Seen) const
 bool OpWatch_T::Settle (Seen_D& Seen, bool bAtEnd)
 {
 	const uint64 beganMs = GetClockMs();
+	bDisturbed = true;
 	Seen.Rest.Restart();
 	bool bLong = bAtEnd && !bMetasOnly;
 	bool bPutsAway = false;
@@ -931,8 +1104,9 @@ bool OpWatch_T::Settle (Seen_D& Seen, bool bAtEnd)
 
 /**
  * Most programs save into a new file that takes the old one's name, and a command that only looks at the tree may run beside
- * them: that is no reason to stop, and the file goes on as it is now, also under its second name. False when the file is not
- * there, or when it is a written one that holds again what it held before the op: that was a command.
+ * them: that is no reason to stop, and the file goes on as it is now, also under its second name. It may have been a command
+ * all the same (`git reset --hard`), so the one before keeps a name of its own. False when the file is not there, or when it is
+ * a written one that holds again what it held before the op: that was a command.
  */
 bool OpWatch_T::TakeAsSaved (size_t Step)
 {
@@ -947,9 +1121,12 @@ bool OpWatch_T::TakeAsSaved (size_t Step)
 		return false;
 	}
 	(state.bDone ? state.Target : state.Source) = now;
-	if (const std::filesystem::path name = GetSecondName(Step); platform::Stat(name).has_value())
+	state.bOther = step.Kind == EAssetOpStep::Trash;
+	bDisturbed = true;
+	if (const std::optional<platform::SFileStat> named = platform::Stat(GetSecondName(Step));
+		named.has_value() && named->Identity != now->Identity)
 	{
-		platform::RemoveFile(name);
+		(void)PutSecondNameAside(Step);
 		GiveSecondName(Step);
 	}
 	return true;
@@ -1012,6 +1189,88 @@ void OpWatch_T::JoinPair (size_t Step)
 	state.bBack = !state.bDone;
 }
 
+void OpWatch_T::JoinHalves ()
+{
+	for (size_t index = 0u; index < Steps.size(); ++index)
+	{
+		const size_t asset = Pairs[index];
+		const WatchedStep_D& meta = Steps[index];
+		if (asset == kNoStep || meta.bCaseOnly || !GetMetaSource(meta.Step->ToPath).has_value())
+		{
+			continue;
+		}
+		const bool bNew = StatFile(Steps[asset].To).has_value();
+		const bool bMetaNew = StatFile(meta.To).has_value();
+		if (bNew == StatFile(Steps[asset].From).has_value() || bMetaNew == StatFile(meta.From).has_value()
+			|| bNew == bMetaNew)
+		{
+			continue;
+		}
+		if (FString error; !platform::MoveFileNoReplace(bNew ? meta.From : meta.To, bNew ? meta.To : meta.From, &error))
+		{
+			log::Warning(
+				log::Assets, "'{}' stands apart from its file, and could not be moved to it: {}",
+				unicode::ToDisplayText(bNew ? meta.Step->Path : meta.Step->ToPath), unicode::ToDisplayText(error));
+			continue;
+		}
+		States[index].bDone = bNew;
+		States[index].bBack = !bNew;
+		if (!std::ranges::contains(PutBack, index))
+		{
+			PutBack.push_back(index);
+			Joined.push_back(index);
+		}
+	}
+	std::ranges::sort(PutBack);
+}
+
+/**
+ * Asked by names alone: a stash has the whole tree as it was when it was made, with each half where it stood then. Of a half that
+ * it does not have, the place where it is now counts.
+ */
+void OpWatch_T::CountApart ()
+{
+	for (const Seen_D& seen : Providers)
+	{
+		std::vector<std::pair<size_t, size_t>> pairs;   // an asset and its meta
+		std::vector<VcsMissing_D> files;                // four for each: both places of both
+		for (size_t index = 0u; index < Steps.size(); ++index)
+		{
+			const size_t asset = Pairs[index];
+			if (asset == kNoStep || Steps[index].Provider != seen.Provider || !IsWatched(index)
+				|| Steps[index].bCaseOnly || !GetMetaSource(Steps[index].Step->ToPath).has_value())
+			{
+				continue;
+			}
+			pairs.emplace_back(asset, index);
+			for (const size_t half : { asset, index })
+			{
+				files.push_back({ FString::FromPath(Steps[half].To) });
+				files.push_back({ FString::FromPath(Steps[half].From) });
+			}
+		}
+		std::vector<bool> held;
+		if (pairs.empty() || AskPutAway(*seen.Provider, files, held).Error != EVcsError::None)
+		{
+			continue;
+		}
+		for (size_t at = 0u; at < pairs.size(); ++at)
+		{
+			const auto isAt = [&] (size_t Half, size_t Place)
+			{
+				const WatchedStep_D& step = Steps[Half == 0u ? pairs[at].first : pairs[at].second];
+				const size_t first = 4u * at + 2u * Half;
+				return held[first + Place]
+					|| (!held[first + 1u - Place] && StatFile(Place == 0u ? step.To : step.From).has_value());
+			};
+			const bool bStashed = held[4u * at] || held[4u * at + 1u] || held[4u * at + 2u] || held[4u * at + 3u];
+			const bool bTogether = (isAt(0u, 0u) && isAt(1u, 0u)) || (isAt(0u, 1u) && isAt(1u, 1u));
+			const bool bBoth = (isAt(0u, 0u) || isAt(0u, 1u)) && (isAt(1u, 0u) || isAt(1u, 1u));
+			Apart += bStashed && bBoth && !bTogether ? 1u : 0u;
+		}
+	}
+}
+
 /**
  * Of the files that the operation has moved or made: those that are gone, and are not at their old place either, are asked for
  * at the VCS, and get their place back where it does not have them. Then once more, unless it was quiet for so long that no
@@ -1023,6 +1282,7 @@ void OpWatch_T::PutBackLost (Seen_D& Seen, uint64 BeganMs, bool bAtRest)
 	{
 		const uint64 stamp = Seen.Provider->Look().Stamp;
 		MarkReplaced(*Seen.Provider);
+		Lent.reset();
 		std::vector<size_t> lost;
 		for (size_t index = 0u; index < Steps.size(); ++index)
 		{
@@ -1198,23 +1458,34 @@ size_t OpWatch_T::BringBack (const std::vector<size_t>& Lost)
 	{
 		return 0u;
 	}
-	for (const size_t lost : Lost)
+	// An asset has its place by now when the turn of its meta comes.
+	std::vector<size_t> inOrder = Lost;
+	std::ranges::stable_partition(inOrder, [this] (size_t Step)
 	{
-		// In the order of the steps: an asset has its place by now when the turn of its meta comes.
+		const SAssetOpStep& step = *Steps[Step].Step;
+		return !GetMetaSource(step.ToPath.IsEmpty() ? step.Path : step.ToPath).has_value();
+	});
+	for (const size_t lost : inOrder)
+	{
 		const Place_E place = std::ranges::binary_search(PutAway, lost) ? Place_E::Nowhere : FindPlace(lost);
 		if (place == Place_E::Nowhere)
 		{
 			continue;
 		}
 		size_t step = lost;
+		const std::filesystem::path* target = nullptr;
 		if (place == Place_E::Old && !States[lost].bStays)
 		{
-			step = FindMoveUnder(lost);
-			States[step].bWrittenOver = false;
-			States[step].bDone = false;
-			States[step].bBack = true;
+			const size_t moved = Steps[lost].Step->Kind == EAssetOpStep::Move ? lost : FindMoveUnder(lost);
+			States[moved].bWrittenOver = false;
+			States[moved].bDone = false;
+			States[moved].bBack = true;
+			// As it was before; else as it was written.
+			const bool bAsBefore = moved == lost || !FindLastName(moved).empty();
+			step = bAsBefore ? moved : lost;
+			target = bAsBefore ? nullptr : &Steps[moved].From;
 		}
-		if (States[lost].bStays || !GiveBack(step))
+		if (States[lost].bStays || !GiveBack(step, target))
 		{
 			Gone.push_back(lost);
 			continue;
@@ -1225,6 +1496,8 @@ size_t OpWatch_T::BringBack (const std::vector<size_t>& Lost)
 			PutBack.push_back(step);
 		}
 	}
+	std::ranges::sort(PutBack);
+	std::ranges::sort(Gone);
 	return count;
 }
 
@@ -1315,7 +1588,8 @@ std::vector<bool> OpWatch_T::FindDone () const
 	{
 		done[index] = States[index].bDone && !std::ranges::binary_search(PutAway, index)
 			&& (!MakesFile(*Steps[index].Step) || Steps[index].Provider == nullptr
-				|| StatFile(GetTarget(index)).has_value());
+				|| StatFile(GetTarget(index)).has_value())
+			&& !(Steps[index].Step->Kind == EAssetOpStep::Trash && StatFile(Steps[index].From).has_value());
 	}
 	return done;
 }
@@ -1345,14 +1619,766 @@ void OpWatch_T::AddTakenSources (std::vector<size_t>& InOutPutAway, std::vector<
 	}
 }
 
+/**
+ * The files that a deletion has not come to have a name at their place yet, or in the Recycle Bin where the journal lost a note:
+ * what is left in the undo folder alone was taken away or replaced. Which step a kept file is of is found by its bytes, since the
+ * undo folder is numbered as the operation was planned (OpUndo.h). Of files with the same bytes any may be any other.
+ */
+std::vector<Untrashed_D> OpWatch_T::FindUntrashed (const std::vector<bool>& Done) const
+{
+	const auto isLeft = [&] (size_t Step)
+	{
+		return Steps[Step].Step->Kind == EAssetOpStep::Trash && Steps[Step].Provider != nullptr
+			&& !(Step < Done.size() && Done[Step]);
+	};
+	std::vector<size_t> left;
+	for (size_t index = 0u; index < Steps.size(); ++index)
+	{
+		if (isLeft(index))
+		{
+			left.push_back(index);
+		}
+	}
+	std::vector<Untrashed_D> files;
+	if (left.empty())
+	{
+		return files;
+	}
+	for (const std::filesystem::path& name : KeptNames_T(UndoFolder.parent_path()).FindOnlyCopies(UndoFolder))
+	{
+		const std::optional<hash::SContentHash> hash = HashFileStable(name);
+		const auto step = std::ranges::find_if(left, [&] (size_t Step)
+		{
+			return hash.has_value() && Steps[Step].Step->Hash == *hash && !HaveSameBytes(Steps[Step].From, name);
+		});
+		if (step != left.end())
+		{
+			files.push_back({ *step, name, StatFile(Steps[*step].From).has_value() });
+			left.erase(step);
+		}
+	}
+	std::ranges::sort(files, {}, &Untrashed_D::Step);
+	return files;
+}
+
+void OpWatch_T::AskForUntrashed (std::vector<Untrashed_D>& InOutFiles)
+{
+	std::vector<Untrashed_D> left;
+	for (const Seen_D& seen : Providers)
+	{
+		std::vector<Untrashed_D> asked;
+		std::vector<VcsMissing_D> files;
+		for (const Untrashed_D& file : InOutFiles)
+		{
+			if (Steps[file.Step].Provider == seen.Provider)
+			{
+				asked.push_back(file);
+				files.push_back({ FString::FromPath(Steps[file.Step].From), FString::FromPath(file.Name) });
+			}
+		}
+		std::vector<bool> held;
+		if (!asked.empty() && !bCutShort)
+		{
+			(void)AskPutAway(*seen.Provider, files, held);   // that it does not say: the file is somewhere twice then
+		}
+		for (size_t at = 0u; at < asked.size(); ++at)
+		{
+			if (at < held.size() && held[at] && !bCutShort)
+			{
+				PutAway.push_back(asked[at].Step);
+			}
+			else
+			{
+				left.push_back(std::move(asked[at]));
+			}
+		}
+	}
+	std::ranges::sort(PutAway);
+	std::ranges::sort(left, {}, &Untrashed_D::Step);
+	InOutFiles = std::move(left);
+}
+
+/**
+ * The process ended between two halves, or before its first file, and a stash has the rest. Somebody who goes on finds the files
+ * gone, or as they were committed at the place that they were to go to, and calls the operation finished; and with the next pop
+ * the halves are apart.
+ */
+void OpWatch_T::AskForSources (const std::vector<bool>& Done)
+{
+	for (const Seen_D& seen : Providers)
+	{
+		std::vector<size_t> asked;
+		std::vector<VcsMissing_D> files;
+		for (size_t index = 0u; index < Steps.size(); ++index)
+		{
+			if (Steps[index].Provider == seen.Provider && Steps[index].Step->Kind == EAssetOpStep::Move
+				&& !Steps[index].bCaseOnly && !(index < Done.size() && Done[index])
+				&& !std::ranges::binary_search(PutAway, index) && !StatFile(Steps[index].From).has_value())
+			{
+				asked.push_back(index);
+				files.push_back({ FString::FromPath(Steps[index].From) });
+			}
+		}
+		std::vector<bool> held;
+		if (!asked.empty() && !bCutShort)
+		{
+			(void)AskPutAway(*seen.Provider, files, held);   // nothing is lost where it does not say
+		}
+		for (size_t at = 0u; at < held.size() && !bCutShort; ++at)
+		{
+			if (held[at])
+			{
+				PutAway.push_back(asked[at]);
+			}
+		}
+		std::ranges::sort(PutAway);
+	}
+}
+
+FString OpWatch_T::PutBackUntrashed (const std::vector<bool>& Done, bool bEnds)
+{
+	std::vector<Untrashed_D> files = FindUntrashed(Done);
+	AnswerUntilMs = LongestWaitMs != ~0u ? GetClockMs() + LongestWaitMs : AnswerUntilMs;
+	AskForUntrashed(files);
+	if (!bEnds)
+	{
+		AskForSources(Done);
+	}
+	if (bCutShort)
+	{
+		return IsEnding()
+			? FString("this process ends")
+			: FString("the version control system did not say in time whether it has files of it put away");
+	}
+	if (!bEnds && !PutAway.empty())
+	{
+		return {};
+	}
+	const auto isMeta = [this] (size_t Step) { return GetMetaSource(Steps[Step].Step->Path).has_value(); };
+	std::ranges::stable_partition(files, [&isMeta] (const Untrashed_D& File) { return !isMeta(File.Step); });
+	std::vector<Untrashed_D> toBin;
+	for (Untrashed_D& file : files)
+	{
+		const std::filesystem::path& place = Steps[file.Step].From;
+		if (bEnds && !file.bTaken && isMeta(file.Step) && !HasItsAsset(file.Step))
+		{
+			toBin.push_back(std::move(file));   // where its asset is: nobody wants a meta alone
+			continue;
+		}
+		FString error;
+		if (!file.bTaken && MakeFolderFor(place, &error) && platform::LinkOrCopyFile(file.Name, place, &error))
+		{
+			if (bEnds)
+			{
+				PutBack.push_back(file.Step);
+			}
+			continue;
+		}
+		if (!file.bTaken)
+		{
+			log::Warning(
+				log::Assets, "'{}' is gone, and could not be put back: {}",
+				unicode::ToDisplayText(Steps[file.Step].Step->Path), unicode::ToDisplayText(error));
+			file.bTaken = true;
+		}
+		toBin.push_back(std::move(file));
+	}
+	TrashKept(toBin);
+	bUntrashedBack = bEnds;
+	return {};
+}
+
+bool OpWatch_T::MakeMeta (size_t Step, const std::filesystem::path& Place, const std::vector<bool>& Done, bool bEnds)
+{
+	const SAssetOpStep& step = *Steps[Step].Step;
+	if (step.Kind == EAssetOpStep::WriteFile && (!bEnds || States[Step].bDone || (Step < Done.size() && Done[Step])))
+	{
+		return platform::WriteFileNew(Place, step.Bytes);
+	}
+	const hash::SContentHash& hash = step.Kind == EAssetOpStep::WriteFile ? step.PriorHash : step.Hash;
+	std::filesystem::path name = step.Kind == EAssetOpStep::Move || step.Kind == EAssetOpStep::CopyFile
+		? FindLastName(Step)
+		: std::filesystem::path();
+	name = name.empty() && hash.IsValid() ? FindKeptFile(hash) : std::move(name);
+	if (name.empty() && step.Kind == EAssetOpStep::CopyFile && IsKeptFile(step.Path))
+	{
+		const std::filesystem::path kept = step.Path.ToPath();
+		name = UndoFolder.parent_path() / kept.parent_path().filename() / kept.filename();
+	}
+	return !name.empty() && platform::LinkOrCopyFile(name, Place);
+}
+
+/**
+ * An asset with its meta has one place, or two when it moves. An operation is about thousands of them, and nearly all are whole:
+ * the VCS is asked once, about the others.
+ */
+void OpWatch_T::MatchMetas (const std::vector<bool>& Done, bool bEnds)
+{
+	struct Place_D
+	{
+		FString Asset;   // mount path
+		std::filesystem::path File;
+		size_t Other = kNoStep;
+		std::vector<size_t> Metas;   // the steps about the meta that is to be here
+		bool bLinks = false;         // more than one move comes here or goes from here
+		bool bAsset = false;         // a step is about the asset
+		bool bTaken = false;         // a step has taken the asset away
+		bool bTarget = false;        // a move of it comes here
+		bool bPut = false;           // a step has put the meta here
+		bool bMade = false;          // a step has made the asset
+		bool bReturned = false;      // a move had taken the asset away, and it is here again
+		bool bUnnoted = false;       // a step is to make the meta where none was, and the journal does not have it as done
+		bool bOthers = false;        // a file that the operation wanted to make here it has not made: whatever is here is another
+	};
+
+	if (bMetasOnly || bCutShort)
+	{
+		return;
+	}
+	JoinHalves();
+	std::vector<Place_D> places;
+	std::vector<const IVcsProvider*> providers;   // beside places
+	TStringMapIgnoreCase<size_t> known;
+	const auto getPlace = [&] (size_t Step, FStringView Path, const std::filesystem::path& File)
+	{
+		const std::optional<FStringView> source = GetMetaSource(Path);
+		const auto [found, bNew] = known.emplace(source.value_or(Path), places.size());
+		if (bNew)
+		{
+			Place_D& place = places.emplace_back();
+			place.Asset = FString(source.value_or(Path));
+			place.File = File;
+			place.File = source.has_value() ? place.File.replace_extension() : place.File;
+			providers.push_back(Steps[Step].Provider);
+		}
+		if (source.has_value())
+		{
+			places[found->second].Metas.push_back(Step);
+		}
+		places[found->second].bAsset = places[found->second].bAsset || !source.has_value();
+		return found->second;
+	};
+	// The log may have a move as done that was taken back since.
+	const auto isDone = [&] (size_t Step)
+	{
+		return States[Step].bDone || (Step < Done.size() && Done[Step] && !States[Step].bBack);
+	};
+	for (size_t index = 0u; index < Steps.size(); ++index)
+	{
+		const WatchedStep_D& step = Steps[index];
+		const EAssetOpStep kind = step.Step->Kind;
+		const bool bMove = kind == EAssetOpStep::Move;
+		if (step.Provider == nullptr || step.bCaseOnly
+			|| !(
+				bMove || kind == EAssetOpStep::Trash || kind == EAssetOpStep::WriteFile
+				|| kind == EAssetOpStep::CopyFile))
+		{
+			continue;
+		}
+		const bool bDone = isDone(index);
+		const bool bMeta =
+			GetMetaSource(bMove || kind != EAssetOpStep::CopyFile ? step.Step->Path : step.Step->ToPath).has_value();
+		const size_t to =
+			bMove || kind == EAssetOpStep::CopyFile ? getPlace(index, step.Step->ToPath, step.To) : kNoStep;
+		const size_t from = kind != EAssetOpStep::CopyFile ? getPlace(index, step.Step->Path, step.From) : kNoStep;
+		if (bMove)
+		{
+			places[to].bTarget = true;
+			for (const auto& [place, other] : { std::pair(from, to), std::pair(to, from) })
+			{
+				places[place].bLinks =
+					places[place].bLinks || (places[place].Other != kNoStep && places[place].Other != other);
+				places[place].Other = other;
+			}
+		}
+		// An undo wants the same asset there, and an older state of it has the same meta.
+		if (!bDone && !bMeta && kind != EAssetOpStep::Trash && !bMove && step.Step->Prior == EAssetOpPrior::Absent
+			&& !(kind == EAssetOpStep::CopyFile && IsKeptFile(step.Step->Path)))
+		{
+			places[to != kNoStep ? to : from].bOthers = true;
+		}
+		// One that is gone nevertheless was trashed, and only the note of that is missing.
+		if (!bMeta && ((bDone && bMove) || (kind == EAssetOpStep::Trash && (bDone || bUntrashedBack))))
+		{
+			places[from].bTaken = true;
+		}
+		if (bDone && !bMeta && (kind == EAssetOpStep::WriteFile || kind == EAssetOpStep::CopyFile))
+		{
+			places[to != kNoStep ? to : from].bMade = true;
+		}
+		if (bDone && bMeta && kind != EAssetOpStep::Trash)
+		{
+			Place_D& place = places[to != kNoStep ? to : from];
+			place.bPut = true;
+		}
+		if (!bDone && bMeta && step.Step->Prior == EAssetOpPrior::Absent
+			&& (kind == EAssetOpStep::WriteFile || kind == EAssetOpStep::CopyFile))
+		{
+			places[to != kNoStep ? to : from].bUnnoted = bUntrashedBack;
+		}
+		if (bMove && States[index].bBack)
+		{
+			(bMeta ? places[from].bPut : places[from].bReturned) = true;
+		}
+		if (bMeta && std::ranges::contains(PutBack, index))
+		{
+			places[to != kNoStep && States[index].bDone ? to : from != kNoStep ? from : to].bPut = true;
+		}
+	}
+
+	struct Work_D
+	{
+		size_t Place;
+		bool bBins;
+	};
+
+
+	const auto getMeta = [] (const std::filesystem::path& File)
+	{
+		return std::filesystem::path(File) += FStringView(MetaFileSuffix).ToPath();
+	};
+	const auto isThere = [] (const std::filesystem::path& File) { return platform::Stat(File).has_value(); };
+	const auto getGuid = [&] (const Place_D& Place)
+	{
+		SMetaParseResult parsed;
+		ParseMeta(platform::ReadFileText(getMeta(Place.File)).value_or(FString()), parsed);
+		return parsed.State == EMetaParseState::Ok ? parsed.Meta.Guid : SGuid();
+	};
+	// Whether the meta of Place is one that the operation knows, and nobody's who has saved it since.
+	const auto isKnownMeta = [&] (const Place_D& Place)
+	{
+		const std::optional<hash::SContentHash> hash = HashFileStable(getMeta(Place.File));
+		return hash.has_value() && std::ranges::any_of(Place.Metas, [&] (size_t Step)
+		{
+			const SAssetOpStep& step = *Steps[Step].Step;
+			return *hash == step.Hash || *hash == step.PriorHash
+				|| (step.Kind == EAssetOpStep::WriteFile && *hash == hash::HashContent(step.Bytes));
+		});
+	};
+	const auto isSameAsset = [&] (const Place_D& One, const Place_D& Other)
+	{
+		const SGuid guid = getGuid(One);
+		return guid.IsValid() ? guid == getGuid(Other) : isKnownMeta(One) && isKnownMeta(Other);
+	};
+	// Who gives up has written nothing: only what it has moved there and back is its to look after.
+	const bool bGivesUp = bEnds && !bUntrashedBack;
+	std::vector<Work_D> work;
+	for (size_t index = 0u; index < places.size(); ++index)
+	{
+		const Place_D& place = places[index];
+		const Place_D* const other = place.Other != kNoStep ? &places[place.Other] : nullptr;
+		if (place.bLinks || (other != nullptr && other->bLinks) || place.Metas.empty())
+		{
+			continue;
+		}
+		const bool bAsset = isThere(place.File);
+		const bool bMeta = StatFile(getMeta(place.File)).has_value();
+		if (bAsset == bMeta)
+		{
+			continue;
+		}
+		const bool bOtherAsset = other != nullptr && isThere(other->File);
+		const bool bOtherMeta = other != nullptr && StatFile(getMeta(other->File)).has_value();
+		// A deletion or a move of a meta alone was asked for as such.
+		const bool bAlone = other != nullptr && !place.bAsset && !other->bAsset;
+		// Files at both places: one of them is the asset, and the other one is somebody's.
+		const bool bOwn = !place.bOthers && (!bOtherAsset || (place.bTarget ? other->bTaken : !place.bTaken));
+		if (bAsset ? !bOtherMeta && bOwn && (bGivesUp ? place.bReturned : bEnds || place.bAsset || place.bPut)
+			: bOtherAsset ? bOtherMeta && isSameAsset(place, *other)
+			: !bAlone && (place.bPut || place.bTaken || place.bUnnoted) && isKnownMeta(place))
+		{
+			work.push_back({ index, bMeta });
+		}
+	}
+	for (const Seen_D& seen : Providers)
+	{
+		std::vector<Work_D> asked;
+		std::vector<VcsMissing_D> files;
+		for (const Work_D& one : work)
+		{
+			if (providers[one.Place] != seen.Provider)
+			{
+				continue;
+			}
+			asked.push_back(one);
+			const size_t other = places[one.Place].Other;
+			for (const size_t place : { one.Place, other != kNoStep ? other : one.Place })
+			{
+				const std::filesystem::path& file = places[place].File;
+				files.push_back({ FString::FromPath(one.bBins ? file : getMeta(file)) });
+			}
+		}
+		std::vector<bool> held;
+		if (asked.empty() || AskPutAway(*seen.Provider, files, held).Error != EVcsError::None || bCutShort)
+		{
+			continue;   // nobody can say where the other half is
+		}
+		std::vector<FString> toBin;
+		std::vector<MatchedMeta_D> binned;
+		for (size_t at = 0u; at < asked.size(); ++at)
+		{
+			const Place_D& place = places[asked[at].Place];
+			if (held[2u * at] || held[2u * at + 1u])
+			{
+				continue;
+			}
+			const std::filesystem::path meta = getMeta(place.File);
+			if (asked[at].bBins)
+			{
+				toBin.push_back(FString::FromPath(meta));
+				binned.push_back({ place.Metas.back(), GetMetaPath(place.Asset), true });
+				continue;
+			}
+			// The last step that has written it knows it as it was to be; then whoever has another name of it.
+			for (size_t step = place.Metas.size(); step-- > 0u;)
+			{
+				// Who gives up makes no new meta for a file that somebody else has put there.
+				const SAssetOpStep& one = *Steps[place.Metas[step]].Step;
+				const bool bNew = one.Prior == EAssetOpPrior::Absent
+					&& (one.Kind == EAssetOpStep::WriteFile || one.Kind == EAssetOpStep::CopyFile);
+				if (bEnds && bNew && !place.bMade && !isDone(place.Metas[step]))
+				{
+					continue;
+				}
+				if (MakeMeta(place.Metas[step], meta, Done, bEnds))
+				{
+					Matched.push_back({ place.Metas[step], GetMetaPath(place.Asset), false });
+					break;
+				}
+			}
+		}
+		if (const SVcsResult result = toBin.empty() ? SVcsResult() : seen.Provider->Delete(toBin);
+			result.Error != EVcsError::None)
+		{
+			log::Warning(log::Assets, "A meta without its file could not go to the Recycle Bin: {}", result.Message);
+		}
+		for (size_t at = 0u; at < toBin.size(); ++at)
+		{
+			if (!isThere(toBin[at].ToPath()))
+			{
+				Matched.push_back(std::move(binned[at]));
+			}
+		}
+	}
+	for (const MatchedMeta_D& meta : Matched)
+	{
+		log::Info(
+			log::Assets, "'{}' {}.", unicode::ToDisplayText(meta.Path),
+			meta.bBinned ? "is in the Recycle Bin: its file is gone" : "was gone, and is beside its file again");
+	}
+}
+
+void OpWatch_T::TrashUntaken (std::vector<bool> Left)
+{
+	Left.resize(Steps.size(), false);
+	for (size_t index = 0u; index < Steps.size(); ++index)
+	{
+		Left[index] =
+			Left[index] || (States[index].bDone && !States[index].bOther) || std::ranges::contains(Binned, index);
+	}
+	std::vector<Untrashed_D> files = FindUntrashed(Left);
+	AnswerUntilMs = LongestWaitMs != ~0u ? GetClockMs() + LongestWaitMs : AnswerUntilMs;
+	AskForUntrashed(files);
+	TrashKept(files);
+}
+
+bool OpWatch_T::MakeFolderFor (const std::filesystem::path& File, FString* OutError)
+{
+	std::vector<std::filesystem::path> missing;
+	for (std::filesystem::path folder = File.parent_path();
+		!platform::Stat(folder).has_value() && folder.has_relative_path(); folder = folder.parent_path())
+	{
+		missing.push_back(folder);
+	}
+	if (!platform::MakeFolder(File.parent_path(), OutError))
+	{
+		return false;
+	}
+	MadeFolders.insert(MadeFolders.end(), missing.rbegin(), missing.rend());
+	return true;
+}
+
+void OpWatch_T::RemoveMadeFolders ()
+{
+	for (size_t index = MadeFolders.size(); index-- > 0u;)
+	{
+		(void)platform::RemoveEmptyFolder(MadeFolders[index]);
+	}
+	MadeFolders.clear();
+}
+
+/**
+ * Whoever takes such a file out of the Recycle Bin again finds it at its place, or, where that was not free, in
+ * Local/Assets/Deleted under the path that it had in the project: not in the undo folder, which goes one day with all that is in
+ * it.
+ */
+void OpWatch_T::TrashKept (std::span<const Untrashed_D> Files)
+{
+	const std::filesystem::path local = UndoFolder.parent_path().parent_path();   // Local/Assets
+	const std::filesystem::path ownerRoot = local.parent_path().parent_path();
+	for (const Seen_D& seen : Providers)
+	{
+		std::vector<Untrashed_D> gone;
+		std::vector<FString> places;
+		const size_t madeBefore = MadeFolders.size();
+		for (const Untrashed_D& file : Files)
+		{
+			const std::filesystem::path& place = Steps[file.Step].From;
+			if (Steps[file.Step].Provider != seen.Provider)
+			{
+				continue;
+			}
+			const std::filesystem::path below = place.lexically_relative(ownerRoot);
+			std::filesystem::path name = place;
+			// One that somebody has taken out of the Bin there stays as it is.
+			for (uint32 count = 1u; file.bTaken && (count == 1u || platform::Stat(name).has_value()); ++count)
+			{
+				const std::filesystem::path root =
+					count == 1u ? local / "Deleted" : local / FString::Format("Deleted {}", count).ToPath();
+				name = root / (below.empty() || *below.begin() == ".." ? place.filename() : below);
+			}
+			FString error;
+			if (MakeFolderFor(name, &error) && platform::LinkOrCopyFile(file.Name, name, &error))
+			{
+				gone.push_back(file);
+				places.push_back(FString::FromPath(name));
+				continue;
+			}
+			log::Warning(
+				log::Assets, "'{}' could not go to the Recycle Bin as it was: {}",
+				unicode::ToDisplayText(Steps[file.Step].Step->Path), unicode::ToDisplayText(error));
+		}
+		const SVcsResult result = places.empty() ? SVcsResult() : seen.Provider->Delete(places);
+		if (result.Error != EVcsError::None)
+		{
+			log::Warning(
+				log::Assets, "Files that a deletion had not come to could not go to the Recycle Bin: {}",
+				result.Message);
+		}
+		for (size_t at = 0u; at < gone.size(); ++at)
+		{
+			if (platform::Stat(places[at].ToPath()).has_value())
+			{
+				platform::RemoveFile(places[at].ToPath());   // the undo folder has it still
+				continue;
+			}
+			if (gone[at].bTaken)
+			{
+				Binned.push_back(gone[at].Step);
+				continue;
+			}
+			States[gone[at].Step].bDone = true;
+			States[gone[at].Step].bOther = false;
+		}
+		for (; MadeFolders.size() > madeBefore; MadeFolders.pop_back())
+		{
+			(void)platform::RemoveEmptyFolder(MadeFolders.back());
+		}
+	}
+	std::ranges::sort(Binned);
+}
+
+std::vector<std::filesystem::path> OpWatch_T::FindKeepers () const
+{
+	std::vector<std::filesystem::path> folders;
+	for (const WatchedStep_D& step : Steps)
+	{
+		if (step.Step->Kind == EAssetOpStep::CopyFile && IsKeptFile(step.Step->Path))
+		{
+			std::filesystem::path folder = UndoFolder.parent_path() / step.Step->Path.ToPath().parent_path().filename();
+			if (folder != UndoFolder && !std::ranges::contains(folders, folder))
+			{
+				folders.push_back(std::move(folder));
+			}
+		}
+	}
+	return folders;
+}
+
+/**
+ * A step that is done has deleted the file, or replaced it as it was asked to: what it has written is there. Everywhere else the
+ * bytes themselves have to be at one of the step's places. Whether another file there is what somebody has saved since or what a
+ * command has put there (`git reset --hard`), nobody can tell, and a folder that stays is no loss.
+ */
+bool OpWatch_T::IsHandedOn (size_t Step, const hash::SContentHash& Hash, const std::vector<bool>& Done) const
+{
+	const WatchedStep_D& step = Steps[Step];
+	const auto isAt = [&Hash] (const std::filesystem::path& Place) { return HashFileStable(Place) == Hash; };
+	const bool bDone = (States[Step].bDone && !States[Step].bOther) || (Step < Done.size() && Done[Step]);
+	if (std::ranges::binary_search(PutAway, Step) || std::ranges::contains(Binned, Step))
+	{
+		return true;
+	}
+	if (step.Step->Kind == EAssetOpStep::Trash)
+	{
+		return bDone || isAt(step.From);
+	}
+	if (isAt(GetTarget(Step)))
+	{
+		return true;
+	}
+	if (step.Step->Kind == EAssetOpStep::Move)
+	{
+		return isAt(step.From);
+	}
+	const hash::SContentHash written =
+		step.Step->Kind == EAssetOpStep::WriteFile ? hash::HashContent(step.Step->Bytes) : step.Step->Hash;
+	if (bDone && HashFileStable(GetTarget(Step)) == written)
+	{
+		return true;
+	}
+	const size_t moved = FindMoveUnder(Step);
+	return moved != kNoStep && (isAt(Steps[moved].From) || std::ranges::binary_search(PutAway, moved));
+}
+
+bool OpWatch_T::IsVcsAtWork () const
+{
+	return std::ranges::any_of(
+		Providers, [] (const Seen_D& Seen) { return Seen.Provider->Look().Activity != VcsActivity_E::Quiet; });
+}
+
+std::vector<std::pair<std::filesystem::path, std::vector<OnlyCopy_D>>> OpWatch_T::FindOnlyCopies (
+	const std::vector<bool>& Done,
+	bool bMayGo)
+{
+	std::unordered_map<hash::SContentHash, std::vector<size_t>, hash::SContentHashHasher> byBytes;
+	std::unordered_map<platform::SFileIdentity, size_t, KeptNames_T::IdentityHash_T> byFile;   // of those that are there
+	// An undo copies from a folder like these, and what is there is nowhere else by that.
+	const auto isPlace = [this] (size_t Step, const std::filesystem::path& Place)
+	{
+		return !Place.empty() && (&Place != &Steps[Step].From || !IsKeptFile(Steps[Step].Step->Path));
+	};
+	for (size_t index = 0u; index < Steps.size(); ++index)
+	{
+		const SAssetOpStep& step = *Steps[index].Step;
+		if (step.Kind != EAssetOpStep::WriteFile && step.Hash.IsValid())
+		{
+			byBytes[step.Hash].push_back(index);
+		}
+		if ((step.Kind == EAssetOpStep::WriteFile || step.Kind == EAssetOpStep::CopyFile)
+			&& step.Prior == EAssetOpPrior::Holds && step.PriorHash != step.Hash)
+		{
+			byBytes[step.PriorHash].push_back(index);
+		}
+		for (const std::filesystem::path* const place : { &Steps[index].From, &Steps[index].To })
+		{
+			if (const std::optional<platform::SFileStat> stat =
+				bMayGo && isPlace(index, *place) ? StatFile(*place) : std::optional<platform::SFileStat>();
+				stat.has_value() && stat->Identity.IsValid())
+			{
+				byFile.emplace(stat->Identity, index);
+			}
+		}
+	}
+
+	std::vector<std::filesystem::path> folders { UndoFolder };
+	for (std::filesystem::path& keeper : FindKeepers())
+	{
+		folders.push_back(std::move(keeper));
+	}
+	const KeptNames_T names(UndoFolder.parent_path());
+	std::vector<std::pair<std::filesystem::path, std::vector<OnlyCopy_D>>> found;
+	for (const std::filesystem::path& folder : folders)
+	{
+		std::vector<std::vector<std::filesystem::path>> files;   // one file may have two names there
+		std::unordered_map<platform::SFileIdentity, size_t, KeptNames_T::IdentityHash_T> known;
+		for (std::filesystem::path& name : bMayGo ? KeptNames_T::FindAll(folder) : names.FindOnlyCopies(folder))
+		{
+			const std::optional<platform::SFileIdentity> identity = platform::GetFileIdentity(name);
+			const auto [file, bNew] =
+				identity.has_value() ? known.emplace(*identity, files.size()) : std::pair(known.end(), true);
+			(bNew ? files.emplace_back() : files[file->second]).push_back(std::move(name));
+		}
+		std::vector<OnlyCopy_D>& left = found.emplace_back(folder, std::vector<OnlyCopy_D>()).second;
+		std::vector<VcsMissing_D> asked;   // of those in Left that a person would miss, one for each place
+		std::vector<size_t> askedFor;      // beside them: which in Left
+		for (std::vector<std::filesystem::path>& file : files)
+		{
+			const std::optional<platform::SFileIdentity> identity =
+				bMayGo ? platform::GetFileIdentity(file.front()) : std::nullopt;
+			const auto there = identity.has_value() ? byFile.find(*identity) : byFile.end();
+			OnlyCopy_D only { file.front(), {}, there != byFile.end() };
+			std::vector<size_t> steps;
+			if (only.bThere)
+			{
+				steps.push_back(there->second);
+			}
+			else
+			{
+				if (bMayGo && names.HasNameElsewhere(file.front()))
+				{
+					continue;
+				}
+				const std::optional<hash::SContentHash> hash = HashFileStable(file.front());
+				if (const auto same = hash.has_value() ? byBytes.find(*hash) : byBytes.end(); same != byBytes.end())
+				{
+					steps = same->second;
+				}
+				for (size_t name = 0u; name < file.size() && folder == UndoFolder; ++name)
+				{
+					const FString text = FString::FromPath(file[name].filename());
+					const std::optional<uint32> second = text.StartsWith(kSecondPrefix)
+						? text.View().RightChop(FStringView(kSecondPrefix).Len()).ToUInt32()
+						: std::nullopt;
+					if (second.has_value() && *second < Steps.size() && !std::ranges::contains(steps, *second))
+					{
+						steps.push_back(*second);
+					}
+				}
+				// Of the files in another folder that no step is about nobody has lost anything. One that cannot be read may be any.
+				if (hash.has_value()
+					&& (steps.empty()
+						? folder != UndoFolder
+						: std::ranges::any_of(steps, [&] (size_t Step) { return IsHandedOn(Step, *hash, Done); })))
+				{
+					continue;
+				}
+			}
+			for (const size_t step : steps)
+			{
+				for (const std::filesystem::path* const place : { &Steps[step].From, &Steps[step].To })
+				{
+					if (isPlace(step, *place) && !std::ranges::contains(only.Places, *place))
+					{
+						only.Places.push_back(*place);
+					}
+				}
+				const SAssetOpStep& one = *Steps[step].Step;
+				const bool bNewPlace =
+					one.Kind == EAssetOpStep::CopyFile || (one.Kind == EAssetOpStep::Move && IsDone(step));
+				only.Path = !only.Path.IsEmpty() ? only.Path : bNewPlace ? one.ToPath : one.Path;
+			}
+			for (size_t place = 0u; place < only.Places.size() && !only.bThere; ++place)
+			{
+				asked.push_back({ FString::FromPath(only.Places[place]), FString::FromPath(only.File) });
+				askedFor.push_back(left.size());
+			}
+			left.push_back(std::move(only));
+		}
+		std::vector<bool> bHeld(left.size(), false);
+		for (size_t at = 0u; at < Providers.size() && !asked.empty(); ++at)
+		{
+			std::vector<bool> held;
+			(void)AskPutAway(*Providers[at].Provider, asked, held);   // where it does not say, the folder has them
+			for (size_t file = 0u; file < held.size() && !bCutShort; ++file)
+			{
+				bHeld[askedFor[file]] = bHeld[askedFor[file]] || held[file];
+			}
+		}
+		size_t file = 0u;
+		std::erase_if(left, [&] (const OnlyCopy_D&) { return bHeld[file++]; });
+	}
+	return found;
+}
+
 // The file that Step had moved or made, at the place where it wanted it, or where it had gone back to, never over another one:
 // where an older state of it has the old place, it gets the new one.
-bool OpWatch_T::GiveBack (size_t Step)
+bool OpWatch_T::GiveBack (size_t Step, const std::filesystem::path* Place)
 {
 	const SAssetOpStep& step = *Steps[Step].Step;
 	State_D& state = States[Step];
 	const bool bToOldPlace = !state.bReplaced && (state.bBack || WaitsBesideMoved(Step));
-	const std::filesystem::path& target = bToOldPlace ? Steps[Step].From : GetTarget(Step);
+	const std::filesystem::path& target = Place != nullptr ? *Place : bToOldPlace ? Steps[Step].From : GetTarget(Step);
 	const std::filesystem::path name =
 		step.Kind != EAssetOpStep::WriteFile ? FindLastName(Step) : std::filesystem::path();
 	platform::MakeFolder(target.parent_path());
@@ -1373,13 +2399,13 @@ bool OpWatch_T::GiveBack (size_t Step)
 			if (step.Kind != EAssetOpStep::WriteFile)
 			{
 				WhyNotBack.AppendFormat(
-					". Its content is in Local/Assets/Undo/{}/{}", FString::FromPath(UndoFolder.filename()),
+					". Its content is in Local/Assets/Undo/{}/{}", FString::FromPath(name.parent_path().filename()),
 					FString::FromPath(name.filename()));
 			}
 		}
 		return false;
 	}
-	state.bDone = !bToOldPlace;
+	state.bDone = !bToOldPlace && Place == nullptr;
 	state.bBack = state.bBack && bToOldPlace;
 	(bToOldPlace ? state.Source : state.Target) = StatFile(target);
 	return true;

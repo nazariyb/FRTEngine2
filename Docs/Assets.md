@@ -3560,7 +3560,8 @@ a crash the next start finishes the operation; each step can run twice without h
   `git clean` or a switch of branches, and finishing the operation would undo that. So the operation waits for a person:
   "Retry" and "Abandon" in the Asset problems panel, or `assets fix --retry` and `assets fix --abandon`. A moved or copied file
   that is gone may still have its second name in `Local/Assets/Undo/<operation>/` (below), and what the operation has written
-  is in the journal. No start and no later operation puts such a file back, since you may have deleted it yourself; "Retry"
+  is in the journal. An undo that was interrupted looks for such a file in the folder of the operation that it takes back as
+  well. No start and no later operation puts such a file back, since you may have deleted it yourself; "Retry"
   and "Abandon" both do, with the folder that it was in, unless git has it in a stash. A file that somebody else has put in
   its place stays.
   Whether a file is back at its old place may be seen only by its contents, and files are large. So a start compares them
@@ -3571,6 +3572,17 @@ a crash the next start finishes the operation; each step can run twice without h
   A file that was only saved since is no such sign: it stays as you have saved it, a copied or imported one with its `.meta`.
   The notes are not flushed, so a power cut may lose the last ones: then
   the operation is finished, as is one of an engine that notes nothing.
+- **A deletion that was interrupted.** A file that it had not come to, and that somebody has taken away since (`git clean`),
+  is put back from what is kept for the undo, with its folder, and goes to the Recycle Bin like the others, at the next start
+  too. So does one that is taken away, or replaced, while the deletion is at work. "Abandon" puts it back and leaves it there,
+  a `.meta` only beside its asset: that of an asset which is in the Recycle Bin already goes there too, and one that was
+  deleted comes back when git has brought back its asset alone. When the Recycle Bin does not take a file, it stays at its
+  place and is named.
+  While a stash has such a file, the operation waits for `git stash pop` like any other. When any file is again where the
+  deletion had taken one away, whatever it holds (`git reset --hard`), nothing is deleted a second time: the operation waits
+  for a person. A file that is at its place with other bytes stays there, and what was kept of the deleted one goes to the
+  Recycle Bin: "3 files that had changed are in the Recycle Bin as they were before". A start that finished an operation and
+  left files as they were says so as a warning, whose "Details" name them.
 - **What a step expects.** A write or a copy says what its target holds (nothing, or bytes of a hash), a move or a
   deletion which bytes the file has. What is different is left as it is. When that shows before the first write, the
   whole operation is planned again. At the very moment when a file is replaced it still has to be the one whose
@@ -3596,12 +3608,15 @@ a crash the next start finishes the operation; each step can run twice without h
   "Retry" goes on with what is there then, "Abandon" ends it. The line of the commands says in numbers what is where ("Git
   changed files while they were being moved. 149 of 400 files are in RockX, 5 that Git had removed were put back"), "Details"
   has the names of the files that git took, and the row in the Asset problems panel begins with a sentence that fits a narrow
-  panel ("Git changed files of a move"). No file is lost: one that git deleted without having it gets its place back from a
+  panel ("Git changed files of a move"). A deletion that git overtook before its first file has done nothing and is over: "Git
+  changed files while they were being deleted: nothing was deleted; 400 files are in Git's stash".
+  No file is lost: one that git deleted without having it gets its place back from a
   second name that every moved or copied file has in `Local/Assets/Undo/<operation>/`, one that the operation has written is
   written again, and what is in the stash comes back with `git stash pop`. An asset and its `.meta` get their second names
   together, before the first of the two moves, and come back
   together: an asset without its `.meta` would be a new one to everything that refers to it. Where git has put the asset
-  back at its old place, its `.meta` belongs there too, as it was before the move. Only a file whose very bytes the stash has
+  back at its old place, its `.meta` belongs there too, as it was before the move. A `.meta` that the operation has made where
+  none was, for a copy or an import, comes back only beside its asset. Only a file whose very bytes the stash has
   counts as being there, whether git took it with `-u` or after `git add`, as GitHub Desktop does: one that git stored before
   you changed it is put back. So is a file that git knows and
   that you had changed since the last commit: git has put the committed one at the old place, where it stays, and yours comes
@@ -3619,24 +3634,29 @@ a crash the next start finishes the operation; each step can run twice without h
 - **While the stash holds files of an operation**, "Retry" is refused, since it would finish without them: "150 of 400
   files are in Git's stash: take them out first (git stash pop), then retry". Also where nothing seems to be missing: of
   files that you had committed, git has put the committed ones back at their old place, or where the operation had written,
-  and to do that work anew would keep `git stash pop` from giving back what it has. Once the stash was popped or dropped,
+  and to do that work anew would keep `git stash pop` from giving back what it has. And of files that a move had not come to
+  yet: once it was finished without them, a half of an asset would come back alone. Once the stash was popped or dropped,
   "Retry" goes on with what is there. When nobody was there to see it, because the editor had been closed beside that
-  command or had crashed, the next start looks once, and the row in the Asset problems panel says how many files the stash
-  has. "Abandon" waits until git has come to rest, too, and says "Git is still changing files: try again when it is done"
+  command or had crashed, the next start looks once. The row in the Asset problems panel says that files were in the stash
+  "when it was looked at last", without a number, since it stands there while files come and go; "Retry" looks again.
+  "Abandon" waits until git has come to rest, too, and says "Git is still changing files: try again when it is done"
   when that takes longer than half a minute.
 - **A lock that git left behind.** A git that crashed leaves its `index.lock`, and nothing tells that one from the lock of a
-  command that is at work. When it stays for longer than half a minute, the reason names it: "If no git is running, delete
-  'P:/Game/.git/index.lock'". The engine never deletes it. A round of repairs that had to wait for so long ends there, and
+  command that is at work. When it stays for longer than half a minute, or for as long as a start waits, the reason names it:
+  "If no git is running, delete 'P:/Game/.git/index.lock'". The engine never deletes it.
+  A round of repairs that had to wait for so long ends there, and
   what is left of it comes with the next one.
 - **A version control system that does not add the new files** does not stop the operation: it is done, and `VCS003` names
   the first file and the number of the others, with the system's own message.
 - **An operation that cannot be finished** is listed in the Asset problems panel with its reason. "Retry" puts back what git
   took of its files and runs the rest of it. When something else keeps it from the end, a file that another program has
-  open, the row gives that reason from
-  then on, with the numbers of now. A file that is gone, or that somebody has changed, is left as it is and named. "Abandon"
+  open, the row gives that reason from then on.
+  A file that is gone, or that somebody has changed, is left as it is and named. "Abandon"
   ends the operation where it stands: it puts back files that got lost on the way, writes nothing else and lists the steps
   that were not done. A file that has no place to go back to is named with the reason and with its second name, and the
-  operation goes on waiting. Afterwards the line of the commands names the operation, and says in numbers what is not as it
+  operation goes on waiting. What is in a stash cannot be joined: "After "git stash pop", 2 assets will stand apart from their .meta"
+  says how many that will be, and whoever takes the files out first and abandons then has none.
+  Afterwards the line of the commands names the operation, and says in numbers what is not as it
   wanted it: "Finished: Import 200 files into Bulk. 3 files are missing.", "Ended: Rename Rock to RockX (400 files). 2 files
   are both at their old place and at their new one, 251 were not moved." The verb `assets fix --retry` says "Finished the move
   of /Project/Rock to /Project/RockX (400 files): 3 files were left as they are".
@@ -3644,6 +3664,13 @@ a crash the next start finishes the operation; each step can run twice without h
   that root until that engine has finished it. A journal that is damaged in the middle (whole records behind one that
   does not read) stops the writing too: look at the files, then abandon the operation. Nobody can list what it had not
   done.
+- **An asset and its `.meta` at the end.** However an operation ends that was interrupted or that something came between, it
+  looks at each of its assets once more. A `.meta` goes to where its asset is: from the other place of the move, or as the
+  operation had written or kept it. When the asset is at neither place, or whole at the other one, a `.meta` that the operation
+  had written, moved or put back goes to the Recycle Bin, and "Details" name it: "3 .meta files are in the Recycle Bin, because
+  their files are gone". A `.meta` that you have saved since stays, a file that you have made where a moved one had been does
+  not get its `.meta`, and where the stash has the one half nothing is done to the other. An operation that is abandoned, or
+  that refuses with nothing written, makes no new `.meta` for a file that it had not made.
 - **Finished later.** A file that somebody saved or put there in the meantime stays as it is, and the outcome names it
   with the reason. When the meta that was to take an identity over is one of them, the file whose identity it is stays
   too, in a redo as well. An operation that was refused with nothing done is never run later.
@@ -3651,7 +3678,12 @@ a crash the next start finishes the operation; each step can run twice without h
   `Local/Assets/Undo/<operation>/`, as a second name of the same file where the file system can, which costs no space,
   else as a copy. The undo is an operation like any other, so a crash in the middle of it is finished too. It never
   takes later work away: a file that was saved since makes the undo refuse, by name, with nothing written. What is kept
-  goes when the process that owns the project starts or ends, but for what an unfinished operation needs. A program that
+  goes when the process that owns the project starts or ends, but for what an unfinished operation needs. A folder that has
+  the only copy of a file stays as well, however the operation ended that git or somebody else had disturbed: `only-here.txt`
+  in it names the file and its place, and the log says so at every start until the file is somewhere else or the folder is
+  deleted. The line of the command says it too, "1 file as it was before is nowhere but in 'Local/Assets/Undo/<operation>'",
+  and its "Details" name each file. An undo that is asked for a second time keeps its files in a new folder and leaves that
+  one as it is. A program that
   writes into the file in place changes the kept one with it; the undo finds that by the hash and refuses.
 
 ### References that lead nowhere

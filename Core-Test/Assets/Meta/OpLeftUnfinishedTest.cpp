@@ -490,6 +490,16 @@ TEST(OpSummaryTest, WhereTheFilesOfAStoppedOperationAreIsSaidInNumbers)
 		},
 		{ move, { "Git", false, {}, 0u, 0u, 0u }, "Git is changing files, and has not come to an end" },
 		{
+			trash,
+			{ "Git", true, {}, 0u, 0u, 0u },
+			"Git changed files while they were being deleted: nothing was deleted"
+		},
+		{
+			trash,
+			{ "Git", true, {}, 0u, 3u, 1u },
+			"Git changed files while they were being deleted: nothing was deleted; 3 files are in Git's stash; 1 file is gone"
+		},
+		{
 			move,
 			{ "Git", false, { true, true, false, false, false, false }, 0u, 0u, 0u, "P:/x/.git/index.lock" },
 			"Git is changing files, and has not come to an end. 1 of 4 files is in B. If no git is running, delete "
@@ -519,6 +529,19 @@ TEST(OpSummaryTest, WhereTheFilesOfAStoppedOperationAreIsSaidInNumbers)
 	{
 		EXPECT_EQ(DescribeStoppedOp(one.Op, one.Stop), one.Said);
 	}
+
+	// The journal is read for as long as the operation waits, and git goes on meanwhile.
+	EXPECT_EQ(
+		DescribeHeldOp(move, { "Git", true, { true, true, false, false, false, false }, 1u, 2u, 1u }),
+		"Git changed files while they were being moved. When it was looked at last, files of it were in Git's stash, and "
+		"others were gone");
+	EXPECT_EQ(
+		DescribeHeldOp(move, { "Git", true, { true, false, false, false, false, false }, 0u, 0u, 3u }),
+		"Git changed files while they were being moved. When it was looked at last, files of it were gone");
+	EXPECT_EQ(
+		DescribeHeldOp(
+			move, { "Git", false, { true, true, false, false, false, false }, 0u, 0u, 0u, "P:/x/.git/index.lock" }),
+		"Git is changing files, and has not come to an end. If no git is running, delete 'P:/x/.git/index.lock'");
 
 	// Beside "Retry" and "Abandon" the panel has room for so many characters at the width that it opens with.
 	constexpr uint32 kRoom = 29u;

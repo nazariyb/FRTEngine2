@@ -165,10 +165,23 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op, bool bKeepsUn
 	SAssetCommandResult result;
 	result.Op = std::move(Op);
 	result.Vcs = Writer.Run(result.Op, result.Report);
-	if (!bKeepsUndo && !result.Report.bLeftUnfinished)
+	// While a command is at work, nobody can say which files it leaves: whoever empties the folder at the end looks then.
+	if (!bKeepsUndo && !result.Report.bLeftUnfinished && !result.Report.bStoppedByVcs)
 	{
-		platform::RemoveTree(GetUndoFolder(Writer.GetOwnerRoot(), result.Op.Id));
+		(void)RemoveUndoFolder(Writer.GetOwnerRoot(), GetUndoFolder(Writer.GetOwnerRoot(), result.Op.Id));
 	}
+	// What a command has taken away on the way, and where it is by now.
+	const auto addLeft = [&Writer, &result]
+	{
+		SAssetWriteReport left;
+		left.Kept = result.Report.Kept;
+		left.LoneMetas = result.Report.LoneMetas;
+		for (const LeftFile_D& file : ListLeft(left))
+		{
+			result.Problems.push_back(
+				MakeProblem(Writer, ESeverity::Warning, 0u, GetSubjectAsset(file.Path), file.Why));
+		}
+	};
 	if (result.Vcs.Error == EVcsError::None)
 	{
 		if (!result.Report.NotAdded.empty())
@@ -176,6 +189,7 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op, bool bKeepsUn
 			// Done all the same: the files are right and stay, and the person adds them.
 			result.Problems.push_back(MakeNotAddedProblem(*Writer.GetMounts(), result.Op.Verb, result.Report));
 		}
+		addLeft();
 		return result;
 	}
 	if (result.Report.bLeftUnfinished && result.Report.bAsksPerson)
@@ -209,10 +223,7 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op, bool bKeepsUn
 	}
 	else if (result.Report.bRefusedByVcs)
 	{
-		const FStringView outcome = result.Report.bChangedDisk
-				? "; the files are written and the operation is left for start-up to finish"
-			: left.IsEmpty() ? FStringView("; nothing was written")
-			: left.View();
+		const FStringView outcome = left.IsEmpty() ? FStringView("; nothing was written") : left.View();
 		result.Problems.push_back(MakeProblem(
 			Writer, ESeverity::Error, Vcs002, subject,
 			FString::Format(
@@ -224,6 +235,7 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op, bool bKeepsUn
 		result.Problems.push_back(MakeProblem(
 			Writer, ESeverity::Error, 0u, FindSubject(result.Op, result.Vcs.Message), result.Vcs.Message + left));
 	}
+	addLeft();
 	return result;
 }
 

@@ -185,6 +185,12 @@ public:
 		return Looks;
 	}
 
+	virtual FString FindLockFile () const override
+	{
+		const std::lock_guard lock(Mutex);
+		return LockFile;
+	}
+
 	virtual assets::SVcsResult FindPutAway (
 		std::span<const assets::VcsMissing_D> Files,
 		std::chrono::system_clock::time_point,
@@ -351,6 +357,13 @@ public:
 		Looks = Look;
 	}
 
+	// The file whose name a person is told while Look says Locked.
+	void SetLockFile (const FString& File)
+	{
+		const std::lock_guard lock(Mutex);
+		LockFile = File;
+	}
+
 	// The files that its stash holds from now on.
 	void SetPutAway (std::span<const FString> Files)
 	{
@@ -432,6 +445,7 @@ private:
 	std::function<void(size_t)> BetweenMoves;
 	std::function<void()> DuringLook;
 	assets::VcsLook_D Looks;
+	FString LockFile;
 	uint32 PatienceMs = 30000u;
 	std::function<void()> DuringNextDelete;
 	std::filesystem::path TrashFolder;

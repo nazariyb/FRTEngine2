@@ -1817,6 +1817,8 @@ TEST_F(OpWatchTest_T, OnlyWhatWasReplacedIsAskedForByWhatWasWritten)
 	EXPECT_EQ(Tree->Read("/Project/Склад/n.txt"), "новий");
 	EXPECT_EQ(Tree->Read("/Project/чужий.txt"), "чужий");
 	EXPECT_FALSE(platform::Stat(name).has_value());
+	EXPECT_FALSE(Tree->Exists(GetPath("Склад", 1u))) << "nobody has the second copy any more";
+	EXPECT_FALSE(Tree->Exists(GetPath("Склад", 1u) + ".meta")) << "and its meta does not come back alone";
 }
 
 // No process ended: nobody waited any longer for the command, which had listed the files before they came. Or it has them, and
@@ -2715,7 +2717,10 @@ TEST_F(OpWatchTest_T, AStartSaysThatFilesAreInTheStash)
 		"files that it had moved are gone. 0 of 8 files are in BulkA, 7 are in Git's stash, 1 is gone";
 	EXPECT_TRUE(started.bAsksPerson);
 	EXPECT_EQ(error, why);
-	EXPECT_EQ(Tree->Writer->GetWhyItWaits(), why);
+	EXPECT_EQ(
+		Tree->Writer->GetWhyItWaits(),
+		"files that it had moved are gone. When it was looked at last, files of it were in Git's stash, and others were gone")
+		<< "numbers grow old";
 	EXPECT_EQ(questions, 1u);
 
 	// Popped: then the person decides.
@@ -2851,6 +2856,45 @@ TEST_F(OpWatchTest_T, AStartWhoseTimeIsUpKeepsItsReasonWithoutNumbers)
 	}
 }
 
+// Which of the files the stash has is asked once more for the reason that the journal keeps. Git may take long to answer that.
+TEST_F(OpWatchTest_T, AStartThatFindsFilesInTheStashAsksAgainWithinItsTime)
+{
+	std::vector<SAssetOpStep> steps;
+	for (uint32 file = 0u; file < kFiles; ++file)
+	{
+		steps.push_back(FileStep(EAssetOpStep::Trash, GetPath("Bulk", file), GetText(file)));
+	}
+	const SAssetOp op = MakeOp(std::move(steps));
+	FString why;
+	ASSERT_TRUE(KeepForUndo(op, Tree->Mounts, GetUndoFolder(Tree->Tree.ProjectDir(), op.Id), why)) << why.CStr();
+	Tree->Writer->SetStopAfterStepForTest(4u);
+	EXPECT_NE(Run(op).Error, EVcsError::None);
+	Take("Bulk", 6u, true);
+	uint32 questions = 0u;
+	uint32 endless = 0u;
+	Provider.OnAsk = [&questions, &endless] (const std::function<bool()>& ShouldStop)
+	{
+		if (++questions == 1u)
+		{
+			return;
+		}
+		const auto began = std::chrono::steady_clock::now();
+		while (!ShouldStop() && endless == 0u)
+		{
+			endless += std::chrono::steady_clock::now() - began > std::chrono::seconds(10) ? 1u : 0u;
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+	};
+	Tree->Writer = Tree->MakeWriter(true, &Provider);
+	SAssetWriteReport started;
+	FString error;
+	EXPECT_FALSE(Tree->Writer->FinishByItself(started, &error, 1000u));
+	EXPECT_EQ(error, "1 of 8 files is in Git's stash: take it out first (git stash pop), then retry");
+	EXPECT_TRUE(started.bAsksPerson);
+	EXPECT_EQ(questions, 2u);
+	EXPECT_EQ(endless, 0u) << "a start has no time for that";
+}
+
 // To ask for a file that the operation had written over another one, its bytes are written for git to read, which takes a while
 // for thousands.
 TEST_F(OpWatchTest_T, AStartWhoseTimeIsUpWritesNothingForItsQuestion)
@@ -2967,7 +3011,7 @@ TEST_F(OpWatchTest_T, ARetryIsRefusedWhenAStashComesBetweenItsTwoLooks)
 		EXPECT_FALSE(Tree->Exists("/Project/n.txt"));
 		EXPECT_EQ(
 			Tree->Writer->GetWhyItWaits(),
-			"Git changed files while they were being moved. 0 of 8 files are in BulkA, 8 are in Git's stash");
+			"Git changed files while they were being moved. When it was looked at last, files of it were in Git's stash");
 
 		Provider.PutAway.clear();   // popped
 		for (uint32 file = 0u; file < kFiles; ++file)
@@ -3037,7 +3081,7 @@ TEST_F(OpWatchTest_T, ARetryThatFailsSaysWhyAndForgetsNothingThatWasLookedAt)
 	EXPECT_STREQ(Where().CStr(), "-NNNOOOO");
 	const FString why = Tree->Writer->GetWhyItWaits();
 	EXPECT_TRUE(why.Contains("'/Project/Bulk/6.txt'")) << why.CStr();
-	EXPECT_TRUE(why.EndsWith(". 3 of 8 files are in BulkA, 1 is gone")) << why.CStr();
+	EXPECT_TRUE(why.EndsWith(". When it was looked at last, files of it were gone")) << why.CStr();
 	EXPECT_FALSE(why.Contains("Git changed files")) << why.CStr();
 	SOpJournalEntry left;
 	SAssetWriteReport ended;
@@ -3241,18 +3285,24 @@ TEST_F(OpWatchPairTest_T, AMetaThatIsBackWithoutItsAssetIsMovedAndWrittenAgain)
 	EXPECT_FALSE(Tree->Exists(kMeta));
 }
 
-// Import settings that nobody had committed: what the operation wrote has them, and the meta at the old place has not.
-TEST_F(OpWatchPairTest_T, WhatWasWrittenOverAChangedMetaComesBack)
+// Import settings that nobody had committed, and the meta at the old place has not got them. A meta alone at the new place would
+// be nobody's: they stay in the undo folder, which does not go then.
+TEST_F(OpWatchPairTest_T, TheSettingsOfAMetaThatGitPutBackAsItWasBeforeStayInTheUndoFolder)
 {
 	SetPairBack();
-	EndBefore(MakePairMove(), 3u);
+	const SAssetOp op = MakePairMove();
+	EndBefore(op, 3u);
 	EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/BulkA")));
 	Tree->Write(kFile, kPicture);
 	Tree->Write(kMeta, "guid: 1, before");
 	SAssetWriteReport ended;
 	Finish(false, ended);
 	EXPECT_EQ(Tree->Read(kMeta), "guid: 1, before");
-	EXPECT_EQ(Tree->Read(kNewMeta), kNewText);
+	EXPECT_FALSE(Tree->Exists(kNewMeta));
+	FString stays;
+	EXPECT_FALSE(RemoveUndoFolder(Tree->Tree.ProjectDir(), GetFolder(op), &stays));
+	EXPECT_TRUE(stays.Contains("has the only copy of 'Content/Bulk/Бочка.png.meta'")) << stays.CStr();
+	EXPECT_EQ(platform::ReadFileText(GetFolder(op) / "second-1").value_or(FString()), kOldText);
 }
 
 // The file was changed and its meta is new to the VCS, which has the older file at the old place now: the two stay together.
@@ -3310,7 +3360,8 @@ TEST_F(OpWatchPairTest_T, AMetaThatACommandTakesFromBesideItsFileComesBackToo)
 		SAssetWriteReport ended;
 		Finish(bRetry, ended);
 		EXPECT_EQ(Tree->Read(kNewFile), kPicture);
-		EXPECT_EQ(Tree->Read(bRetry ? kNewMeta : kMeta), bRetry ? kNewText : kOldText);
+		EXPECT_EQ(Tree->Read(kNewMeta), bRetry ? kNewText : kOldText) << "beside its file, whichever way it ends";
+		EXPECT_FALSE(Tree->Exists(kMeta));
 	}
 }
 
