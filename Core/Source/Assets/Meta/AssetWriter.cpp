@@ -1903,9 +1903,11 @@ SVcsResult CAssetWriter::ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, S
 		{
 			return unreadable();
 		}
-		// One that has come back is this copy, also when somebody had saved it since: its second name has what he saved.
-		if (held == FileContent_E::Same
-			|| (Exists(planned.To) && std::ranges::contains(Plan.Watch->GetPutBack(), Index)))
+		// One that the log has as done is this copy, also when somebody has saved it since, unless what it replaced is back.
+		const bool bSaved = held == FileContent_E::Other && Index < Plan.Done.size() && Plan.Done[Index]
+			&& !(step.Prior == EAssetOpPrior::Holds
+				&& Plan.Hashes.Compare(planned.To, step.PriorHash) == FileContent_E::Same);
+		if (held == FileContent_E::Same || bSaved)
 		{
 			platform::RemoveFile(temp);
 			Report.Results[planned.Origin] = AssetStepResult_E::AlreadySo;

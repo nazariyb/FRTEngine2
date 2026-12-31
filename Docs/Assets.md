@@ -3548,7 +3548,8 @@ a crash the next start finishes the operation; each step can run twice without h
   files right since. One whose files are only gone, and in no stash, is finished by the first start that finds them all again.
   An operation that only writes the metas of new files asks nobody: what is gone of it is made again where its file is still
   there.
-  A file that was only saved since is no such sign. The notes are not flushed, so a power cut may lose the last ones: then
+  A file that was only saved since is no such sign: it stays as you have saved it, a copied or imported one with its `.meta`.
+  The notes are not flushed, so a power cut may lose the last ones: then
   the operation is finished, as is one of an engine that notes nothing.
 - **What a step expects.** A write or a copy says what its target holds (nothing, or bytes of a hash), a move or a
   deletion which bytes the file has. What is different is left as it is. When that shows before the first write, the

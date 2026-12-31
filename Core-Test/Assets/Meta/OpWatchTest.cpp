@@ -1543,6 +1543,53 @@ TEST_F(OpWatchTest_T, ACopyThatWasWrittenIntoSinceComesBackAsItWas)
 	EXPECT_TRUE(retried.Whys.empty()) << retried.Whys.front().CStr();
 }
 
+// A picture that somebody has painted over since is the asset that the operation has made, and its meta stays: when a start
+// finishes the operation, and when a retry that had brought it back was cut and nothing is missing any more.
+TEST_F(OpWatchTest_T, ACopyThatWasSavedSinceKeepsItsMeta)
+{
+	struct Case_D
+	{
+		bool bGone;      // and brought back by a retry that ends early
+		bool bNewFile;   // saved by putting another file in its place
+	};
+	for (const auto& [bGone, bNewFile] : { Case_D { false, false }, Case_D { false, true }, Case_D { true, false } })
+	{
+		SCOPED_TRACE(FString::Format("gone {}, new file {}", bGone, bNewFile).CStr());
+		PrepareImport();
+		Tree->Writer->SetStopAfterStepForTest(kImported);
+		EXPECT_NE(Run(MakeImport()).Error, EVcsError::None);
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+		const std::filesystem::path file = Tree->Abs(GetPath("Склад", 1u));
+		if (bNewFile)
+		{
+			EXPECT_TRUE(platform::RemoveFile(file));
+			Tree->Write(GetPath("Склад", 1u), "збережено");
+		}
+		else
+		{
+			HeldFile_T(file, "збережено");
+		}
+		SAssetWriteReport finished;
+		FString error;
+		if (bGone)
+		{
+			EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/Склад")));
+			Tree->Writer->SetStopAfterStepForTest(1u);
+			EXPECT_FALSE(Tree->Writer->RollForward(finished));
+			ASSERT_EQ(Tree->Read(GetPath("Склад", 1u)), "збережено");
+			Tree->Writer = Tree->MakeWriter(true, &Provider);
+		}
+		EXPECT_TRUE(
+			bGone ? Tree->Writer->RollForward(finished, &error) : Tree->Writer->FinishByItself(finished, &error))
+			<< error.CStr();
+		EXPECT_EQ(Tree->Read(GetPath("Склад", 1u)), "збережено");
+		EXPECT_EQ(Tree->Read(GetPath("Склад", 1u) + ".meta"), "мета 1");
+		EXPECT_EQ(CountImported(), kImported - 1u);
+		EXPECT_TRUE(Tree->Exists("/Project/z.txt"));
+		EXPECT_TRUE(finished.Whys.empty()) << finished.Whys.front().CStr();
+	}
+}
+
 // No process ended: nobody waited any longer for the command, which had listed the files before they came. Or it has them, and
 // then nothing comes back before a person has decided about the stash.
 TEST_F(OpWatchTest_T, AStashThatOutlastsAnImportTakesNothingOfItForGood)
