@@ -3649,7 +3649,8 @@ a crash the next start finishes the operation; each step can run twice without h
   operation had written or kept it. When the asset is at neither place, or whole at the other one, a `.meta` that the operation
   had written, moved or put back goes to the Recycle Bin, and "Details" name it: "3 .meta files are in the Recycle Bin, because
   their files are gone". A `.meta` that you have saved since stays, a file that you have made where a moved one had been does
-  not get its `.meta`, and where the stash has the one half nothing is done to the other.
+  not get its `.meta`, and where the stash has the one half nothing is done to the other. An operation that is abandoned, or
+  that refuses with nothing written, makes no new `.meta` for a file that it had not made.
 - **Finished later.** A file that somebody saved or put there in the meantime stays as it is, and the outcome names it
   with the reason. When the meta that was to take an identity over is one of them, the file whose identity it is stays
   too, in a redo as well. An operation that was refused with nothing done is never run later.
