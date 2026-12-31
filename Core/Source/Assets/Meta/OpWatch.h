@@ -332,6 +332,8 @@ private:
 	void AskForSources (const std::vector<bool>& Done);
 	// To the Recycle Bin, each under its own name.
 	void TrashKept (std::span<const Untrashed_D> Files);
+	// Of an operation that ends: the metas that it had deleted, and whose assets a command has brought back without them.
+	void PutBackTrashedMetas (const std::vector<bool>& Done);
 	[[nodiscard]] bool MakeFolderFor (const std::filesystem::path& File, FString* OutError);
 	// The folders of other operations that this one copies from.
 	[[nodiscard]] std::vector<std::filesystem::path> FindKeepers () const;

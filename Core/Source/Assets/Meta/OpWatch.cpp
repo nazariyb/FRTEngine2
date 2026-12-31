@@ -633,6 +633,10 @@ bool OpWatch_T::HasItsAsset (size_t Step) const
 	{
 		const SAssetOpStep& other = *Steps[index].Step;
 		const bool bWritten = other.Kind == EAssetOpStep::WriteFile;
+		if (other.Kind == EAssetOpStep::Trash && other.Path == asset && std::ranges::binary_search(PutAway, index))
+		{
+			return true;
+		}
 		if (MakesFile(other) && (bWritten ? other.Path : other.ToPath) == asset)
 		{
 			return std::ranges::binary_search(PutAway, index)
@@ -1689,10 +1693,17 @@ FString OpWatch_T::PutBackUntrashed (const std::vector<bool>& Done, bool bEnds)
 	{
 		return {};
 	}
+	const auto isMeta = [this] (size_t Step) { return GetMetaSource(Steps[Step].Step->Path).has_value(); };
+	std::ranges::stable_partition(files, [&isMeta] (const Untrashed_D& File) { return !isMeta(File.Step); });
 	std::vector<Untrashed_D> toBin;
 	for (Untrashed_D& file : files)
 	{
 		const std::filesystem::path& place = Steps[file.Step].From;
+		if (bEnds && !file.bTaken && isMeta(file.Step) && !HasItsAsset(file.Step))
+		{
+			toBin.push_back(std::move(file));   // where its asset is: nobody wants a meta alone
+			continue;
+		}
 		FString error;
 		if (!file.bTaken && MakeFolderFor(place, &error) && platform::LinkOrCopyFile(file.Name, place, &error))
 		{
@@ -1712,7 +1723,41 @@ FString OpWatch_T::PutBackUntrashed (const std::vector<bool>& Done, bool bEnds)
 		toBin.push_back(std::move(file));
 	}
 	TrashKept(toBin);
+	if (bEnds)
+	{
+		PutBackTrashedMetas(Done);
+	}
 	return {};
+}
+
+void OpWatch_T::PutBackTrashedMetas (const std::vector<bool>& Done)
+{
+	std::vector<Untrashed_D> files;
+	for (size_t index = 0u; index < std::min(Steps.size(), Done.size()); ++index)
+	{
+		const WatchedStep_D& step = Steps[index];
+		if (!Done[index] || step.Step->Kind != EAssetOpStep::Trash || step.Provider == nullptr
+			|| !GetMetaSource(step.Step->Path).has_value() || StatFile(step.From).has_value()
+			|| std::ranges::binary_search(PutAway, index))
+		{
+			continue;
+		}
+		std::filesystem::path asset = step.From;
+		std::filesystem::path kept =
+			StatFile(asset.replace_extension()).has_value() ? FindKeptFile(step.Step->Hash) : std::filesystem::path();
+		if (!kept.empty())
+		{
+			files.push_back({ index, std::move(kept) });
+		}
+	}
+	AskForUntrashed(files);   // one that comes back with a pop would find this one in its way
+	for (const Untrashed_D& file : files)
+	{
+		if (platform::LinkOrCopyFile(file.Name, Steps[file.Step].From))
+		{
+			PutBack.push_back(file.Step);
+		}
+	}
 }
 
 void OpWatch_T::TrashUntaken (std::vector<bool> Left)

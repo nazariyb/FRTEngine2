@@ -2423,11 +2423,26 @@ FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool
 	{
 		return "files that it had moved are gone, with other versions at their old place" + kBothBringBack;
 	}
-	// Whether all that it had written or copied, and that is gone, can be made again. Written bytes are in the journal, and
-	// copied ones have a name in the undo folder or none.
+	// Whether all that it had written or copied, and that is gone, comes back with "Retry" and with "Abandon". Written bytes are
+	// in the journal, and copied ones have a name in the undo folder or none. A new meta comes back only beside its asset.
 	const auto comeBack = [&]
 	{
 		const bool bNames = HasSecondNames(undoFolder);
+		FStringSetIgnoreCase made;
+		for (size_t index = 0u; index < Op.Steps.size() && index < Done.size(); ++index)
+		{
+			if (Done[index] && Op.Steps[index].Kind != EAssetOpStep::Trash)
+			{
+				made.insert(Op.Steps[index].ToPath.IsEmpty() ? Op.Steps[index].Path : Op.Steps[index].ToPath);
+			}
+		}
+		const auto isLone = [&] (const FString& Path)
+		{
+			const std::optional<FStringView> source = GetMetaSource(Path);
+			std::filesystem::path file;
+			IVcsProvider* provider = nullptr;
+			return source.has_value() && !made.contains(*source) && Resolve(*source, file, provider) && !Exists(file);
+		};
 		for (size_t index = 0u; index < Op.Steps.size() && index < Done.size(); ++index)
 		{
 			const SAssetOpStep& step = Op.Steps[index];
@@ -2436,7 +2451,8 @@ FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool
 			const bool bCopy = step.Kind == EAssetOpStep::CopyFile;
 			if (Done[index] && (bCopy || step.Kind == EAssetOpStep::WriteFile)
 				&& Resolve(bCopy ? step.ToPath : step.Path, file, provider) && !Exists(file)
-				&& !(bCopy ? Exists(GetSecondNamePath(undoFolder, index)) : bNames || provider->Look().Stamp != 0u))
+				&& (!(bCopy ? Exists(GetSecondNamePath(undoFolder, index)) : bNames || provider->Look().Stamp != 0u)
+					|| (step.Prior == EAssetOpPrior::Absent && isLone(bCopy ? step.ToPath : step.Path))))
 			{
 				return false;
 			}

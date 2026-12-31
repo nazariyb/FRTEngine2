@@ -105,6 +105,10 @@ public:
 
 	virtual SVcsResult Delete (std::span<const FString> Files) override
 	{
+		if (DeletesBefore != 0u && --DeletesBefore == 0u)
+		{
+			Command();
+		}
 		for (const FString& file : Files)
 		{
 			if (bBinRefuses)
@@ -254,6 +258,7 @@ public:
 		StashedDeletions.clear();
 		bBinRefuses = false;
 		LooksBefore = 0u;
+		DeletesBefore = 0u;
 	}
 
 	[[nodiscard]] static FString ReadText (const std::filesystem::path& Path)
@@ -269,6 +274,7 @@ public:
 	bool bBinRefuses = false;
 	std::function<void()> Command;     // beside a writer that is at work
 	mutable uint32 LooksBefore = 0u;   // the look at which it comes, counted from 1; 0: none does, or it has come
+	uint32 DeletesBefore = 0u;         // the same for a file that is about to go to the Bin, later than any look
 
 private:
 	void RemoveEmptyFolders () const
@@ -598,18 +604,21 @@ TEST_F(OpHandedOnTest_T, WhatACommandTakesFromADeletionThatIsAtWorkGoesToTheBinT
 	}
 }
 
+// An asset that is in the Bin already gets its meta there: nobody wants one alone.
 TEST_F(OpHandedOnTest_T, WhoAbandonsADeletionGetsBackWhatACleanTook)
 {
-	for (const uint32 step : { 0u, 1u, 2u })
+	for (const uint32 step : { 0u, 1u, 2u, 3u })
 	{
 		SCOPED_TRACE(step);
 		SetBack();
 		EndBefore(MakeDeletion(), step);
 		Git.Clean();
 		EXPECT_TRUE(Abandon()) << Error.CStr();
-		EXPECT_EQ(CountAsBefore("Rock"), 2u * kAssets - step);
-		EXPECT_EQ(Report.PutBack.size(), 2u * kAssets - step);
-		EXPECT_EQ(CountInBin(), step);
+		const uint32 deleted = (step + 1u) / 2u * 2u;
+		EXPECT_EQ(CountAsBefore("Rock"), 2u * kAssets - deleted);
+		EXPECT_EQ(Report.PutBack.size(), 2u * kAssets - deleted);
+		EXPECT_TRUE(Report.Binned.empty()) << "that would say that they had changed";
+		EXPECT_EQ(CountInBin(), deleted);
 		CloseEditor();
 		EXPECT_TRUE(ReadAll(Tree->Tree.ProjectDir() / "Local/Assets/Undo").empty());
 	}
@@ -694,6 +703,39 @@ TEST_F(OpHandedOnTest_T, FilesThatSomebodyBroughtBackAreNotDeletedASecondTimeUna
 	EXPECT_EQ(CountAsBefore("Rock"), 2u * kAssets);
 	EXPECT_TRUE(Abandon()) << Error.CStr();
 	EXPECT_EQ(CountAsBefore("Rock"), 2u * kAssets);
+}
+
+// The pictures were committed and their metas were not: `git checkout .` brings back the pictures alone, and each would get
+// another GUID than the one that all others know it by.
+TEST_F(OpHandedOnTest_T, AnAssetThatIsBackGetsItsMetaOutOfTheUndoFolder)
+{
+	Git.Commit();
+	std::erase_if(Git.Committed, [] (const auto& File) { return File.first.extension() == L".meta"; });
+	EndBefore(MakeDeletion(), 2u * kAssets);
+	Git.Reset();
+	EXPECT_FALSE(Start());
+	EXPECT_EQ(Error, "the files that it had deleted are back");
+	EXPECT_TRUE(Abandon()) << Error.CStr();
+	EXPECT_EQ(CountAsBefore("Rock"), 2u * kAssets);
+	EXPECT_EQ(Report.PutBack.size(), kAssets);
+}
+
+// But not one that the stash has: `git stash pop` would find a file in its way.
+TEST_F(OpHandedOnTest_T, AMetaThatIsInTheStashIsNotPutBackBesideItsAsset)
+{
+	CommitOlder();
+	const SAssetOp op = MakeDeletion();
+	FString why;
+	ASSERT_TRUE(KeepForUndo(op, Tree->Mounts, GetFolder(op), why)) << why.CStr();
+	Git.Command = [this] { Git.StashAll(); };
+	Git.DeletesBefore = 2u;   // the first meta: what goes to the Bin then is the committed one
+	EXPECT_NE(Tree->Writer->Run(op, Report).Error, EVcsError::None);
+	EXPECT_EQ(Tree->Read(GetFile("Rock", 0u)), GetOldPicture(0u));
+	EXPECT_FALSE(Tree->Exists(GetMeta("Rock", 0u)));
+	EXPECT_TRUE(Abandon()) << Error.CStr();
+	EXPECT_FALSE(Tree->Exists(GetMeta("Rock", 0u)));
+	EXPECT_TRUE(Git.Pop()) << "a file is in its way";
+	EXPECT_EQ(Tree->Read(GetMeta("Rock", 0u)), GetSettings(0u));
 }
 
 // ---- The rule ----
@@ -895,6 +937,33 @@ TEST_F(OpHandedOnTest_T, NewMetasComeBackOnlyWithTheirAssets)
 			EXPECT_EQ(Tree->Exists(GetMeta("RockX", asset)), made.contains(asset));
 		}
 	}
+}
+
+// What the row says that "Retry" and "Abandon" both bring back is what the test above finds there.
+TEST_F(OpHandedOnTest_T, NobodyPromisesAMetaThatDoesNotComeBack)
+{
+	std::set<bool> seen;
+	for (const uint32 step : { 2u, 3u, 4u, 5u })
+	{
+		SCOPED_TRACE(step);
+		SetBack();
+		Git.Commit();
+		SAssetOp op = MakeDuplicates();
+		std::swap(op.Steps[1], op.Steps[2]);   // a meta first, as the commands write them
+		EndBefore(op, step);
+		bool bLone = false;
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			bLone |= Tree->Exists(GetMeta("RockX", asset)) && !Tree->Exists(GetFile("RockX", asset));
+		}
+		Git.Clean();
+		EXPECT_FALSE(Start());
+		constexpr FStringView kGone = "files that it had written are gone";
+		EXPECT_TRUE(Error.View().StartsWith(kGone)) << Error.CStr();
+		EXPECT_EQ(Error == kGone, bLone) << Error.CStr();
+		seen.insert(bLone);
+	}
+	EXPECT_EQ(seen.size(), 2u) << "one of the two never came about";
 }
 
 TEST_F(OpHandedOnTest_T, MetasOfADeletionThatIsTakenBackComeBackOnlyWithTheirAssets)
