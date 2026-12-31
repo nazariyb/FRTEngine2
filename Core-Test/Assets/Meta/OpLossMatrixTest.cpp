@@ -204,9 +204,13 @@ constexpr FStringLiteral kRuleNames[] = {
 };
 
 
+constexpr FStringLiteral kNoFile = "-";
+
+
 struct Failure_T
 {
 	Rule_E Rule = Rule_E::Lost;
+	FString File;   // git's name of what is lost, apart or alone; kNoFile where the rule is about no single one
 	FString What;
 };
 
@@ -223,6 +227,7 @@ struct Result_T
 struct Owed_T
 {
 	FString What;
+	FString File;   // git's name of it, or of where the operation puts it
 	std::vector<FString> Any;
 	FString ReplacedAt;      // the operation puts another file there, which it brings from where that stays
 	FString ComesTo;         // only an earlier undo folder has it, and the operation puts it there
@@ -276,6 +281,56 @@ constexpr FStringLiteral kPersonText = "збережено людиною, но�
 [[nodiscard]] FString GetSource (const FString& Meta)
 {
 	return FString(Meta.View().LeftChop(5u));
+}
+
+// What a failure can be about, without the folder that all of it is in: more names than bits are no table's.
+[[nodiscard]] const std::vector<FString>& GetFileNames ()
+{
+	static const std::vector<FString> names = []
+	{
+		std::vector<FString> all { FString(kNoFile) };
+		const auto add = [&all] (FStringView Folder, FStringView Name)
+		{
+			const FString file(FStringView(GetGitName(Join(Folder, Name))).SplitFirst('/').Right);
+			all.push_back(file);
+			all.push_back(file + ".meta");
+		};
+		for (const FStringView folder : { FStringView(kFolder), FStringView(kNewFolder) })
+		{
+			for (const Asset_T& asset : kAssets)
+			{
+				add(folder, asset.Name);
+			}
+		}
+		for (size_t asset = 0u; asset < std::size(kCopyGuids); ++asset)
+		{
+			add(kCopyFolder, kAssets[asset].Name);
+		}
+		add(kImportFolder, "Привезений 0.txt");
+		add(kImportFolder, "Привезений 1.txt");
+		add(kFolder, "Привезений 1.txt");
+		for (size_t file = 0u; file < std::size(kBareGuids); ++file)
+		{
+			add(kBareFolder, FString::Format("Голий {}.txt", file));
+		}
+		for (const FStringView document : kDocuments)
+		{
+			all.emplace_back(FStringView(GetGitName(document)).SplitFirst('/').Right);
+		}
+		all.emplace_back("Решта.txt");
+		return all;
+	}();
+	return names;
+}
+
+// Which of GetFileNames File is.
+[[nodiscard]] uint8 GetFileWord (const FString& File)
+{
+	const std::vector<FString>& names = GetFileNames();
+	const FStringView file = File.StartsWith("Content/") ? File.View().SplitFirst('/').Right : File.View();
+	const auto name = std::ranges::find(names, file, &FString::View);
+	EXPECT_TRUE(name != names.end()) << "the table has no word for " << File.CStr();
+	return name != names.end() ? static_cast<uint8>(name - names.begin()) : uint8(0u);
 }
 
 [[nodiscard]] bool MakesFile (const SAssetOpStep& Step)
@@ -508,7 +563,8 @@ private:
 			{
 				return;
 			}
-			Owed_T owed { std::move(What), { Text } };
+			FString file = What;
+			Owed_T owed { std::move(What), std::move(file), { Text } };
 			if (const FStringView guid = GetGuidText(Text); !guid.IsEmpty())
 			{
 				owed.Any = metas.at(FString(guid));
@@ -520,13 +576,18 @@ private:
 			for (const SAssetOpStep& step : OutCase.Steps)
 			{
 				const FString target = GetTarget(step);
-				if (step.Kind == EAssetOpStep::CopyFile && !IsMeta(target))
+				if (step.Kind != EAssetOpStep::CopyFile)
+				{
+					continue;
+				}
+				const FString* const source =
+					FindText(start.Kept, FString(FStringView(step.Path).SplitLast("Undo/").Right));
+				const bool bFromKept = !start.Work.contains(owed.What) && source != nullptr && *source == Text;
+				owed.File = bFromKept ? target : owed.File;
+				if (!IsMeta(target))
 				{
 					owed.ReplacedAt = target == owed.What ? target : owed.ReplacedAt;
-					const FString* const source =
-						FindText(start.Kept, FString(FStringView(step.Path).SplitLast("Undo/").Right));
-					owed.ComesTo =
-						!start.Work.contains(owed.What) && source != nullptr && *source == Text ? target : owed.ComesTo;
+					owed.ComesTo = bFromKept ? target : owed.ComesTo;
 				}
 			}
 			OutCase.Owed.push_back(std::move(owed));
@@ -1099,7 +1160,7 @@ private:
 		}
 		platform::RemoveFile(path);
 		EXPECT_TRUE(platform::WriteFileText(path, kPersonText));
-		Owed.push_back({ "what the person saved", { FString(kPersonText) } });
+		Owed.push_back({ "what the person saved", place, { FString(kPersonText) } });
 		Tell([&] { return FString::Format("a person saves '{}' anew", place); });
 		return true;
 	}
@@ -1721,7 +1782,8 @@ private:
 							: FString("has no meta"),
 						identity.ApartSince.IsEmpty()
 							? FString()
-							: FString::Format(", since: {}", identity.ApartSince)));
+							: FString::Format(", since: {}", identity.ApartSince)),
+					place);
 				break;
 			}
 		}
@@ -1733,7 +1795,7 @@ private:
 					? !(Before->Files.contains(name) && Before->Files.contains(GetSource(name)))
 					: !IsInStash(GetSource(name))))
 			{
-				Fail(Rule_E::LoneMeta, FString::Format("'{}' has no asset", name));
+				Fail(Rule_E::LoneMeta, FString::Format("'{}' has no asset", name), name);
 			}
 		}
 	}
@@ -1750,7 +1812,7 @@ private:
 			{
 				Fail(
 					owed.bKept ? Rule_E::LostKept : Rule_E::Lost,
-					FString::Format("{} is nowhere, since: {}", owed.What, owed.MissingSince));
+					FString::Format("{} is nowhere, since: {}", owed.What, owed.MissingSince), owed.File);
 			}
 		}
 		const bool bOver = !IsUnfinished();
@@ -1793,12 +1855,13 @@ private:
 		}
 	}
 
-	// Once for each rule: the first one tells it.
-	void Fail (Rule_E Rule, FString What)
+	// Once for each rule and file: the first one tells it.
+	void Fail (Rule_E Rule, FString What, FString File = FString(kNoFile))
 	{
-		if (std::ranges::none_of(Out->Failures, [Rule] (const Failure_T& Failure) { return Failure.Rule == Rule; }))
+		if (std::ranges::none_of(
+			Out->Failures, [&] (const Failure_T& Failure) { return Failure.Rule == Rule && Failure.File == File; }))
 		{
-			Out->Failures.push_back({ Rule, std::move(What) });
+			Out->Failures.push_back({ Rule, std::move(File), std::move(What) });
 		}
 	}
 
@@ -1933,15 +1996,17 @@ private:
 // ---- what is known to fail ----
 
 // The words of a cell as numbers: the operation, how it is cut and at which two numbers, git, when that is asked back, what
-// follows, and who saved a file.
-constexpr size_t kWords = 8u;
+// follows, and who saved a file. Behind those of a failure, which of GetFileNames it is about: what else is lost in a cell that
+// fails already is another failure.
+constexpr size_t kWords = 9u;
+constexpr size_t kFileWord = 8u;
 constexpr uint8 kNoNumber = 63u;   // in place of the second number, where there is one alone
 
 using Words_T = std::array<uint8, kWords>;
 // Cells that are all combinations of some values of each word, as bits.
 using CellSet_T = std::array<uint64, kWords>;
 
-[[nodiscard]] Words_T GetWords (const Cell_D& Cell)
+[[nodiscard]] Words_T GetWords (const Cell_D& Cell, uint8 File = 0u)
 {
 	return {
 		static_cast<uint8>(Cell.Operation),
@@ -1951,27 +2016,33 @@ using CellSet_T = std::array<uint64, kWords>;
 		static_cast<uint8>(Cell.Git),
 		static_cast<uint8>(Cell.Back),
 		static_cast<uint8>(Cell.Follow),
-		static_cast<uint8>(Cell.Person)
+		static_cast<uint8>(Cell.Person),
+		File
 	};
 }
 
-[[nodiscard]] std::span<const FStringLiteral> GetNames (size_t Word)
+// The words that Word can be; none: it is a number.
+[[nodiscard]] const std::vector<FStringView>& GetNames (size_t Word)
 {
-	switch (Word)
+	static const std::array<std::vector<FStringView>, kWords> names = []
 	{
-		case 0u: return kOperationNames;
-		case 1u: return kWhenNames;
-		case 4u: return kGitNames;
-		case 5u: return kBackNames;
-		case 6u: return kFollowNames;
-		case 7u: return kPersonNames;
-		default: return {};   // a number
-	}
+		std::array<std::vector<FStringView>, kWords> all;
+		all[0].assign(std::begin(kOperationNames), std::end(kOperationNames));
+		all[1].assign(std::begin(kWhenNames), std::end(kWhenNames));
+		all[4].assign(std::begin(kGitNames), std::end(kGitNames));
+		all[5].assign(std::begin(kBackNames), std::end(kBackNames));
+		all[6].assign(std::begin(kFollowNames), std::end(kFollowNames));
+		all[7].assign(std::begin(kPersonNames), std::end(kPersonNames));
+		all[kFileWord].assign(GetFileNames().begin(), GetFileNames().end());
+		return all;
+	}();
+	return names[Word];
 }
 
-[[nodiscard]] bool IsIn (const Words_T& Words, const CellSet_T& Set)
+// Of a cell alone, whatever the failure is about: with Count 8.
+[[nodiscard]] bool IsIn (const Words_T& Words, const CellSet_T& Set, size_t Count = kWords)
 {
-	for (size_t word = 0u; word < kWords; ++word)
+	for (size_t word = 0u; word < Count; ++word)
 	{
 		if ((Set[word] >> Words[word] & 1u) == 0u)
 		{
@@ -1981,17 +2052,22 @@ using CellSet_T = std::array<uint64, kWords>;
 	return true;
 }
 
-// "RenameFolder,UndoRename kill 0-3,7 - stash,stash-u never * nobody"; nullopt: Text has another word.
+// "RenameFolder,UndoRename kill 0-3,7 - stash,stash-u never * nobody Камені/Без мети.txt"; nullopt: Text has another word.
 [[nodiscard]] std::optional<CellSet_T> ReadCells (FStringView Text)
 {
 	CellSet_T set {};
 	for (size_t word = 0u; word < kWords; ++word)
 	{
+		// The names of files, which are last, have spaces.
 		const auto rest = Text.SplitFirst(' ');
-		FStringView values = rest.Left;
-		Text = rest.Right;
-		const std::span<const FStringLiteral> names = GetNames(word);
-		if (values == "*")
+		FStringView values = word != kFileWord ? rest.Left : Text;
+		Text = word != kFileWord ? rest.Right : FStringView();
+		const std::vector<FStringView>& names = GetNames(word);
+		if (values.IsEmpty())
+		{
+			return std::nullopt;
+		}
+		if (values == "*" && word != kFileWord)
 		{
 			set[word] = ~uint64(0u);
 			continue;
@@ -2000,7 +2076,7 @@ using CellSet_T = std::array<uint64, kWords>;
 		{
 			const auto more = values.SplitFirst(',');
 			values = more.Right;
-			if (more.Left == "-")
+			if (names.empty() && more.Left == "-")
 			{
 				set[word] |= uint64(1u) << kNoNumber;
 				continue;
@@ -2020,8 +2096,7 @@ using CellSet_T = std::array<uint64, kWords>;
 				}
 				continue;
 			}
-			const auto name =
-				std::ranges::find(names, more.Left, [] (const FStringLiteral& Name) { return FStringView(Name); });
+			const auto name = std::ranges::find(names, more.Left);
 			if (name == names.end())
 			{
 				return std::nullopt;
@@ -2042,7 +2117,7 @@ using CellSet_T = std::array<uint64, kWords>;
 		{
 			values.AppendFormat("{}{}", values.IsEmpty() ? "" : ",", Value);
 		};
-		const std::span<const FStringLiteral> names = GetNames(word);
+		const std::vector<FStringView>& names = GetNames(word);
 		for (uint32 value = 0u; value < 64u && Set[word] != ~uint64(0u); ++value)
 		{
 			const auto has = [&] (uint32 Value) { return (Set[word] >> Value & 1u) != 0u; };
@@ -2052,7 +2127,7 @@ using CellSet_T = std::array<uint64, kWords>;
 			}
 			if (value == kNoNumber || !names.empty())
 			{
-				add(value == kNoNumber ? FStringView("-") : FStringView(names[value]));
+				add(value == kNoNumber ? FStringView("-") : names[value]);
 				continue;
 			}
 			uint32 last = value;
@@ -2104,28 +2179,41 @@ struct KnownRow_T
 }
 
 
-// Few sets that hold every one of Failing and none of the other Played.
+// Few sets that hold every one of Failing, and none of what the other Played would be with a file of Failing.
 [[nodiscard]] std::vector<CellSet_T> Cover (const std::vector<Words_T>& Played, const std::set<Words_T>& Failing)
 {
 	CellSet_T values {};
-	std::vector<Words_T> others;
-	for (const Words_T& cell : Played)
+	std::set<uint8> files;
+	for (const Words_T& failure : Failing)
 	{
-		for (size_t word = 0u; word < kWords; ++word)
+		files.insert(failure[kFileWord]);
+	}
+	std::vector<Words_T> others;
+	for (Words_T cell : Played)
+	{
+		for (const uint8 file : files)
 		{
-			values[word] |= uint64(1u) << cell[word];
-		}
-		if (!Failing.contains(cell))
-		{
-			others.push_back(cell);
+			cell[kFileWord] = file;
+			for (size_t word = 0u; word < kWords; ++word)
+			{
+				values[word] |= uint64(1u) << cell[word];
+			}
+			if (!Failing.contains(cell))
+			{
+				others.push_back(cell);
+			}
 		}
 	}
 	// Which word grows first makes other sets: the one that holds the most of what is left is taken.
-	constexpr uint8 kOrders[][6] = {
-		{ 4, 6, 5, 7, 2, 3 },
-		{ 2, 3, 4, 6, 5, 7 },
-		{ 6, 5, 4, 7, 2, 3 },
-		{ 2, 3, 6, 5, 4, 7 }
+	constexpr uint8 kOrders[][8] = {
+		{ 1, 4, 6, 5, 7, 2, 3, 8 },
+		{ 8, 1, 4, 6, 5, 7, 2, 3 },
+		{ 2, 3, 1, 4, 6, 5, 7, 8 },
+		{ 8, 2, 3, 6, 5, 4, 7, 1 },
+		{ 6, 5, 4, 7, 2, 3, 8, 1 },
+		{ 2, 3, 6, 5, 4, 7, 8, 1 },
+		{ 4, 6, 5, 7, 2, 3, 8, 1 },
+		{ 8, 4, 6, 5, 7, 2, 3, 1 }
 	};
 	std::vector<CellSet_T> sets;
 	std::set<Words_T> left = Failing;
@@ -2149,7 +2237,8 @@ struct KnownRow_T
 				{
 					taken |= IsIn(other, any) ? uint64(1u) << other[word] : 0u;
 				}
-				set[word] = (values[word] & ~taken) == values[word] ? ~uint64(0u) : values[word] & ~taken;
+				const uint64 free = values[word] & ~taken;
+				set[word] = free == values[word] && word != kFileWord ? ~uint64(0u) : free;
 			}
 			const size_t count = std::ranges::count_if(left, [&] (const Words_T& Cell) { return IsIn(Cell, set); });
 			if (count > most)
@@ -2170,8 +2259,8 @@ struct KnownRow_T
 	const std::vector<Cell_D>& Cells,
 	const std::vector<Result_T>& Results)
 {
-	std::map<std::pair<uint8, uint8>, std::vector<Words_T>> played;   // by the first two words
-	std::map<std::pair<FString, Rule_E>, std::map<std::pair<uint8, uint8>, std::set<Words_T>>> failing;
+	std::map<uint8, std::vector<Words_T>> played;   // by the operation
+	std::map<std::pair<FString, Rule_E>, std::map<uint8, std::set<Words_T>>> failing;
 	for (size_t index = 0u; index < Cells.size(); ++index)
 	{
 		if (!Results[index].bApplies)
@@ -2179,43 +2268,30 @@ struct KnownRow_T
 			continue;
 		}
 		const Words_T words = GetWords(Cells[index]);
-		played[{ words[0], words[1] }].push_back(words);
+		played[words[0]].push_back(words);
 		for (const Failure_T& failure : Results[index].Failures)
 		{
-			const KnownRow_T* const row = FindKnown(Rows, failure.Rule, words);
-			failing[{ row != nullptr ? FString(row->Finding) : FString("new"), failure.Rule }][{ words[0], words[1] }]
-				.insert(words);
+			const Words_T one = GetWords(Cells[index], GetFileWord(failure.File));
+			const KnownRow_T* const row = FindKnown(Rows, failure.Rule, one);
+			failing[{ row != nullptr ? FString(row->Finding) : FString("new"), failure.Rule }][words[0]].insert(one);
 		}
 	}
 	FString text;
 	for (const auto& [finding, groups] : failing)
 	{
-		std::vector<CellSet_T> sets;
-		for (const auto& [group, cells] : groups)
+		std::map<CellSet_T, uint64> sets;   // the operations of each: two that differ in them alone are one
+		for (const auto& [operation, cells] : groups)
 		{
-			for (const CellSet_T& set : Cover(played[group], cells))
+			for (CellSet_T set : Cover(played[operation], cells))
 			{
-				sets.push_back(set);
+				const uint64 value = std::exchange(set[0], 0u);
+				sets[set] |= value;
 			}
 		}
-		// Two that differ in how the operation is cut alone, or in the operation, are one.
-		for (const size_t word : { size_t(1u), size_t(0u) })
+		for (const auto& [others, operations] : sets)
 		{
-			std::map<CellSet_T, uint64> merged;
-			for (CellSet_T set : sets)
-			{
-				const uint64 value = std::exchange(set[word], 0u);
-				merged[set] |= value;
-			}
-			sets.clear();
-			for (const auto& [set, value] : merged)
-			{
-				sets.push_back(set);
-				sets.back()[word] = value;
-			}
-		}
-		for (const CellSet_T& set : sets)
-		{
+			CellSet_T set = others;
+			set[0] = operations;
 			text.AppendFormat(
 				"\t{{ \"{}\", \"{}\", \"{}\" }},\n", finding.first, GetWord(kRuleNames, finding.second),
 				DescribeCells(set));
@@ -2225,7 +2301,8 @@ struct KnownRow_T
 }
 
 
-// A line for each failure, and one with "-" for a cell that has none: its name, the rule, what is wrong and what happened.
+// A line for each failure, and one with "-" for a cell that has none: its name, the rule, the file, what is wrong and what
+// happened.
 [[nodiscard]] FString ListResults (const std::vector<Cell_D>& Cells, const std::vector<Result_T>& Results)
 {
 	FString text;
@@ -2239,11 +2316,12 @@ struct KnownRow_T
 		const FString events = FString::Join(Results[index].Events, " | ");
 		for (const Failure_T& failure : Results[index].Failures)
 		{
-			text.AppendFormat("{}\t{}\t{}\t{}\n", name, GetWord(kRuleNames, failure.Rule), failure.What, events);
+			text.AppendFormat(
+				"{}\t{}\t{}\t{}\t{}\n", name, GetWord(kRuleNames, failure.Rule), failure.File, failure.What, events);
 		}
 		if (Results[index].Failures.empty())
 		{
-			text.AppendFormat("{}\t-\t\t{}\n", name, events);
+			text.AppendFormat("{}\t-\t\t\t{}\n", name, events);
 		}
 	}
 	return text;
@@ -2267,7 +2345,7 @@ struct KnownRow_T
 		const Words_T words = GetWords(All[index]);
 		for (size_t row = 0u; row < Rows.size(); ++row)
 		{
-			if (IsIn(words, Rows[row].Cells))
+			if (IsIn(words, Rows[row].Cells, kFileWord))
 			{
 				if (last[row] == kNone)
 				{
@@ -2411,27 +2489,36 @@ TEST_F(OpLossMatrixTest_T, NoOrderOfEventsLosesAnything)
 		++played;
 		const Words_T words = GetWords(cells[index]);
 		FString note;
+		std::array<uint64, static_cast<size_t>(Rule_E::Count)> failing {};   // by the rule, the files
 		for (const Failure_T& failure : results[index].Failures)
 		{
-			if (FindKnown(rows, failure.Rule, words) == nullptr)
+			const uint8 file = GetFileWord(failure.File);
+			failing[static_cast<size_t>(failure.Rule)] |= uint64(1u) << file;
+			if (FindKnown(rows, failure.Rule, GetWords(cells[index], file)) == nullptr)
 			{
-				note.AppendFormat("\n  not in the table, \"{}\": {}", GetWord(kRuleNames, failure.Rule), failure.What);
+				note.AppendFormat(
+					"\n  not in the table, \"{}\" of {}: {}", GetWord(kRuleNames, failure.Rule),
+					GetNames(kFileWord)[file], failure.What);
 			}
 		}
 		for (size_t row = 0u; row < rows.size(); ++row)
 		{
-			if (!IsIn(words, rows[row].Cells))
+			if (!IsIn(words, rows[row].Cells, kFileWord))
 			{
 				continue;
 			}
-			if (std::ranges::contains(results[index].Failures, rows[row].Rule, &Failure_T::Rule))
+			const uint64 files = rows[row].Cells[kFileWord];
+			const uint64 still = files & failing[static_cast<size_t>(rows[row].Rule)];
+			fails[row] = fails[row] || still != 0u;
+			for (size_t file = 0u; file < GetNames(kFileWord).size(); ++file)
 			{
-				fails[row] = true;
-				continue;
+				if (((files & ~still) >> file & 1u) != 0u)
+				{
+					note.AppendFormat(
+						"\n  does not fail any more, \"{}\" of {}, and the table has it: {}, \"{}\"", kKnown[row].Rule,
+						GetNames(kFileWord)[file], rows[row].Finding, kKnown[row].Cells);
+				}
 			}
-			note.AppendFormat(
-				"\n  does not fail any more, and the table has it: {}, \"{}\", \"{}\"", rows[row].Finding,
-				kKnown[row].Rule, kKnown[row].Cells);
 		}
 		known += note.IsEmpty() && !results[index].Failures.empty() ? 1u : 0u;
 		if (!note.IsEmpty())
@@ -2477,7 +2564,8 @@ TEST_F(OpLossMatrixTest_T, NoOrderOfEventsLosesAnything)
 			for (const Failure_T& failure : results[index].Failures)
 			{
 				std::printf(
-					"  fails, \"%s\": %s\n", FString(GetWord(kRuleNames, failure.Rule)).CStr(), failure.What.CStr());
+					"  fails, \"%s\" of %s: %s\n", FString(GetWord(kRuleNames, failure.Rule)).CStr(),
+					failure.File.CStr(), failure.What.CStr());
 			}
 		}
 	}
