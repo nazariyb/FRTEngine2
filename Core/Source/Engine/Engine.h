@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <span>
 
@@ -34,6 +35,7 @@ class CDerivedDataCache;
 class CLoadSet;
 class CFileWatcherService;
 class CMountTable;
+struct SAssetOp;
 }
 
 
@@ -81,6 +83,9 @@ struct SEngineDesc
 	// says who holds it. An operation a previous run left unfinished is rolled forward before the first scan; a root whose
 	// journal still holds one is logged.
 	bool bAssetWriter = false;
+	// Called by StartUp right before it finishes such an operation, which may take a minute, long before there is a window: a
+	// host that a person started says what it does (assets::SAssetOwnershipRequest::OnFinishing).
+	std::function<void(const assets::SAssetOp&)> OnFinishingAssetOp;
 	// The game module StartUp loads (design §6.1 "Module start-up and release"; CGameModule::Load): after the worker
 	// pool and before the asset stage, so its reflected types are registered before anything is scanned, and a tool host
 	// has them too. Empty: none (the project manager; AssetTool with --engine), unless bConfiguredGameModule asks for the

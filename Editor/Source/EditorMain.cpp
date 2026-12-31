@@ -7,6 +7,7 @@
 
 #include <exception>
 #include <iostream>
+#include <optional>
 
 #include "EnginePaths.h"
 #include "Exception.h"
@@ -15,7 +16,10 @@
 #include "Engine/GameModule.h"
 #include "Engine/ProjectSchema.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/Meta/OpJournal.h"
+#include "Assets/Meta/OpSummary.h"
 #include "Containers/WideString.h"
+#include "Platform/NoticeWindow.h"
 #include "Platform/Platform.h"
 #include "Project/Project.h"
 #include "Project/UserRegistry.h"
@@ -52,6 +56,28 @@ void TellNewerEngine (FStringView Title, FStringView ProjectName, FStringView No
 		"its metas or registry files. Open it with the newer engine to change it.",
 		ProjectName, Notice);
 	(void)MessageBoxW(nullptr, ToWide(text).CStr(), ToWide(Title).CStr(), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+}
+
+// An operation that an earlier run left is finished before there is a window to say so in, and may take a minute.
+constexpr uint32 kNoticeDelayMs = 1000u;
+
+void ShowFinishing (std::optional<platform::NoticeWindow_T>& Notice, FStringView Title, const assets::SAssetOp& Op)
+{
+	Notice.reset();
+	Notice.emplace(FString(Title), kNoticeDelayMs, [op = Op]
+	{
+		// Its log has a note of each file that is done: the project's, or that of the engine which is developed with it.
+		assets::SOpJournalContents log;
+		for (const std::filesystem::path& root : { paths::GetProjectDir(), paths::GetEngineDir() })
+		{
+			if (assets::ReadOpJournal(assets::GetOpJournalPath(root), log) && log.Unfinished
+				&& log.Unfinished->Op.Id == op.Id)
+			{
+				break;
+			}
+		}
+		return assets::DescribeFinishing(op, log);
+	});
 }
 
 int RunEditorFor (CEngine& Engine)
@@ -152,8 +178,13 @@ int RunEditor ()
 	// the project manager runs none.
 	desc.bConfiguredGameModule = bOpenProject;
 
+	std::optional<platform::NoticeWindow_T> notice;
+	desc.OnFinishingAssetOp = [&] (const assets::SAssetOp& Op) { ShowFinishing(notice, desc.WindowTitle, Op); };
+
 	CEngine engine;
-	if (!engine.StartUp(desc))
+	const bool bStarted = engine.StartUp(desc);
+	notice.reset();   // the engine's window is there by now
+	if (!bStarted)
 	{
 		// A second writer: one message naming the owner, then the editor quits. A scripted run is read-only and never asks
 		// for the lock, except the smoke test's file edits on a scratch copy (CAutomation::IsScratchEditRun), the copy's

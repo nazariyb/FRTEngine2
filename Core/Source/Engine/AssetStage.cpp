@@ -569,6 +569,7 @@ bool StartProjectRegistry (CAssetStage::SImpl& Stage)
 			return rollProviders;
 		};
 	}
+	request.OnFinishing = Stage.Desc.OnFinishingAssetOp;
 	assets::SAssetOwnership ownership = assets::ClaimAssetOwnership(request);
 	const std::vector<FString> unfinished = assets::DescribeUnfinishedOperations(
 		request, ownership, ownership.IsWriter() && registry.Lifecycle != nullptr && registry.Lifecycle->bRepairs);

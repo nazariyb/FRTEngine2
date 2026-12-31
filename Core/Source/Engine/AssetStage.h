@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <source_location>
 #include <span>
@@ -61,6 +62,7 @@ class CLoadSet;
 class CMountTable;
 class CStreamableManager;
 class ICatalog;
+struct SAssetOp;
 #if FRT_WITH_DEV_TOOLS
 class AssetCommands_T;
 class CodeUses_T;
@@ -119,6 +121,8 @@ struct SAssetStageDesc
 	FString ProjectSalt;
 	// SEngineDesc::bAssetWriter: this host asks to be the project's writer (only the editor).
 	bool bAssetWriter = false;
+	// SEngineDesc::OnFinishingAssetOp.
+	std::function<void(const assets::SAssetOp&)> OnFinishingAssetOp;
 	// False: the registry starts cold, as if no snapshot existed (tests).
 	bool bLoadSnapshots = true;
 

@@ -22,6 +22,10 @@ namespace frt::assets
 // As the undo history names a command: "Rename Bulk to Stock (400 files)", "Import 200 files into Bulk".
 [[nodiscard]] FRT_CORE_API FString DescribeOpAsCommand (const SAssetOp& Op);
 
+// What a start says while it finishes Op, which an earlier run left: "Finishing what was interrupted: Rename Bulk to Stock
+// (400 files), 120 of 400". Journal is what Op's log holds by now, which has Op no longer once all of it is done.
+[[nodiscard]] FRT_CORE_API FString DescribeFinishing (const SAssetOp& Op, const SOpJournalContents& Journal);
+
 // For a line of its own: "The move of /Project/Bulk to /Project/Stock (400 files) is not finished: <Why>. ...", with the ways
 // on that a person has, in the editor and by the verbs.
 [[nodiscard]] FRT_CORE_API FString DescribeWaitingOp (const SAssetOp& Op, FStringView Why);

@@ -3423,7 +3423,10 @@ refused by its name.
 - **One line says what the commands do**, on the toolbar and at the foot of the Content Browser: what is at work, for
   eight seconds what went well, with "Undo", and in red what was refused, with "Details", until it is dismissed or the
   next command ends. What the start finished for an editor that had been interrupted stays as long: "Finished what was
-  interrupted: Rename Bulk to BulkA (400 files)." It has no undo. A command whose plan takes longer than a moment stands there
+  interrupted: Rename Bulk to BulkA (400 files)." It has no undo. That is done before the editor has a window: where it takes
+  longer than a second, a small window of the system says so and counts, "Finishing what was interrupted: Rename Bulk to BulkA
+  (400 files), 120 of 400" (`platform::NoticeWindow_T`; it takes no focus, and a scripted or hidden start has none).
+  A command whose plan takes longer than a moment stands there
   too, "Preparing: Delete 1 folder: Tiles (3,000 assets)", until its question is there; after a second a dialog says it, with
   "Cancel". No button of that one has the keyboard, so an Enter or a space that was meant for the question does nothing, and
   the question comes into the same dialog. Its usual button gets the keyboard when it can be pressed, so not while the
