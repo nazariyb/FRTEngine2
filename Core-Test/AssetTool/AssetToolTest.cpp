@@ -69,6 +69,7 @@
 #include "Assets/Tools/BlenderTool.h"
 #include "Assets/Tools/ExternalTools.h"
 #include "Assets/Targets.h"
+#include "Assets/Vcs/GitVcsProvider.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
 #include "Jobs/WorkerPool.h"
@@ -2570,6 +2571,62 @@ TEST_F(AssetToolRegistryTest, AnOperationThatIsAbandonedGivesBackWhatIsGone)
 		abandoned.Output.Contains("Abandoned the operation \"test\" (2 files): 1 file that was gone was put back"))
 		<< abandoned.Output.CStr();
 	EXPECT_EQ(platform::ReadFileText(notes).value_or(FString()), "текст");
+}
+
+// `git clean` leaves the file alone that a copy is written into, and takes the original and the copies that had their names: both
+// verbs give the last one the place that it was made for, and no temporary file stays.
+TEST_F(AssetToolRegistryTest, TheLastCopyOfAFileOutlivesItsOperation)
+{
+	const std::filesystem::path git = platform::FindOnPath("git");
+	if (git.empty())
+	{
+		GTEST_SKIP() << "no git.exe on PATH";
+	}
+	WriteText(ProjectDir / ".gitignore", "Local/\n.*.tmp\n");
+	ASSERT_EQ(test::RunGit(git, ProjectDir, { "init", "-q" }).ExitCode, 0);
+	ASSERT_EQ(test::RunGit(git, ProjectDir, { "add", "--all" }).ExitCode, 0);
+	ASSERT_EQ(test::RunGit(git, ProjectDir, { "commit", "-q", "-m", "A project" }).ExitCode, 0);
+	const std::filesystem::path content = ProjectDir / "Content";
+	const assets::CMountTable mounts = test::meta::ResolveMounts(
+		paths::GetEngineDir(), paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(), ProjectDir);
+	const auto countFiles = [&content]
+	{
+		return std::ranges::count_if(
+			std::filesystem::recursive_directory_iterator(content),
+			[] (const std::filesystem::directory_entry& Entry) { return Entry.is_regular_file(); });
+	};
+	const ptrdiff_t before = countFiles();
+	for (const FStringView verb : { "--retry", "--abandon" })
+	{
+		SCOPED_TRACE(FString(verb).CStr());
+		WriteText(content / "Loose" / "a.txt", "one");
+		WriteText(content / "Loose" / "b.txt", "two");
+		assets::CGitVcsProvider provider;
+		ASSERT_TRUE(provider.Detect(FString::FromPath(content)));
+		assets::SAssetWriterDesc desc;
+		desc.Mounts = &mounts;
+		desc.Providers = { { assets::ProjectMountId, &provider } };
+		desc.OwnerRoot = ProjectDir;
+		desc.bHoldsLock = true;
+		assets::CAssetWriter writer(std::move(desc));
+		writer.SetStopInCopyForTest(2u, {}, true);
+		EXPECT_NE(
+			writer.Run(test::meta::MakeOp({
+				test::meta::PathStep(assets::EAssetOpStep::MakeFolder, "/Project/Loose2"),
+				test::meta::CopyStep("/Project/Loose/a.txt", "/Project/Loose2/a.txt", "one"),
+				test::meta::CopyStep("/Project/Loose/b.txt", "/Project/Loose2/b.txt", "two")
+			})).Error,
+			assets::EVcsError::None);
+		ASSERT_EQ(test::RunGit(git, ProjectDir, { "clean", "-qfd" }).ExitCode, 0);
+		ASSERT_EQ(countFiles(), before + 1) << "all but the temporary file";
+
+		const test::SProcessResult ended = RunOnProject({ FString("fix"), FString(verb) });
+		EXPECT_EQ(ended.ExitCode, 0) << ended.Output.CStr() << ended.Errors.CStr();
+		EXPECT_EQ(platform::ReadFileText(content / "Loose2" / "a.txt").value_or(FString()), "one");
+		EXPECT_EQ(platform::ReadFileText(content / "Loose2" / "b.txt").value_or(FString()), "two");
+		EXPECT_EQ(countFiles(), before + 2);
+		ASSERT_EQ(test::RunGit(git, ProjectDir, { "clean", "-qfd" }).ExitCode, 0);
+	}
 }
 
 // The verb of a retry sends whoever has run `git stash -u` meanwhile to `git stash pop`, and names what it had to leave.

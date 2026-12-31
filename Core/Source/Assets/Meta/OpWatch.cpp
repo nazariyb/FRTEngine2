@@ -1350,6 +1350,17 @@ SVcsResult OpWatch_T::AskPutAway (
 	return result;
 }
 
+bool OpWatch_T::IsPutAway (
+	IVcsProvider& Provider,
+	const std::filesystem::path& File,
+	const std::filesystem::path& LastName)
+{
+	AnswerUntilMs = LongestWaitMs != ~0u ? GetClockMs() + LongestWaitMs : AnswerUntilMs;
+	std::vector<bool> held;
+	const SVcsResult asked = AskPutAway(Provider, { { FString::FromPath(File), FString::FromPath(LastName) } }, held);
+	return asked.Error == EVcsError::None && held.front();
+}
+
 // What the WriteFile Step has written, in a file for the VCS to compare. Never into one that is there: it may be another name of
 // somebody's file. Nobody reads it after a crash, so nobody waits for the disk. Empty: it could not be written.
 std::filesystem::path OpWatch_T::WriteForQuestion (size_t Step) const

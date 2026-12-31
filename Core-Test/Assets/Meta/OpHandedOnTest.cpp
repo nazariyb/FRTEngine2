@@ -66,6 +66,13 @@ std::map<std::filesystem::path, FString> ReadAll (const std::filesystem::path& R
 	return files;
 }
 
+// Whether git leaves the file alone, as the .gitignore of every project tells it to: the engine's own while it writes.
+bool IsTemporary (const std::filesystem::path& File)
+{
+	const FString name = FString::FromPath(File.filename());
+	return name.StartsWith('.') && name.EndsWith(".tmp");
+}
+
 
 /**
  * The files of a folder in a repository of git's, as far as an operation meets it: what the last commit has, and what a stash
@@ -182,7 +189,7 @@ public:
 	{
 		for (const auto& [path, text] : ReadAll(Root))
 		{
-			if (!Committed.contains(path))
+			if (!Committed.contains(path) && !IsTemporary(path))
 			{
 				EXPECT_TRUE(platform::RemoveFile(path));
 			}
@@ -207,7 +214,7 @@ public:
 		for (const auto& [path, text] : tree)
 		{
 			const auto committed = Committed.find(path);
-			if (committed == Committed.end() || committed->second != text)
+			if ((committed == Committed.end() || committed->second != text) && !IsTemporary(path))
 			{
 				Stash.emplace(path, text);
 			}
@@ -385,6 +392,8 @@ protected:
 		return MakeOp(std::move(steps));
 	}
 
+	static constexpr uint32 kFirstCopy = 1u + kAssets;   // of MakeDuplicates: behind the folder and the metas
+
 	// Into /Project/RockX as well, whose metas have an identity of their own.
 	[[nodiscard]] static SAssetOp MakeDuplicates ()
 	{
@@ -429,6 +438,24 @@ protected:
 		SAssetWriteReport report;
 		(void)Tree->Writer->Run(Op, report);
 		Restart();
+	}
+
+	// The process of Op ends in its step Step, a copy: half of the file is in the temporary one, or, with bWhole, all of it.
+	void EndInCopy (const SAssetOp& Op, uint32 Step, bool bWhole)
+	{
+		FString why;
+		ASSERT_TRUE(KeepForUndo(Op, Tree->Mounts, GetFolder(Op), why)) << why.CStr();
+		Tree->Writer->SetStopInCopyForTest(Step, {}, bWhole);
+		SAssetWriteReport report;
+		(void)Tree->Writer->Run(Op, report);
+		ASSERT_TRUE(report.bLeftUnfinished);
+		ASSERT_TRUE(HasTemporary());
+		Restart();
+	}
+
+	[[nodiscard]] bool HasTemporary () const
+	{
+		return std::ranges::any_of(ReadAll(Git.Root), [] (const auto& File) { return IsTemporary(File.first); });
 	}
 
 	// Op as a whole, and the operation that takes it back.
@@ -798,6 +825,219 @@ TEST_F(OpHandedOnTest_T, FilesThatAreBackAreNotCountedAsDeleted)
 	Git.StashAll();
 	EXPECT_FALSE(Start());
 	EXPECT_EQ(Error, "the files that it had deleted are back. 0 of 4 files are deleted, 2 are in Git's stash");
+}
+
+// ---- A copy that was whole and had no name yet ----
+
+// Its temporary file is one that git leaves alone. The original is gone, or an older state of it is there: then nobody else has
+// what was copied, and it gets the place that it was made for.
+TEST_F(OpHandedOnTest_T, TheLastCopyOfAFileGetsItsPlace)
+{
+	for (const bool bReset : { false, true })
+	{
+		for (const Way_E way : { Way_E::Start, Way_E::Retry, Way_E::Abandon })
+		{
+			for (uint32 asset = 0u; asset < kAssets; ++asset)
+			{
+				SCOPED_TRACE(FString::Format("{}, way {}, asset {}", bReset, static_cast<int>(way), asset).CStr());
+				SetBack();
+				if (bReset)
+				{
+					CommitOlder();
+				}
+				EndInCopy(MakeDuplicates(), kFirstCopy + asset, true);
+				if (bReset)
+				{
+					Git.Reset();
+				}
+				Git.Clean();
+				ASSERT_TRUE(HasTemporary());
+				if (way == Way_E::Start)
+				{
+					EXPECT_FALSE(Start()) << "the metas are gone, so a person is asked";
+					EXPECT_TRUE(HasTemporary());
+				}
+				EXPECT_TRUE(way == Way_E::Abandon ? Abandon() : Retry()) << Error.CStr();
+				EXPECT_EQ(Tree->Read(GetFile("RockX", asset)), GetPicture(asset));
+				EXPECT_FALSE(HasTemporary());
+				EXPECT_TRUE(FindApart().empty()) << FindApart().begin()->CStr();
+				CloseEditor();
+				EXPECT_TRUE(ReadAll(Tree->Tree.ProjectDir() / "Local/Assets/Undo").empty())
+					<< "each file is in the tree";
+			}
+		}
+	}
+}
+
+// Then it is not the last one, and comes back with `git stash pop`: whoever goes on waits for that.
+TEST_F(OpHandedOnTest_T, ACopyWhoseOriginalIsInTheStashIsNobodysLast)
+{
+	for (const Way_E way : { Way_E::Start, Way_E::Retry, Way_E::Abandon })
+	{
+		SCOPED_TRACE(static_cast<int>(way));
+		SetBack();
+		EndInCopy(MakeDuplicates(), kFirstCopy, true);
+		Git.StashAll();
+		ASSERT_TRUE(HasTemporary());
+		if (way != Way_E::Abandon)
+		{
+			EXPECT_FALSE(way == Way_E::Start ? Start() : Retry());
+			EXPECT_TRUE(Error.Contains("in Git's stash")) << Error.CStr();
+			EXPECT_EQ(ReadAll(Git.Root).size(), 1u) << "the temporary file";
+			EXPECT_TRUE(Git.Pop());
+			EXPECT_TRUE(Retry()) << Error.CStr();
+			EXPECT_EQ(ReadAll(Git.Root).size(), 4u * kAssets);
+			EXPECT_FALSE(HasTemporary());
+			continue;
+		}
+		EXPECT_TRUE(Abandon()) << Error.CStr();
+		EXPECT_TRUE(ReadAll(Git.Root).empty());
+		EXPECT_TRUE(Report.Kept.empty());
+		CloseEditor();
+		EXPECT_TRUE(ReadAll(Tree->Tree.ProjectDir() / "Local/Assets/Undo").empty());
+		EXPECT_TRUE(Git.Pop());
+		EXPECT_EQ(CountAsBefore("Rock"), 2u * kAssets);
+	}
+}
+
+// Somebody's file is at its place, or the one that it was to replace: it stays, and the copy is kept as every other file that is
+// nowhere else, until somebody brings it where it belongs.
+TEST_F(OpHandedOnTest_T, TheLastCopyOfAFileIsKeptWhereItsPlaceIsTaken)
+{
+	const std::filesystem::path outside = Tree->Tree.Root / "Зовні.png";
+	for (const bool bReplaces : { false, true })
+	{
+		for (const Way_E way : { Way_E::Start, Way_E::Retry, Way_E::Abandon })
+		{
+			SCOPED_TRACE(FString::Format("{}, way {}", bReplaces, static_cast<int>(way)).CStr());
+			SetBack();
+			ASSERT_TRUE(platform::WriteFileText(outside, "привезена"));
+			const FString place = GetFile(bReplaces ? "Rock" : "RockX", 0u);
+			const FString copied = bReplaces ? FString("привезена") : GetPicture(0u);
+			const SAssetOp op = bReplaces
+				? MakeOp({ CopyStep(FString::FromPath(outside), place, copied, GetPicture(0u).View()) })
+				: MakeDuplicates();
+			EndInCopy(op, bReplaces ? 0u : kFirstCopy, true);
+			if (bReplaces)
+			{
+				platform::RemoveFile(Tree->Abs(place));
+			}
+			else
+			{
+				Git.Clean();
+			}
+			ASSERT_TRUE(platform::RemoveFile(outside));
+			Tree->Write(place, "чужа");
+			if (way == Way_E::Start && !bReplaces)
+			{
+				EXPECT_FALSE(Start()) << "the metas are gone, so a person is asked";
+			}
+			EXPECT_TRUE(way == Way_E::Abandon ? Abandon() : way == Way_E::Start && bReplaces ? Start() : Retry())
+				<< Error.CStr();
+			EXPECT_EQ(Tree->Read(place), "чужа");
+			EXPECT_FALSE(HasTemporary());
+			if (way != Way_E::Start)
+			{
+				EXPECT_TRUE(std::ranges::any_of(Report.Kept, [&] (const KeptFile_D& File)
+				{
+					return File.Path == place
+						&& Repository_T::ReadText(Tree->Tree.ProjectDir() / File.File.ToPath()) == copied;
+				})) << "it is said where it is";
+			}
+			CloseEditor();
+			(void)Start();
+			CloseEditor();
+			EXPECT_TRUE(std::ranges::contains(FindTexts(), copied));
+			EXPECT_TRUE(
+				Repository_T::ReadText(GetFolder(op) / "only-here.txt")
+					.Contains(FString::Format("\tContent{}\n", place.View().RightChop(FStringView("/Project").Len()))));
+		}
+	}
+}
+
+// An import brings a file from outside of the project, and a copy may replace one: whoever goes on has the bytes, and whoever gives
+// it up keeps the file of before.
+TEST_F(OpHandedOnTest_T, TheLastCopyOfAFileFromElsewhereIsNotLost)
+{
+	const std::filesystem::path outside = Tree->Tree.Root / "Зовні.png";
+	for (const bool bReplaces : { false, true })
+	{
+		for (const Way_E way : { Way_E::Start, Way_E::Retry, Way_E::Abandon })
+		{
+			SCOPED_TRACE(FString::Format("{}, way {}", bReplaces, static_cast<int>(way)).CStr());
+			SetBack();
+			ASSERT_TRUE(platform::WriteFileText(outside, "привезена"));
+			const FString place = bReplaces ? GetFile("Rock", 0u) : FString("/Project/Rock/нова.png");
+			EndInCopy(
+				MakeOp({
+					CopyStep(
+						FString::FromPath(outside), place, "привезена",
+						bReplaces ? std::make_optional(GetPicture(0u).View()) : std::nullopt)
+				}),
+				0u, true);
+			ASSERT_TRUE(platform::RemoveFile(outside));
+			EXPECT_TRUE(way == Way_E::Start ? Start() : way == Way_E::Retry ? Retry() : Abandon()) << Error.CStr();
+			EXPECT_FALSE(HasTemporary());
+			const bool bKeeps = bReplaces && way == Way_E::Abandon;
+			EXPECT_EQ(Tree->Read(place), bKeeps ? GetPicture(0u) : FString("привезена"));
+			CloseEditor();
+			EXPECT_TRUE(std::ranges::contains(FindTexts(), FString("привезена")));
+		}
+	}
+}
+
+// What is not whole is nobody's file, and one whose original is there as it was is copied anew or not at all.
+TEST_F(OpHandedOnTest_T, ACopyThatIsNotTheLastOneIsNotKept)
+{
+	for (const bool bWhole : { false, true })
+	{
+		for (const Way_E way : { Way_E::Retry, Way_E::Abandon })
+		{
+			SCOPED_TRACE(FString::Format("{}, way {}", bWhole, static_cast<int>(way)).CStr());
+			SetBack();
+			EndInCopy(MakeDuplicates(), kFirstCopy, bWhole);
+			if (!bWhole)
+			{
+				Git.Clean();
+			}
+			EXPECT_TRUE(way == Way_E::Retry ? Retry() : Abandon()) << Error.CStr();
+			EXPECT_FALSE(HasTemporary());
+			EXPECT_EQ(Tree->Exists(GetFile("RockX", 0u)), bWhole && way == Way_E::Retry);
+			EXPECT_TRUE(Report.Kept.empty());
+			CloseEditor();
+			EXPECT_TRUE(ReadAll(Tree->Tree.ProjectDir() / "Local/Assets/Undo").empty());
+		}
+	}
+}
+
+// The original was there when "Retry" began, and `git clean` takes it before its step comes.
+TEST_F(OpHandedOnTest_T, TheLastCopyOfAFileIsNotWrittenOverBesideACommand)
+{
+	uint32 came = 0u;
+	for (uint32 look = 1u; came + 1u == look; ++look)
+	{
+		SCOPED_TRACE(look);
+		SetBack();
+		EndInCopy(MakeDuplicates(), kFirstCopy + kAssets - 1u, true);
+		Git.Command = [&]
+		{
+			++came;
+			Git.Clean();
+		};
+		Git.LooksBefore = look;
+		(void)Retry();
+		Git.LooksBefore = 0u;
+		if (Tree->Writer->GetUnfinished().has_value())
+		{
+			EXPECT_TRUE(Retry()) << Error.CStr();
+		}
+		CloseEditor();
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			EXPECT_TRUE(std::ranges::contains(FindTexts(), GetPicture(asset))) << "lost: " << GetPicture(asset).CStr();
+		}
+	}
+	EXPECT_GE(came, 2u);
 }
 
 // ---- The rule ----

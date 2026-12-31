@@ -90,8 +90,9 @@ enum class CopyFileResult_E : uint8
  * on the way, so what takes its place is what Hash names, whatever happened to From meanwhile. Then Temp is flushed and moved
  * to To: with MoveFileNoReplace, or, where Replaced is given, over the file at To, if that still has Replaced's identity, size
  * and write time right before each try: whoever holds it is waited for, and may have saved it. Temp is the caller's name for
- * it, so that a later process finds what a killed one left there: a file with that name is written over, and none is left
- * after a failure. Never creates folders. The copy has the bytes only, no times, attributes or streams.
+ * it, so that a later process finds what a killed one left there: a file with that name is written over. After a failure none
+ * is left, unless all of From was in it and From is gone or another file by now: it may be the last one then, and the caller
+ * says what becomes of it. Never creates folders. The copy has the bytes only, no times, attributes or streams.
  */
 FRT_CORE_API CopyFileResult_E CopyFileNew (
 	const std::filesystem::path& From,

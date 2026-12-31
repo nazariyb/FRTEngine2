@@ -78,18 +78,20 @@ const std::vector<Act_E> kSequences[] = {
 };
 
 
-// A start that is cut after so many steps.
+// A start that is cut after so many steps, or in the copy that is the next one, when all of the file is written.
 struct Cut_D
 {
 	Operation_E Operation;
 	uint32 Steps;
+	bool bInCopy = false;
 };
 
 
 constexpr Cut_D kCuts[] = {
 	{ Operation_E::RenameFolder, 0u }, { Operation_E::RenameFolder, 6u }, { Operation_E::RenameFolder, 16u },
 	{ Operation_E::DeleteFolder, 5u }, { Operation_E::UndoRename, 8u }, { Operation_E::Duplicate, 7u },
-	{ Operation_E::ImportOver, 3u }, { Operation_E::UndoDeletion, 6u }, { Operation_E::WriteInPlace, 5u }
+	{ Operation_E::ImportOver, 3u }, { Operation_E::UndoDeletion, 6u }, { Operation_E::WriteInPlace, 5u },
+	{ Operation_E::Duplicate, 4u, true }, { Operation_E::Duplicate, 6u, true }
 };
 
 
@@ -429,9 +431,13 @@ protected:
 		Start_T start = Model.GetStart(from.Operation);
 		const SAssetOp op = Model.Begin(start);
 		SAssetWriteReport report;
-		Model.GetWriter().SetStopAfterStepForTest(from.Steps);
+		from.bInCopy
+			? Model.GetWriter().SetStopInCopyForTest(from.Steps, {}, true)
+			: Model.GetWriter().SetStopAfterStepForTest(from.Steps);
 		(void)Model.GetWriter().Run(op, report);
 		const WorkTree_T cut = ReadWorkTree(Model.Git.GetRoot());
+		EXPECT_EQ(
+			std::ranges::any_of(cut.Files, [] (const auto& File) { return IsIgnored(File.first); }), from.bInCopy);
 		start.Work = GetTexts(cut);
 		start.Folders.assign(cut.Folders.begin(), cut.Folders.end());
 
@@ -441,7 +447,8 @@ protected:
 		{
 			names.insert_or_assign(name, text);
 		}
-		names.erase(".gitignore");   // outside the mount, so the provider knows nothing of it
+		names.erase(".gitignore");                                                       // outside the mount, so the provider knows nothing of it
+		std::erase_if(names, [] (const auto& File) { return IsIgnored(File.first); });   // nobody asks for the engine's own
 		const std::filesystem::path texts = Model.Outside / "Тексти";
 		uint32 count = 0u;
 		for (const auto& [name, text] : names)
@@ -455,12 +462,15 @@ protected:
 			sequence += bAll ? 1u : 2u)
 		{
 			(void)Model.Begin(start);
-			Model.Git.Stashes.back().Untracked = start.Work;   // the older one: a pop without a stash before it takes that
+			Files_T& older = Model.Git.Stashes.back().Untracked;   // a pop without a stash before it takes that
+			older = start.Work;
+			std::erase_if(older, [] (const auto& File) { return IsIgnored(File.first); });
 			real.Begin(start);
 			const WorkTree_T first = ReadWorkTree(Model.Git.GetRoot());
 			bool bInTheWay = false;   // of what the next pop brings
-			FString done =
-				FString::Format("{}, cut after {}:", kOperationNames[static_cast<uint32>(from.Operation)], from.Steps);
+			FString done = FString::Format(
+				"{}, cut after {}{}:", kOperationNames[static_cast<uint32>(from.Operation)], from.Steps,
+				from.bInCopy ? " in the copy" : "");
 			for (const Act_E act : kSequences[sequence])
 			{
 				done.AppendFormat(" {}", kActNames[static_cast<size_t>(act)]);

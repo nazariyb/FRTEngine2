@@ -1133,6 +1133,13 @@ CopyFileResult_E CopyFileNew (
 			OutError, "Cannot copy", From, "it does not hold the bytes any more that were to be copied");
 		return fail(CopyFileResult_E::SourceChanged);
 	}
+	const auto failWhole = [&] (CopyFileResult_E Result)
+	{
+		hash::CContentHasher now;
+		const EStableRead again =
+			ReadFileChunksStable(From, [&now] (std::span<const uint8> Bytes) { now.Update(Bytes); });
+		return again == EStableRead::Stable && now.Finalize() == Hash ? fail(Result) : Result;
+	};
 
 	if (Replaced == nullptr)
 	{
@@ -1140,14 +1147,14 @@ CopyFileResult_E CopyFileNew (
 		{
 			return CopyFileResult_E::Copied;
 		}
-		return fail(Stat(To).has_value() ? CopyFileResult_E::TargetChanged : CopyFileResult_E::Failed);
+		return failWhole(Stat(To).has_value() ? CopyFileResult_E::TargetChanged : CopyFileResult_E::Failed);
 	}
 	bool bChanged = false;
 	if (ReplaceAtomically(Temp, To, EWriteDurability::Durable, OutError, Replaced, &bChanged))
 	{
 		return CopyFileResult_E::Copied;
 	}
-	return fail(bChanged ? CopyFileResult_E::TargetChanged : CopyFileResult_E::Failed);
+	return failWhole(bChanged ? CopyFileResult_E::TargetChanged : CopyFileResult_E::Failed);
 }
 
 bool LinkOrCopyFile (

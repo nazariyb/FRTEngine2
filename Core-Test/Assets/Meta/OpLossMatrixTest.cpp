@@ -68,6 +68,7 @@ enum class When_E : uint8
 {
 	Kill,          // the process is killed after a step, and git comes before the next one starts
 	KillInCopy,    // the same in the middle of a copy
+	KillCopied,    // the same when all of the copy is written, and it has no name yet
 	KillUnnoted,   // the same when the file of the last step has gone or come, and the journal does not say so yet
 	End,           // git is at work, the process ends in order, and then git comes to its end
 	Patience,      // git is at work for longer than the writer waits, and comes to its end afterwards
@@ -82,7 +83,8 @@ enum class When_E : uint8
 };
 
 constexpr FStringLiteral kWhenNames[] = {
-	"kill", "killcopy", "killunnoted", "end", "patience", "lockleft", "beside", "seen", "late", "instart", "inretry",
+	"kill", "killcopy", "killcopied", "killunnoted", "end", "patience", "lockleft", "beside", "seen", "late", "instart",
+	"inretry",
 	"retrykill"
 };
 
@@ -183,8 +185,8 @@ template <typename T, size_t Count>
 // Whether the process that ran the operation is killed, and git comes before anybody goes on.
 [[nodiscard]] bool IsKill (When_E When)
 {
-	return When == When_E::Kill || When == When_E::KillInCopy || When == When_E::KillUnnoted
-		|| When == When_E::RetryKilled;
+	return When == When_E::Kill || When == When_E::KillInCopy || When == When_E::KillCopied
+		|| When == When_E::KillUnnoted || When == When_E::RetryKilled;
 }
 
 [[nodiscard]] bool PutsAway (Git_E Git)
@@ -821,6 +823,7 @@ private:
 		{
 			case When_E::Kill:
 			case When_E::KillInCopy:
+			case When_E::KillCopied:
 			case When_E::KillUnnoted:
 			case When_E::RetryKilled:
 			{
@@ -829,14 +832,15 @@ private:
 					Out->bApplies = false;
 					return;
 				}
-				if (Cell.When == When_E::KillInCopy)
+				const bool bCopied = Cell.When == When_E::KillCopied;
+				if (Cell.When == When_E::KillInCopy || bCopied)
 				{
 					if (Cell.At >= count || Case->Steps[Cell.At].Kind != EAssetOpStep::CopyFile)
 					{
 						Out->bApplies = false;
 						return;
 					}
-					Tree.GetWriter().SetStopInCopyForTest(Cell.At);
+					Tree.GetWriter().SetStopInCopyForTest(Cell.At, {}, bCopied);
 					SAssetWriteReport report;
 					(void)Tree.GetWriter().Run(Op, report);
 					Touch(Cell.At);
@@ -849,7 +853,8 @@ private:
 				{
 					return FString::Format(
 						"the process is killed after step {} of {}{}; done last: {}; next: {}", Cell.At, count,
-						Cell.When == When_E::KillInCopy ? ", in the middle of the next one"
+						bCopied ? ", when the next one has written its file and not named it"
+							: Cell.When == When_E::KillInCopy ? ", in the middle of the next one"
 							: Cell.When == When_E::KillUnnoted ? ", which the journal does not say yet"
 							: "",
 						DescribeStep(Cell.At - 1u), DescribeStep(Cell.At));
@@ -1031,6 +1036,13 @@ private:
 		});
 	}
 
+	// Whether a file that the engine was writing a copy into has Text: git leaves it, so nobody but the engine can lose it.
+	[[nodiscard]] static bool HoldsIgnored (const WorkTree_T& Files, const FString& Text)
+	{
+		return std::ranges::any_of(
+			Files.Files, [&] (const auto& File) { return IsIgnored(File.first) && File.second.Text == Text; });
+	}
+
 	// False: that changed nothing.
 	bool DoGit ()
 	{
@@ -1069,7 +1081,7 @@ private:
 			// What a person has saved behind the operation's back it cannot have a second name of.
 			const bool bOwn = file.Text == kPersonText;
 			if ((now != after.Files.end() && now->second.Text == file.Text) || (Touched.contains(name) && !bOwn)
-				|| IsTextInStash(file.Text))
+				|| IsTextInStash(file.Text) || HoldsIgnored(after, file.Text))
 			{
 				continue;
 			}
@@ -1741,7 +1753,12 @@ private:
 	// Which contents are nowhere, and which assets are not whole: at every event when somebody wants to know since when.
 	void Look (const FString& Event)
 	{
-		const WorkTree_T now = ReadWorkTree(Tree.Git.GetRoot());
+		WorkTree_T now = ReadWorkTree(Tree.Git.GetRoot());
+		if (!IsUnfinished())
+		{
+			// Nobody finds a file of the engine's own once its operation is over.
+			std::erase_if(now.Files, [] (const auto& File) { return IsIgnored(File.first); });
+		}
 		std::set<FString> texts;
 		const auto add = [&texts] (const Files_T& Files)
 		{
@@ -2039,8 +2056,11 @@ private:
 			addFollows(cell, true);
 			if (step < count && one.Steps[step].Kind == EAssetOpStep::CopyFile)
 			{
-				cell.When = When_E::KillInCopy;
-				addFollows(cell, true);
+				for (const When_E when : { When_E::KillInCopy, When_E::KillCopied })
+				{
+					cell.When = when;
+					addFollows(cell, true);
+				}
 			}
 			if (step > 0u && IsFileStep(one.Steps[step - 1u]))
 			{

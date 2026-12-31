@@ -251,6 +251,11 @@ public:
 	[[nodiscard]] size_t GetApart () const noexcept { return Apart; }
 	// Trash steps whose file went to the Recycle Bin out of the undo folder, since its place was not free.
 	[[nodiscard]] const std::vector<size_t>& GetBinned () const noexcept { return Binned; }
+	// Whether the VCS has put away File, which had the bytes of the file LastName. WasCutShort(): it had no time to say.
+	[[nodiscard]] bool IsPutAway (
+		IVcsProvider& Provider,
+		const std::filesystem::path& File,
+		const std::filesystem::path& LastName);
 	// Adds to GetPutAway() the steps that were done and whose file is as it was before them, or at its old place again, because
 	// the VCS has put away what they had made.
 	void AddTakenBack ();

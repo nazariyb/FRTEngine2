@@ -341,7 +341,7 @@ private:
 	[[nodiscard]] static Start_T MakeBase (uint32 Count)
 	{
 		Start_T start;
-		start.Head.emplace(".gitignore", "Local/\n");
+		start.Head.emplace(".gitignore", "Local/\n.*.tmp\n");
 		start.Other = start.Index = start.Work = start.Head;
 		for (uint32 asset = 0u; asset < Count; ++asset)
 		{
