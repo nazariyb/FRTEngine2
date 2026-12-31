@@ -325,6 +325,11 @@ FString OpWatch_T::PutBackOfEarlierRun (const std::vector<bool>& Done)
 		state.bWrittenOver = false;
 		state.bStays = false;
 	}
+	if (why.IsEmpty() && PutAway.empty() && LongestWaitMs == ~0u)   // a start goes on only where nothing is back as it was
+	{
+		AddTakenBack();
+		why = bCutShort ? FString("this process ends") : FString();
+	}
 	return why;
 }
 
@@ -360,6 +365,7 @@ void OpWatch_T::FindLost (const std::vector<bool>& Done, uint32 LongestMs)
 	{
 		return std::ranges::binary_search(PutAway, Step) || FindPlace(Step) == Place_E::Nowhere;
 	});
+	AddTakenBack();
 }
 
 // Of an earlier run, whose journal says which steps were done; it may have lost that, and then every Move may be done.
@@ -1238,12 +1244,76 @@ bool OpWatch_T::MayMissFiles () const
 	return false;
 }
 
+/**
+ * `git stash` puts the committed state of a file that git knows where the operation had changed it, or to where it had moved it
+ * from, and has what the operation had made. Nothing is missing then. But whoever does such a step anew stands in the way of
+ * `git stash pop`. A stash that was made since the operation began has another state than the committed one under that name: that
+ * is the operation's, or a later one.
+ */
+void OpWatch_T::AddTakenBack ()
+{
+	std::vector<size_t> found;
+	for (const Seen_D& seen : Providers)
+	{
+		std::vector<size_t> back;
+		std::vector<VcsMissing_D> files;
+		for (size_t index = 0u; index < Steps.size() && !bCutShort; ++index)
+		{
+			const SAssetOpStep& step = *Steps[index].Step;
+			const State_D& state = States[index];
+			if (Steps[index].Provider != seen.Provider || !IsWatched(index) || !(state.bDone || state.bNoted)
+				|| state.bWrittenOver || state.bReplaced || !MakesFile(step))
+			{
+				continue;
+			}
+			const bool bThere = StatFile(GetTarget(index)).has_value();
+			if (step.Kind == EAssetOpStep::Move
+				? !bThere && StatFile(Steps[index].From).has_value()
+				: bThere && step.Prior == EAssetOpPrior::Holds && FindMoveUnder(index) == kNoStep)
+			{
+				back.push_back(index);
+				files.push_back({ FString::FromPath(GetTarget(index)) });
+			}
+		}
+		if (back.empty())
+		{
+			continue;
+		}
+		std::vector<bool> held;
+		(void)AskPutAway(*seen.Provider, files, held);   // nothing is lost where it does not say
+		for (size_t at = 0u; at < back.size() && !bCutShort; ++at)
+		{
+			const SAssetOpStep& step = *Steps[back[at]].Step;
+			if (held[at] && step.Kind != EAssetOpStep::Move)
+			{
+				// Most often it is as the operation left it: popped, or never taken.
+				bCutShort = IsEnding() || GetClockMs() >= AnswerUntilMs;
+				bCompared = true;
+				held[at] = !bCutShort && HashFileStable(GetTarget(back[at])) == step.PriorHash;
+			}
+			if (held[at])
+			{
+				found.push_back(back[at]);
+			}
+		}
+	}
+	if (bCutShort)
+	{
+		PutAway.clear();
+		Gone.clear();
+		return;
+	}
+	PutAway.insert(PutAway.end(), found.begin(), found.end());
+	std::ranges::sort(PutAway);
+	PutAway.erase(std::ranges::unique(PutAway).begin(), PutAway.end());
+}
+
 std::vector<bool> OpWatch_T::FindDone () const
 {
 	std::vector<bool> done(Steps.size(), false);
 	for (size_t index = 0u; index < Steps.size(); ++index)
 	{
-		done[index] = States[index].bDone
+		done[index] = States[index].bDone && !std::ranges::binary_search(PutAway, index)
 			&& (!MakesFile(*Steps[index].Step) || Steps[index].Provider == nullptr
 				|| StatFile(GetTarget(index)).has_value());
 	}

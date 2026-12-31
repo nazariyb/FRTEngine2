@@ -3595,7 +3595,9 @@ a crash the next start finishes the operation; each step can run twice without h
   `git stash -a`: they take ignored files as well, and so the folder with the second names. And a git that runs in WSL on this
   drive is seen only by its lock files, so the last files that it takes may go after the operation has ended.
 - **While the stash holds files of an operation**, "Retry" is refused, since it would finish without them: "150 of 400
-  files are in Git's stash: take them out first (git stash pop), then retry". Once the stash was popped or dropped,
+  files are in Git's stash: take them out first (git stash pop), then retry". Also where nothing seems to be missing: of
+  files that you had committed, git has put the committed ones back at their old place, or where the operation had written,
+  and to do that work anew would keep `git stash pop` from giving back what it has. Once the stash was popped or dropped,
   "Retry" goes on with what is there. When nobody was there to see it, because the editor had been closed beside that
   command or had crashed, the next start looks once, and the row in the Asset problems panel says how many files the stash
   has. "Abandon" waits until git has come to rest, too, and says "Git is still changing files: try again when it is done"

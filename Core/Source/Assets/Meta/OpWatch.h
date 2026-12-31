@@ -127,7 +127,8 @@ public:
 	// Not empty as well when such a command does not come to an end. A lock that stays is none: a git that crashed leaves one.
 	[[nodiscard]] FString PutBackAtEnd (const std::vector<bool>& Done, bool bLooked);
 	// Of an operation that stands still, by what the journal has of it (Done): fills the lists of the steps whose file is at none
-	// of its places, GetPutAway() where the VCS has it, and GetGone(). LongestMs: how long the VCS has for its answer.
+	// of its places, GetPutAway() where the VCS has it, and GetGone(). LongestMs: how long the VCS has for its answer. AddTakenBack
+	// is in it.
 	void FindLost (const std::vector<bool>& Done, uint32 LongestMs = ~0u);
 	// Looks at the files as they are, and gives a second name to those that an earlier run has moved or, by Done, has copied.
 	// Before the first step. Done: of a replay, by step, what the journal has.
@@ -181,6 +182,9 @@ public:
 	[[nodiscard]] const std::vector<size_t>& GetPutBack () const noexcept { return PutBack; }
 	[[nodiscard]] const std::vector<size_t>& GetPutAway () const noexcept { return PutAway; }
 	[[nodiscard]] const std::vector<size_t>& GetGone () const noexcept { return Gone; }
+	// Adds to GetPutAway() the steps that were done and whose file is as it was before them, or at its old place again, because
+	// the VCS has put away what they had made.
+	void AddTakenBack ();
 	// The steps whose work is there now.
 	[[nodiscard]] std::vector<bool> FindDone () const;
 	// Adds to the two the steps that were not done yet and whose file is not there any more.

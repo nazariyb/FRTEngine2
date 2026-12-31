@@ -1344,9 +1344,9 @@ SVcsResult CAssetWriter::StopForVcs (SPlan& Plan, bool bReplay, bool bMayWait, S
 	stop.Vcs = FString(name);
 	stop.LockFile = watch.GetLockFile();
 	stop.bChanged = watch.GetStop() == WatchStop_E::Changed;
-	stop.Done = watch.FindDone();
 	if (stop.bChanged)
 	{
+		watch.AddTakenBack();
 		std::vector<size_t> putAway = watch.GetPutAway();
 		std::vector<size_t> gone = watch.GetGone();
 		watch.AddTakenSources(putAway, gone);
@@ -1361,6 +1361,7 @@ SVcsResult CAssetWriter::StopForVcs (SPlan& Plan, bool bReplay, bool bMayWait, S
 		stop.PutAway = Report.PutAway.size();
 		stop.Gone = Report.Gone.size();
 	}
+	stop.Done = watch.FindDone();
 	const FString why = DescribeStoppedOp(Plan.Entry.Op, stop);
 	const bool bBegun = bReplay || Report.bChangedDisk;
 	Plan.bEnded = bBegun && watch.IsOfNewMetasOnly() && Journal.End(Plan.Entry.Op.Id);

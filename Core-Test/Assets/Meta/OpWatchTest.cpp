@@ -1590,6 +1590,111 @@ TEST_F(OpWatchTest_T, ACopyThatWasSavedSinceKeepsItsMeta)
 	}
 }
 
+// Of files that git knows, `git stash` puts the committed ones where the operation had changed or moved them. Whoever did the
+// steps anew would stand in the way of `git stash pop`.
+TEST_F(OpWatchTest_T, ARetryIsRefusedWhileTheStashHasWhatIsBackAsItWas)
+{
+	for (const bool bMoves : { true, false })
+	{
+		for (const bool bCheckOut : { false, true })
+		{
+			SCOPED_TRACE(FString::Format("moves {}, while files are checked out {}", bMoves, bCheckOut).CStr());
+			PrepareImport();
+			SAssetOp op = MakeMoves();
+			if (!bMoves)
+			{
+				op.Steps.clear();
+				for (uint32 file = 0u; file < kFiles; ++file)
+				{
+					op.Steps.push_back(RewriteStep(GetPath("Bulk", file), "нове", GetText(file)));
+				}
+			}
+			op.Steps.push_back(WriteStep("/Project/z.txt", "останній"));
+			Tree->Writer->SetStopAfterStepForTest(4u);
+			EXPECT_NE(Run(op).Error, EVcsError::None);
+			Tree->Writer = Tree->MakeWriter(true, &Provider);
+			const FStringView folder = bMoves ? "BulkA" : "Bulk";
+			std::vector<FString> taken;
+			const auto stash = [&]
+			{
+				for (uint32 file = 0u; file < 4u && Provider.PutAway.size() < 4u; ++file)
+				{
+					taken.push_back(GetPath(folder, file));
+					Take(folder, file, true);
+					Tree->Write(GetPath("Bulk", file), GetText(file));
+				}
+			};
+			SAssetWriteReport report;
+			FString error;
+			if (bCheckOut)
+			{
+				Provider.OnCheckOut = stash;
+			}
+			else
+			{
+				stash();
+				EXPECT_FALSE(Tree->Writer->FinishByItself(report, &error));
+				EXPECT_EQ(
+					error,
+					bMoves
+						? "the files that it had moved are back at their old place. 0 of 8 files are in BulkA, 4 are in Git's "
+							"stash"
+						: "the files that it had written are as they were before. 0 of 9 files are written, 4 are in Git's "
+							"stash");
+			}
+			EXPECT_FALSE(Tree->Writer->RollForward(report, &error));
+			Provider.OnCheckOut = nullptr;
+			EXPECT_EQ(
+				error,
+				FString::Format(
+					"4 of {} files are in Git's stash: take them out first (git stash pop), then retry",
+					bMoves ? 8u : 9u));
+			EXPECT_TRUE(report.bAsksPerson);
+			EXPECT_EQ(report.PutAway, taken);
+			EXPECT_FALSE(Tree->Exists("/Project/z.txt"));
+			for (uint32 file = 0u; file < 4u; ++file)
+			{
+				EXPECT_EQ(Tree->Read(GetPath("Bulk", file)), GetText(file)) << "nothing was done anew";
+				Take("Bulk", file, false);   // popped
+				Tree->Write(GetPath(folder, file), bMoves ? GetText(file) : FString("нове"));
+			}
+			Provider.PutAway.clear();
+			EXPECT_TRUE(Tree->Writer->RollForward(report, &error)) << error.CStr();
+			for (uint32 file = 0u; file < kFiles; ++file)
+			{
+				EXPECT_EQ(Tree->Read(GetPath(folder, file)), bMoves ? GetText(file) : FString("нове"));
+			}
+			EXPECT_TRUE(Tree->Exists("/Project/z.txt"));
+			EXPECT_TRUE(report.Whys.empty()) << report.Whys.front().CStr();
+		}
+	}
+}
+
+// The same command beside the operation: what it says of the files has to be true, for whoever reads it decides by it.
+TEST_F(OpWatchTest_T, AnOperationThatStopsSaysThatTheStashHasWhatIsBackAsItWas)
+{
+	PrepareImport();
+	Provider.OnLook = [&]
+	{
+		if (Provider.PutAway.empty() && Tree->Read("/Project/Склад/a.txt") == "нове")
+		{
+			const std::filesystem::path file = Tree->Abs("/Project/Склад/a.txt");
+			Provider.PutAway.insert(FString::FromPath(file));
+			Provider.Play(VcsActivity_E::Rewriting, 2u, [this, file]
+			{
+				EXPECT_TRUE(platform::RemoveFile(file));
+				Tree->Write("/Project/Склад/a.txt", "старе");
+			});
+		}
+	};
+	EXPECT_NE(Run(MakeImport()).Error, EVcsError::None);
+	Provider.OnLook = nullptr;
+	EXPECT_EQ(
+		Report.WhyUnfinished,
+		"Git changed files while they were being written. 5 of 7 files are written, 1 is in Git's stash");
+	EXPECT_EQ(Report.PutAway, std::vector<FString> { FString("/Project/Склад/a.txt") });
+}
+
 // No process ended: nobody waited any longer for the command, which had listed the files before they came. Or it has them, and
 // then nothing comes back before a person has decided about the stash.
 TEST_F(OpWatchTest_T, AStashThatOutlastsAnImportTakesNothingOfItForGood)
@@ -2570,7 +2675,7 @@ TEST_F(OpWatchTest_T, OnlyTheFirstStartComparesTheFilesOfAnUnfinishedMove)
 				}
 			}
 		}
-		EXPECT_EQ(questions, bOlder ? 1u : 0u) << "nothing is missing where the files are back";
+		EXPECT_EQ(questions, 1u);
 		SAssetWriteReport retried;
 		FString error;
 		EXPECT_TRUE(Tree->Writer->RollForward(retried, &error)) << error.CStr();

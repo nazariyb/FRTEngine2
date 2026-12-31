@@ -703,6 +703,67 @@ TEST_F(PairsBesideGitTest_T, StagedFilesOfAnInterruptedRenameStayInTheStash)
 	}
 }
 
+// Git knows all the files, and puts the committed ones back: at the old place of a moved one, and in the place of a written one. The
+// stash has what the operation had made of them, and gives it back only where nobody has made it anew.
+TEST_F(PairsBesideGitTest_T, AStashOfCommittedFilesIsTakenOutBeforeARetry)
+{
+	for (const bool bMoves : { true, false })
+	{
+		SCOPED_TRACE(bMoves ? "moved" : "written");
+		RepositoryTree_T repository(Git, FString::Format("Відомі {}", bMoves));
+		CWriterTree& tree = repository.Tree;
+		const auto getBefore = [this] (uint32 File) { return GetFirstText(File); };
+		WriteMetas(repository, getBefore);
+		ASSERT_EQ(repository.Run({ "add", "--all" }).ExitCode, 0);
+		ASSERT_EQ(repository.Run({ "commit", "-q", "-m", "Files" }).ExitCode, 0);
+		SAssetOp op = MakeRename(getBefore);
+		if (!bMoves)
+		{
+			op.Steps.clear();
+			for (uint32 file = 0u; file < kFiles; ++file)
+			{
+				op.Steps.push_back(RewriteStep(GetMeta("Bulk", file), GetLastText(file), getBefore(file)));
+			}
+		}
+		const uint32 done = bMoves ? 2u * kFiles : kFiles / 2u;
+		const uint32 all = bMoves ? 2u * kFiles : kFiles;
+		tree.Writer->SetStopAfterStepForTest(done);
+		SAssetWriteReport report;
+		(void)tree.Writer->Run(op, report);
+		ASSERT_TRUE(report.bLeftUnfinished);
+		tree.Writer = tree.MakeWriter(true, &repository.Provider);
+		if (bMoves)
+		{
+			StashStaged(repository, {});
+		}
+		else
+		{
+			ASSERT_EQ(repository.Run({ "stash", "push", "-q" }).ExitCode, 0);
+		}
+		ASSERT_EQ(ListInStash(repository).size(), done);
+
+		FString error;
+		EXPECT_FALSE(tree.Writer->RollForward(report, &error));
+		EXPECT_EQ(
+			error,
+			FString::Format(
+				"{} of {} files are in Git's stash: take them out first (git stash pop), then retry", done, all));
+		const test::SProcessResult popped = repository.Run({ "stash", "pop", "-q" });
+		EXPECT_EQ(popped.ExitCode, 0) << popped.Errors.CStr();
+		EXPECT_TRUE(tree.Writer->RollForward(report, &error)) << error.CStr();
+		uint32 whole = 0u;
+		for (uint32 file = 0u; file < kFiles; ++file)
+		{
+			const FStringView folder = bMoves ? "BulkA" : "Bulk";
+			whole += tree.Read(GetMeta(folder, file)) == GetLastText(file)
+					&& tree.Read(RepositoryTree_T::GetPath(folder, file)) == GetText(file)
+				? 1u
+				: 0u;
+		}
+		EXPECT_EQ(whole, kFiles);
+	}
+}
+
 // Such an operation has no undo folder that would say when it began, and an older stash has nothing of it.
 TEST_F(OpBesideGitTest_T, AStashBehindAnInterruptedOperationThatOnlyWroteIsFound)
 {
