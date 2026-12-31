@@ -401,6 +401,52 @@ FString DescribeLeftFiles (size_t Files)
 	return Files == 1u ? FString("1 file was left as it is") : FString::Format("{} files were left as they are", Files);
 }
 
+FString DescribeLeft (const SAssetWriteReport& Report)
+{
+	FString text = Report.Whys.empty() ? FString() : DescribeLeftFiles(Report.Whys.size());
+	if (!Report.Kept.empty())
+	{
+		// Of a meta that was written over there may be two, and to a person that is one file.
+		FStringSetIgnoreCase names;
+		const FString folder(GetMountPathParent(Report.Kept.front().File));
+		bool bMore = false;
+		for (const KeptFile_D& file : Report.Kept)
+		{
+			names.insert(file.Path.IsEmpty() ? file.File : file.Path);
+			bMore = bMore || GetMountPathParent(file.File) != folder;
+		}
+		const size_t files = names.size();
+		text.AppendFormat(
+			"{}{} nowhere but in '{}'{}", text.IsEmpty() ? "" : ", ",
+			files == 1u
+				? FString("1 file as it was before is")
+				: FString::Format("{} files as they were before are", files),
+			unicode::ToDisplayText(folder), bMore ? " and in a folder beside it" : "");
+	}
+	return text;
+}
+
+std::vector<LeftFile_D> ListLeft (const SAssetWriteReport& Report)
+{
+	std::vector<LeftFile_D> files;
+	for (size_t index = 0u; index < Report.Changed.size() && index < Report.Whys.size(); ++index)
+	{
+		files.push_back({ Report.Changed[index], Report.Whys[index] });
+	}
+	for (const KeptFile_D& file : Report.Kept)
+	{
+		const FString kept = unicode::ToDisplayText(file.File);
+		files.push_back({
+			file.Path,
+			file.Path.IsEmpty()
+				? FString::Format("'{}' is nowhere else", kept)
+				: FString::Format(
+					"'{}' as it was before is nowhere but in '{}'", unicode::ToDisplayText(file.Path), kept)
+		});
+	}
+	return files;
+}
+
 FString DescribeRest (const AssetOpRest_D& Rest)
 {
 	const struct

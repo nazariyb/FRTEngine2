@@ -170,6 +170,17 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op, bool bKeepsUn
 	{
 		(void)RemoveUndoFolder(Writer.GetOwnerRoot(), GetUndoFolder(Writer.GetOwnerRoot(), result.Op.Id));
 	}
+	// What a command has taken away on the way, and where it is by now.
+	const auto addLeft = [&Writer, &result]
+	{
+		SAssetWriteReport left;
+		left.Kept = result.Report.Kept;
+		for (const LeftFile_D& file : ListLeft(left))
+		{
+			result.Problems.push_back(
+				MakeProblem(Writer, ESeverity::Warning, 0u, GetSubjectAsset(file.Path), file.Why));
+		}
+	};
 	if (result.Vcs.Error == EVcsError::None)
 	{
 		if (!result.Report.NotAdded.empty())
@@ -177,6 +188,7 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op, bool bKeepsUn
 			// Done all the same: the files are right and stay, and the person adds them.
 			result.Problems.push_back(MakeNotAddedProblem(*Writer.GetMounts(), result.Op.Verb, result.Report));
 		}
+		addLeft();
 		return result;
 	}
 	if (result.Report.bLeftUnfinished && result.Report.bAsksPerson)
@@ -222,6 +234,7 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op, bool bKeepsUn
 		result.Problems.push_back(MakeProblem(
 			Writer, ESeverity::Error, 0u, FindSubject(result.Op, result.Vcs.Message), result.Vcs.Message + left));
 	}
+	addLeft();
 	return result;
 }
 

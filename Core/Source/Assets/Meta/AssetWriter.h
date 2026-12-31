@@ -165,6 +165,14 @@ struct AssetOpRest_D
 };
 
 
+// A file as it was before an op, that only an undo folder has by now.
+struct KeptFile_D
+{
+	FString Path;   // where it was, a mount path. Empty: nobody knows
+	FString File;   // where it is, from the root whose folder it is
+};
+
+
 // What one Run, RollForward or Abandon did, beside its result: what a caller turns into VCS002, VCS003 and its counters, and
 // what MakeInverseOp (OpUndo.h) turns into the op's undo.
 struct SAssetWriteReport
@@ -197,6 +205,7 @@ struct SAssetWriteReport
 	// Of RollForward, FinishByItself and Abandon: the files that the op was to trash and at whose place another one was by then.
 	// That one stays, and what the op had found there is in the Recycle Bin.
 	std::vector<FString> Binned;
+	std::vector<KeptFile_D> Kept;   // what is nowhere but in an undo folder, and stays there
 	// Of Abandon: the assets that will stand apart from their metas once the VCS gives back what it has put away. Whoever takes
 	// that out first has none: Abandon joins the two halves where the asset is.
 	size_t Apart = 0u;
@@ -375,9 +384,10 @@ private:
 		OpWatch_T& Watch,
 		const std::vector<bool>& Done,
 		bool bMayGo,
+		SAssetWriteReport& OutReport,
 		FString* OutError) const;
 	// The same for Op, which does not begin or has changed nothing: a command may have taken files away since they were kept.
-	void NoteOfGivenUp (const SAssetOp& Op) const;
+	void NoteOfGivenUp (const SAssetOp& Op, SAssetWriteReport& OutReport) const;
 	[[nodiscard]] SVcsResult ExecuteMovesOrTrashes (
 		SPlan& Plan,
 		size_t Begin,

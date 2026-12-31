@@ -24,6 +24,7 @@
 #include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/OpJournal.h"
+#include "Assets/Meta/OpSummary.h"
 #include "Assets/Meta/OpUndo.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Assets/RecordFrames.h"
@@ -1417,6 +1418,90 @@ INSTANTIATE_TEST_SUITE_P(
 		<< kEventNames[static_cast<size_t>(std::get<2>(Info.param))]).GetString();
 });
 
+
+// ---- What a person hears of it ----
+
+// The file has somebody's own text by now, and what it held before is in the undo folder alone.
+TEST_F(OpHandedOnTest_T, WhatOnlyTheUndoFolderHasIsNamedHoweverTheOperationEnds)
+{
+	for (const Way_E way : { Way_E::Run, Way_E::Retry, Way_E::Abandon })
+	{
+		SCOPED_TRACE(static_cast<int>(way));
+		SetBack();
+		const FString meta = GetMeta("Rock", 0u);
+		const SAssetOp op =
+			MakeOp({ WriteStep("/Project/n.txt", "нове"), RewriteStep(meta, "guid: 0; інша", GetSettings(0u)) });
+		const auto save = [&]
+		{
+			platform::RemoveFile(Tree->Abs(meta));
+			Tree->Write(meta, "guid: 0; чужа");
+		};
+		if (way == Way_E::Run)
+		{
+			// It is planned, its files are kept, and then the meta changes: the command gives up before its first file.
+			FString why;
+			ASSERT_TRUE(KeepForUndo(op, Tree->Mounts, GetFolder(op), why)) << why.CStr();
+			save();
+			EXPECT_NE(Tree->Writer->Run(op, Report).Error, EVcsError::None);
+			EXPECT_FALSE(Report.bLeftUnfinished);
+		}
+		else
+		{
+			EndBefore(op, 0u);
+			save();
+			EXPECT_TRUE(way == Way_E::Retry ? Retry() : Abandon()) << Error.CStr();
+		}
+		ASSERT_EQ(Report.Kept.size(), 1u);
+		EXPECT_EQ(Report.Kept.front().Path, meta);
+		EXPECT_EQ(Repository_T::ReadText(Tree->Tree.ProjectDir() / Report.Kept.front().File.ToPath()), GetSettings(0u));
+		const FString folder =
+			FString::FromPath(GetFolder(op).lexically_relative(Tree->Tree.ProjectDir()), EPathStyle::Generic);
+		EXPECT_TRUE(
+			DescribeLeft(Report).EndsWith(FString::Format("1 file as it was before is nowhere but in '{}'", folder)))
+			<< DescribeLeft(Report).CStr();
+		const std::vector<LeftFile_D> left = ListLeft(Report);
+		ASSERT_FALSE(left.empty());
+		EXPECT_EQ(left.back().Path, meta);
+		EXPECT_EQ(
+			left.back().Why,
+			FString::Format("'{}' as it was before is nowhere but in '{}'", meta, Report.Kept.front().File));
+	}
+}
+
+// A verb without the editor says it as well, among its problems.
+TEST_F(OpHandedOnTest_T, AVerbNamesWhatOnlyTheUndoFolderHas)
+{
+	const FString meta = GetMeta("Rock", 0u);
+	uint32 named = 0u;
+	uint32 came = 0u;
+	for (uint32 look = 1u; came + 1u == look; ++look)
+	{
+		SCOPED_TRACE(look);
+		SetBack();
+		const SAssetOp op = MakeRename();
+		Git.Command = [&]
+		{
+			++came;
+			Git.Clean();
+		};
+		Git.LooksBefore = look;
+		const SAssetCommandResult result = RunAssetOp(*Tree->Writer, op, true);
+		Git.LooksBefore = 0u;
+		if (Tree->Writer->GetUnfinished().has_value())
+		{
+			continue;
+		}
+		CloseEditor();
+		const size_t kept = ReadAll(Tree->Tree.ProjectDir() / "Local/Assets/Undo").size();
+		const auto told = std::ranges::count_if(result.Problems, [] (const SDiagnostic& Problem)
+		{
+			return Problem.Message.Contains(" as it was before is nowhere but in 'Local/Assets/Undo/");
+		});
+		EXPECT_EQ(told != 0, kept != 0u) << result.Vcs.Message.CStr();
+		named += told != 0 ? 1u : 0u;
+	}
+	EXPECT_GE(named, 1u);
+}
 
 // What a folder said of its files outlives the operation whose log nobody can read, and gets more beside it.
 TEST_F(OpHandedOnTest_T, ADamagedJournalAddsToWhatAnUndoFolderSays)

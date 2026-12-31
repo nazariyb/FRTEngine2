@@ -1967,24 +1967,25 @@ uint32 GetStartWaitMs () noexcept
 [[nodiscard]] FString DescribeFinishedOp (const SAssetOp& Op, const SAssetWriteReport& Report)
 {
 	FString text = DescribeOpAsCommand(Op);
-	if (!Report.Whys.empty())
+	const FString left = DescribeLeft(Report);
+	if (!left.IsEmpty())
 	{
-		text.AppendFormat(": {}", DescribeLeftFiles(Report.Whys.size()));
+		text.AppendFormat(": {}", left);
 	}
 	if (!Report.Binned.empty())
 	{
-		text.AppendFormat("{}{}", Report.Whys.empty() ? ": " : ", ", DescribeBinned(Report.Binned.size()));
+		text.AppendFormat("{}{}", left.IsEmpty() ? ": " : ", ", DescribeBinned(Report.Binned.size()));
 	}
 	return text;
 }
 
-// The files that such an op left as they are.
+// The files that such an op left as they are, or without which it had to end.
 [[nodiscard]] std::vector<SDiagnostic> ListLeftFiles (const SAssetWriteReport& Report)
 {
 	std::vector<SDiagnostic> problems;
-	for (size_t index = 0u; index < Report.Changed.size() && index < Report.Whys.size(); ++index)
+	for (LeftFile_D& file : ListLeft(Report))
 	{
-		problems.push_back(MakeOpProblem(ESeverity::Warning, Report.Whys[index], Report.Changed[index]));
+		problems.push_back(MakeOpProblem(ESeverity::Warning, std::move(file.Why), file.Path));
 	}
 	return problems;
 }
@@ -3089,21 +3090,18 @@ struct CAssetRepairs::SImpl
 		return mount != nullptr ? mount->GetSourceFile(relative) : FString();
 	}
 
-	// What an op that wrote something left as somebody else had made it: each file with its reason, but not once more where a
-	// problem says it already.
+	// What an op that wrote something left as somebody else had made it, and what of its files is only in an undo folder: each
+	// file with its reason, but not once more where a problem says it already.
 	void AddLeftFiles (AssetOpOutcome_D& Outcome) const
 	{
-		const SAssetWriteReport& report = Outcome.Report;
-		for (size_t index = 0u; index < report.Changed.size() && index < report.Whys.size(); ++index)
+		for (const auto& [file, why] : ListLeft(Outcome.Report))
 		{
-			const FString& why = report.Whys[index];
 			if (std::any_of(
 				Outcome.Problems.begin(), Outcome.Problems.end(),
-				[&why] (const SDiagnostic& Problem) { return Problem.Message.Contains(why); }))
+				[&why = why] (const SDiagnostic& Problem) { return Problem.Message.Contains(why); }))
 			{
 				continue;
 			}
-			const FString& file = report.Changed[index];
 			SDiagnostic problem = MakeOpProblem(ESeverity::Warning, why, GetMetaSource(file).value_or(file.View()));
 			problem.File = GetSourceFile(file);
 			Outcome.Problems.push_back(std::move(problem));
@@ -3128,7 +3126,9 @@ struct CAssetRepairs::SImpl
 		{
 			AddRefusedAdd(Op.Outcome);
 		}
-		if (State == AssetOpState_E::Applied || (State == AssetOpState_E::NotApplied && Op.Outcome.Report.bChangedDisk))
+		const SAssetWriteReport& report = Op.Outcome.Report;
+		if (State == AssetOpState_E::Applied || (State == AssetOpState_E::NotApplied && report.bChangedDisk)
+			|| (State != AssetOpState_E::Unfinished && !report.Kept.empty()))
 		{
 			AddLeftFiles(Op.Outcome);
 		}

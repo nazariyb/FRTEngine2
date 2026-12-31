@@ -441,9 +441,10 @@ int32 EndUnfinishedOperation (CCommandletContext& Context, bool bRetry)
 			Context.Print("  " + stays);
 		}
 	}
-	for (const FString& why : report.Whys)
+	const std::vector<assets::LeftFile_D> stays = assets::ListLeft(report);
+	for (const assets::LeftFile_D& file : stays)
 	{
-		Context.Print("  " + why);
+		Context.Print("  " + file.Why);
 	}
 	if (!bRetry)
 	{
@@ -473,9 +474,7 @@ int32 EndUnfinishedOperation (CCommandletContext& Context, bool bRetry)
 	const FStringView outcome = bRetry ? "finished" : "abandoned";
 	Context.Print(
 		bRetry
-			? FString::Format(
-				"Finished {}{}{}", what, report.Whys.empty() ? "" : ": ",
-				report.Whys.empty() ? FString() : assets::DescribeLeftFiles(report.Whys.size()))
+			? FString::Format("Finished {}{}{}", what, stays.empty() ? "" : ": ", assets::DescribeLeft(report))
 			: FString::Format(
 				"Abandoned {}: {}", what,
 				report.PutBack.empty()
@@ -485,8 +484,8 @@ int32 EndUnfinishedOperation (CCommandletContext& Context, bool bRetry)
 		.AddString("kind", "operation")
 		.AddString("outcome", outcome)
 		.AddString("operation", what)
-		.AddUInt("left", report.Whys.size()));
-	return report.Whys.empty() ? ExitSuccess : ExitProblems;
+		.AddUInt("left", stays.size()));
+	return stays.empty() ? ExitSuccess : ExitProblems;
 }
 
 /**

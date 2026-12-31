@@ -1313,7 +1313,7 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 		watch.RemoveMadeFolders();
 	}
 	// Where nobody has come between, what the op kept is where its steps have brought it.
-	if ((bReplay || Report.bStale || watch.WasDisturbed()) && !NoteWhatIsLeft(watch, Plan.Done, false, &error))
+	if ((bReplay || Report.bStale || watch.WasDisturbed()) && !NoteWhatIsLeft(watch, Plan.Done, false, Report, &error))
 	{
 		return Failure(std::move(error));
 	}
@@ -1478,7 +1478,7 @@ FString CAssetWriter::PutBackAtEnd (const SOpJournalContents& Contents, SAssetWr
 	// What was looked for was all there or with the VCS, and what is missing since somebody has taken away.
 	FString why = watch.PutBackAtEnd(Contents.Done, Contents.bLooked);
 	why = why.IsEmpty() ? watch.PutBackUntrashed(Contents.Done, true) : std::move(why);
-	if (FString error; why.IsEmpty() && !NoteWhatIsLeft(watch, Contents.Done, false, &error))
+	if (FString error; why.IsEmpty() && !NoteWhatIsLeft(watch, Contents.Done, false, OutReport, &error))
 	{
 		why = std::move(error);
 	}
@@ -1496,18 +1496,28 @@ bool CAssetWriter::NoteWhatIsLeft (
 	OpWatch_T& Watch,
 	const std::vector<bool>& Done,
 	bool bMayGo,
+	SAssetWriteReport& OutReport,
 	FString* OutError) const
 {
 	return std::ranges::all_of(Watch.FindOnlyCopies(Done, bMayGo), [&] (const auto& Left)
 	{
 		// What another folder says of its files was found out about another op.
 		const auto& [folder, files] = Left;
+		for (const OnlyCopy_D& file : files)
+		{
+			if (!file.bThere)
+			{
+				OutReport.Kept.push_back({
+					file.Path, FString::FromPath(file.File.lexically_relative(Desc.OwnerRoot), EPathStyle::Generic)
+				});
+			}
+		}
 		return !HasFolder(folder)
 			|| NoteOnlyCopies(Desc.OwnerRoot, folder, files, folder != Watch.GetUndoFolder(), OutError);
 	});
 }
 
-void CAssetWriter::NoteOfGivenUp (const SAssetOp& Op) const
+void CAssetWriter::NoteOfGivenUp (const SAssetOp& Op, SAssetWriteReport& OutReport) const
 {
 	const std::filesystem::path folder = GetUndoFolder(Desc.OwnerRoot, Op.Id);
 	if (!HasFolder(folder))
@@ -1515,7 +1525,7 @@ void CAssetWriter::NoteOfGivenUp (const SAssetOp& Op) const
 		return;
 	}
 	OpWatch_T watch(ListWatched(Op), folder, std::filesystem::path(), Desc.bEndsWaits);
-	if (FString error; !NoteWhatIsLeft(watch, {}, watch.IsVcsAtWork(), &error))
+	if (FString error; !NoteWhatIsLeft(watch, {}, watch.IsVcsAtWork(), OutReport, &error))
 	{
 		log::Warning(
 			log::Assets, "'{}' cannot say which files are nowhere else: {}", ToDisplayText(FString::FromPath(folder)),
@@ -2287,20 +2297,20 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 	SVcsResult result = Prepare(Op, false, plan, OutReport);
 	if (result.Error != EVcsError::None || plan.Entry.Op.Steps.empty())
 	{
-		NoteOfGivenUp(Op);
+		NoteOfGivenUp(Op, OutReport);
 		return result;
 	}
 	result = CheckOutPlanned(plan, OutReport);
 	if (result.Error != EVcsError::None)
 	{
-		NoteOfGivenUp(Op);
+		NoteOfGivenUp(Op, OutReport);
 		return result;
 	}
 	// Nothing changed, and the caller is told that the op did not run. A log that keeps it all the same would have the next
 	// start run it: then it is one that stopped, for a person to finish or to abandon.
 	const auto giveUp = [this, &plan, &OutReport]
 	{
-		NoteOfGivenUp(plan.Entry.Op);
+		NoteOfGivenUp(plan.Entry.Op, OutReport);
 		FString why;
 		SOpJournalContents left;
 		if (!Journal.Clear(&why) && (!ReadOpJournal(Journal.GetPath(), left) || left.Unfinished.has_value()))

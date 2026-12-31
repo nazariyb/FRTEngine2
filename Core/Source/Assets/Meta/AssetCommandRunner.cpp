@@ -2437,9 +2437,14 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 							DescribeOpAsCommand(Outcome.Op));
 					}
 					FString rest = DescribeRest(Outcome.Report.Rest);
-					if (const size_t left = Outcome.Report.Whys.size(); rest.IsEmpty() && bFinished && left != 0u)
+					SAssetWriteReport left = Outcome.Report;
+					if (!rest.IsEmpty() || !bFinished)
 					{
-						rest = DescribeLeftFiles(left);
+						left.Whys.clear();   // the numbers have them
+					}
+					if (const FString also = DescribeLeft(left); !also.IsEmpty())
+					{
+						rest.AppendFormat("{}{}", rest.IsEmpty() ? "" : ". ", also);
 					}
 					if (!rest.IsEmpty())
 					{

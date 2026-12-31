@@ -3342,13 +3342,17 @@ TEST(AssetRepairs, AStaleOpIsPlannedAgainAsOftenAsItAskedForAndAnUndoNever)
 	// Both are over, so neither is told as if somebody would try again; both say which file it was, and what became of it.
 	for (const size_t index : { size_t(1u), size_t(2u) })
 	{
-		ASSERT_EQ(told.Outcomes[index].Problems.size(), 1u) << told.Describe().CStr();
+		// What the file held before the first write is in the folder of that one alone, and the undo would have brought it back.
+		ASSERT_EQ(told.Outcomes[index].Problems.size(), index) << told.Describe().CStr();
 		const FString& message = told.Outcomes[index].Problems[0].Message;
 		EXPECT_FALSE(message.Contains("planned again")) << message.CStr();
 		EXPECT_TRUE(message.Contains("'/Project/a.png.meta'")) << message.CStr();
 		EXPECT_TRUE(message.Contains("it changed, or is gone")) << message.CStr();
 		EXPECT_TRUE(message.EndsWith("nothing was written")) << message.CStr();
 	}
+	EXPECT_TRUE(told.Outcomes[2].Problems[1].Message.StartsWith(
+		"'/Project/a.png.meta' as it was before is nowhere but in 'Local/Assets/Undo/"))
+		<< told.Describe().CStr();
 }
 
 // Each of the refusals comes before anything is written or asked of the VCS.

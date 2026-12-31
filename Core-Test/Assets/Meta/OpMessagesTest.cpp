@@ -751,12 +751,21 @@ TEST(OpMessagesTest, AnEndedOperationSaysWhatBecameOfItsFiles)
 		const AssetCommandOutcome_D ended =
 			world.Run(MakeCommand(AssetCommandKind_E::AbandonOperation, { OfPath("/Project") }));
 		EXPECT_EQ(ended.State, AssetCommandState_E::Applied) << FileWorld_T::Describe(ended).CStr();
+		FString folder;
+		platform::EnumerateDirectory(
+			world.Tree.Tree.ProjectDir() / "Local/Assets/Undo", [&folder] (const platform::SDirectoryEntry& Entry)
+		{
+			folder = FString::Format("Local/Assets/Undo/{}", Entry.Name);
+			return true;
+		});
 		EXPECT_EQ(
 			ended.Text,
 			bLooked
-				? "Ended: Rename Зброя to Каміння (6 files). 1 file is missing, 2 were not moved, 2 were not written. 1 file "
-					"was put back."
-				: "Ended: Rename Зброя to Каміння (6 files). 2 files were not moved. 2 files were put back.")
+				? FString::Format(
+					"Ended: Rename Зброя to Каміння (6 files). 1 file is missing, 2 were not moved, 2 were not written. 1 file as "
+					"it was before is nowhere but in '{}'. 1 file was put back.",
+					folder)
+				: FString("Ended: Rename Зброя to Каміння (6 files). 2 files were not moved. 2 files were put back."))
 			<< "one that was gone, and a meta that is beside its file again";
 		EXPECT_EQ(platform::Stat(taken).has_value(), !bLooked);
 		const FString gone = FString::Format("'{}/{}' is gone", kTo, name);
@@ -945,7 +954,10 @@ TEST(OpMessagesTest, WhoRetriesIsSentToTheStashFirstAndToldWhatWasLeft)
 	const AssetCommandOutcome_D retried =
 		world.Run(MakeCommand(AssetCommandKind_E::RetryOperation, { OfPath("/Project") }));
 	EXPECT_EQ(retried.State, AssetCommandState_E::Applied) << FileWorld_T::Describe(retried).CStr();
-	EXPECT_EQ(retried.Text, "Finished: Rename Зброя to Каміння (6 files). 1 file is missing.");
+	EXPECT_TRUE(retried.Text.StartsWith(
+		"Finished: Rename Зброя to Каміння (6 files). 1 file is missing. 1 file as it was before is nowhere but in "
+		"'Local/Assets/Undo/"))
+		<< retried.Text.CStr();
 	EXPECT_EQ(
 		std::ranges::count(
 			retried.Problems, FString::Format("'{}' was left as it is: it is gone", deleted), &SDiagnostic::Message),

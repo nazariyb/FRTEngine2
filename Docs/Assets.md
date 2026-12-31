@@ -3653,9 +3653,11 @@ a crash the next start finishes the operation; each step can run twice without h
   else as a copy. The undo is an operation like any other, so a crash in the middle of it is finished too. It never
   takes later work away: a file that was saved since makes the undo refuse, by name, with nothing written. What is kept
   goes when the process that owns the project starts or ends, but for what an unfinished operation needs. A folder that has
-  the only copy of a file stays as well when the operation was interrupted and has not handed that file on: `only-here.txt` in
-  it names the file and its place, and the log says so at every start until the file is somewhere else or the folder is
-  deleted. A program that
+  the only copy of a file stays as well, however the operation ended that git or somebody else had disturbed: `only-here.txt`
+  in it names the file and its place, and the log says so at every start until the file is somewhere else or the folder is
+  deleted. The line of the command says it too, "1 file as it was before is nowhere but in 'Local/Assets/Undo/<operation>'",
+  and its "Details" name each file. An undo that is asked for a second time keeps its files in a new folder and leaves that
+  one as it is. A program that
   writes into the file in place changes the kept one with it; the undo finds that by the hash and refuses.
 
 ### References that lead nowhere
