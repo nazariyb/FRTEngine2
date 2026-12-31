@@ -762,11 +762,21 @@ TEST(OpMessagesTest, AnEndedOperationSaysWhatBecameOfItsFiles)
 			ended.Text,
 			bLooked
 				? FString::Format(
-					"Ended: Rename Зброя to Каміння (6 files). 1 file is missing, 2 were not moved, 2 were not written. 1 file as "
-					"it was before is nowhere but in '{}'. 1 file was put back.",
+					"Ended: Rename Зброя to Каміння (6 files). 2 files are missing, 2 were not moved, 1 was not written. 1 file as "
+					"it was before is nowhere but in '{}', 1 .meta is in the Recycle Bin, because its file is gone. 1 file was put "
+					"back.",
 					folder)
 				: FString("Ended: Rename Зброя to Каміння (6 files). 2 files were not moved. 2 files were put back."))
 			<< "one that was gone, and a meta that is beside its file again";
+		const auto tells = [&ended] (FStringView Text)
+		{
+			return std::ranges::any_of(
+				ended.Problems, [&Text] (const SDiagnostic& One) { return One.Message.Contains(Text); });
+		};
+		EXPECT_EQ(tells("as it was before is nowhere but in 'Local/Assets/Undo/"), bLooked)
+			<< FileWorld_T::Describe(ended).CStr();
+		EXPECT_EQ(tells(".meta' is in the Recycle Bin, because its file is gone"), bLooked)
+			<< FileWorld_T::Describe(ended).CStr();
 		EXPECT_EQ(platform::Stat(taken).has_value(), !bLooked);
 		const FString gone = FString::Format("'{}/{}' is gone", kTo, name);
 		EXPECT_EQ(std::ranges::count(ended.Problems, gone, &SDiagnostic::Message), bLooked ? 1 : 0)
@@ -796,12 +806,16 @@ TEST(OpMessagesTest, WhoeverEndsAnOperationReadsWhichOneItWasAndWhatIsNotAsItWan
 		bool bWarns;   // of Finished
 	} cases[] = {
 		{
-			Kind_E::Import, "Ended: Import 3 files into Bulk. 3 files are missing.",
+			Kind_E::Import,
+			"Ended: Import 3 files into Bulk. 3 files are missing. 3 .meta files are in the Recycle Bin, because their files are "
+			"gone.",
 			"Finished: Import 3 files into Bulk.",
 			false
 		},
 		{
-			Kind_E::ImportOfGone, "Ended: Import 3 files into Bulk. 3 files are missing.",
+			Kind_E::ImportOfGone,
+			"Ended: Import 3 files into Bulk. 3 files are missing. 3 .meta files are in the Recycle Bin, because their files are "
+			"gone.",
 			"Finished: Import 3 files into Bulk. 1 file is missing.", true
 		},
 		{
@@ -954,16 +968,11 @@ TEST(OpMessagesTest, WhoRetriesIsSentToTheStashFirstAndToldWhatWasLeft)
 	const AssetCommandOutcome_D retried =
 		world.Run(MakeCommand(AssetCommandKind_E::RetryOperation, { OfPath("/Project") }));
 	EXPECT_EQ(retried.State, AssetCommandState_E::Applied) << FileWorld_T::Describe(retried).CStr();
-	EXPECT_TRUE(retried.Text.StartsWith(
-		"Finished: Rename Зброя to Каміння (6 files). 1 file is missing. 1 file as it was before is nowhere but in "
-		"'Local/Assets/Undo/"))
-		<< retried.Text.CStr();
-	EXPECT_EQ(
-		std::ranges::count(
-			retried.Problems, FString::Format("'{}' was left as it is: it is gone", deleted), &SDiagnostic::Message),
-		1)
-		<< FileWorld_T::Describe(retried).CStr();
-	EXPECT_EQ(CountFilesIn(world, kTo), 5u);
+	// It was a meta, whose file is there: that has it again, and nothing is left to tell.
+	EXPECT_TRUE(deleted.EndsWith(".meta")) << deleted.CStr();
+	EXPECT_EQ(retried.Text, "Finished: Rename Зброя to Каміння (6 files).");
+	EXPECT_TRUE(retried.Problems.empty()) << FileWorld_T::Describe(retried).CStr();
+	EXPECT_EQ(CountFilesIn(world, kTo), 6u);
 }
 
 // What git had done is long over then, and the person has to do something else.

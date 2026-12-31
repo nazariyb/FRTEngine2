@@ -486,6 +486,23 @@ protected:
 		return std::ranges::any_of(ReadAll(Git.Bin), [&] (const auto& File) { return File.second == Text; });
 	}
 
+	// The files of the tree that stand without the other half of their asset, by their paths.
+	[[nodiscard]] std::set<FString> FindApart () const
+	{
+		std::set<FString> apart;
+		for (const auto& [path, text] : ReadAll(Git.Root))
+		{
+			const FString name = FString::FromPath(path.lexically_relative(Git.Root), EPathStyle::Generic);
+			const std::optional<FStringView> source = GetMetaSource(name);
+			const FString other = source.has_value() ? FString(*source) : name + ".meta";
+			if (!platform::Stat(Git.Root / other.ToPath()).has_value())
+			{
+				apart.insert(name);
+			}
+		}
+		return apart;
+	}
+
 	// How many files of /Project/<Folder> hold what they held before the operation.
 	[[nodiscard]] uint32 CountAsBefore (FStringView Folder) const
 	{
@@ -1267,23 +1284,6 @@ protected:
 		return held;
 	}
 
-	// The files of the tree that stand without the other half of their asset, by their paths.
-	[[nodiscard]] std::set<FString> FindApart () const
-	{
-		std::set<FString> apart;
-		for (const auto& [path, text] : ReadAll(Git.Root))
-		{
-			const FString name = FString::FromPath(path.lexically_relative(Git.Root), EPathStyle::Generic);
-			const std::optional<FStringView> source = GetMetaSource(name);
-			const FString other = source.has_value() ? FString(*source) : name + ".meta";
-			if (!platform::Stat(Git.Root / other.ToPath()).has_value())
-			{
-				apart.insert(name);
-			}
-		}
-		return apart;
-	}
-
 	// File: FindApart's.
 	[[nodiscard]] bool IsWholeInTheOtherFolder (const FString& File) const
 	{
@@ -1339,7 +1339,6 @@ TEST_P(OpHandedOnEventsTest_T, NothingIsLostAndEachAssetKeepsItsMeta)
 				const std::set<FString> apartInStash = event == Event_E::Stash ? FindApart() : std::set<FString>();
 				Play(event);
 				const std::set<FString> held = FindHeld();
-				const std::set<FString> apartBefore = FindApart();
 				FString story = FString::Format(
 					"before step {}, {}{}", step, bStart ? "start, " : "", bRetry ? "retry" : "abandon");
 				if (!bStart || !Start())
@@ -1385,13 +1384,7 @@ TEST_P(OpHandedOnEventsTest_T, NothingIsLostAndEachAssetKeepsItsMeta)
 					{
 						continue;
 					}
-					// What is ended where it stands may stand between a file and its meta: the file goes to the Bin first, and
-					// the meta is written first.
-					const bool bMeta = GetMetaSource(file).has_value();
-					const bool bLeftSo = verb == Verb_E::Delete
-						? CountInBin() % 2u != 0u
-						: (verb == Verb_E::Duplicate || verb == Verb_E::UndoOfDelete) && apartBefore.contains(file);
-					EXPECT_TRUE(!bRetry && bMeta && bLeftSo) << "apart: " << file.CStr();
+					ADD_FAILURE() << "apart: " << file.CStr();
 				}
 				ExpectIdentities(verb == Verb_E::Duplicate);
 			}
@@ -1418,6 +1411,167 @@ INSTANTIATE_TEST_SUITE_P(
 		<< kEventNames[static_cast<size_t>(std::get<2>(Info.param))]).GetString();
 });
 
+
+// ---- An asset and its meta ----
+
+// Somebody deletes a meta that a rename has not come to, or has moved already: the operation that ends puts it beside its file,
+// as it is at that place.
+TEST_F(OpHandedOnTest_T, AnAssetGetsItsMetaWhereTheOperationLeavesIt)
+{
+	for (const Way_E way : { Way_E::Start, Way_E::Retry, Way_E::Abandon })
+	{
+		for (const uint32 step : { 1u, 3u })
+		{
+			SCOPED_TRACE(FString::Format("way {}, step {}", static_cast<int>(way), step).CStr());
+			SetBack();
+			EndBefore(MakeRename(), step);
+			const uint32 asset = kAssets - 1u;
+			ASSERT_TRUE(platform::RemoveFile(Tree->Abs(GetMeta("Rock", asset))));
+			EXPECT_TRUE(way == Way_E::Start ? Start() : way == Way_E::Retry ? Retry() : Abandon()) << Error.CStr();
+			const bool bMoved = way != Way_E::Abandon;
+			EXPECT_EQ(Tree->Read(GetFile(bMoved ? "RockX" : "Rock", asset)), GetPicture(asset));
+			EXPECT_EQ(
+				Tree->Read(GetMeta(bMoved ? "RockX" : "Rock", asset)),
+				bMoved ? FString::Format("{}{}", GetSettings(asset), FStringView(kAlias)) : GetSettings(asset));
+			EXPECT_FALSE(Tree->Exists(GetMeta(bMoved ? "Rock" : "RockX", asset)));
+			if (way == Way_E::Retry)
+			{
+				EXPECT_TRUE(Report.Changed.empty()) << "it is not left as it was";
+				EXPECT_EQ(std::ranges::count(Report.Results, AssetStepResult_E::Skipped), 0);
+			}
+			if (way == Way_E::Abandon)
+			{
+				EXPECT_TRUE(std::ranges::contains(Report.PutBack, GetMeta("Rock", asset)));
+				EXPECT_FALSE(std::ranges::contains(Report.Gone, GetMeta("Rock", asset)));
+			}
+			CloseEditor();
+			EXPECT_TRUE(ReadAll(Tree->Tree.ProjectDir() / "Local/Assets/Undo").empty());
+		}
+	}
+}
+
+// The same beside an operation that is at work: whoever finds the meta gone at its turn leaves it, and it comes at the end.
+TEST_F(OpHandedOnTest_T, AnAssetGetsItsMetaThatWasDeletedBesideTheOperation)
+{
+	for (const Way_E way : { Way_E::Run, Way_E::Start, Way_E::Retry, Way_E::Abandon })
+	{
+		uint32 came = 0u;
+		for (uint32 look = 1u; came + 1u == look; ++look)
+		{
+			SCOPED_TRACE(FString::Format("way {}, look {}", static_cast<int>(way), look).CStr());
+			SetBack();
+			const SAssetOp op = MakeRename();
+			if (way != Way_E::Run)
+			{
+				EndBefore(op, 1u);
+			}
+			const uint32 asset = kAssets - 1u;
+			Git.Command = [&]
+			{
+				++came;
+				platform::RemoveFile(Tree->Abs(GetMeta("Rock", asset)));
+				platform::RemoveFile(Tree->Abs(GetMeta("RockX", asset)));
+			};
+			Git.LooksBefore = look;
+			FString why;
+			if (way == Way_E::Run)
+			{
+				ASSERT_TRUE(KeepForUndo(op, Tree->Mounts, GetFolder(op), why)) << why.CStr();
+				if (Tree->Writer->Run(op, Report).Error != EVcsError::None && !Report.bChangedDisk
+					&& !Tree->Writer->GetUnfinished().has_value())
+				{
+					EXPECT_EQ(CountAsBefore("Rock"), 2u * kAssets - 1u) << "it has written nothing";
+					continue;
+				}
+			}
+			else
+			{
+				(void)(way == Way_E::Start ? Start() : way == Way_E::Retry ? Retry() : Abandon());
+			}
+			Git.LooksBefore = 0u;
+			if (Tree->Writer->GetUnfinished().has_value())
+			{
+				EXPECT_TRUE(Retry()) << Error.CStr();
+			}
+			const std::set<FString> apart = FindApart();
+			EXPECT_TRUE(apart.empty()) << apart.begin()->CStr();
+		}
+	}
+}
+
+// Somebody has made a file where a moved one had been, and the moved one lost its meta. That is not the meta of both.
+TEST_F(OpHandedOnTest_T, AFileAtTheOldPlaceOfAMovedAssetDoesNotGetItsMeta)
+{
+	for (const Way_E way : { Way_E::Retry, Way_E::Abandon })
+	{
+		SCOPED_TRACE(static_cast<int>(way));
+		SetBack();
+		EndBefore(MakeRename(), 1u + 3u * kAssets);
+		ASSERT_TRUE(platform::MakeFolder(Tree->Abs("/Project/Rock")));
+		Tree->Write(GetFile("Rock", 0u), "чужа");
+		ASSERT_TRUE(platform::RemoveFile(Tree->Abs(GetMeta("RockX", 0u))));
+		Tree->Writer = Tree->MakeWriter();   // beside a VCS that changes no files nobody looks for lost ones on the way
+		EXPECT_TRUE(way == Way_E::Retry ? Retry() : Abandon()) << Error.CStr();
+		EXPECT_EQ(Tree->Read(GetFile("Rock", 0u)), "чужа");
+		EXPECT_FALSE(Tree->Exists(GetMeta("Rock", 0u)));
+		EXPECT_TRUE(Tree->Read(GetMeta("RockX", 0u)).StartsWith(GetSettings(0u)));
+	}
+}
+
+// The meta is written before its file, and moves after it. Whoever ends such an operation has nothing for the meta to go with.
+TEST_F(OpHandedOnTest_T, AMetaWhoseAssetIsNowhereGoesToTheBin)
+{
+	{
+		SCOPED_TRACE("a copy that has not come");
+		EndBefore(MakeDuplicates(), 1u + kAssets);
+		ASSERT_TRUE(Tree->Exists(GetMeta("RockX", 0u)) && !Tree->Exists(GetFile("RockX", 0u)));
+		EXPECT_TRUE(Abandon()) << Error.CStr();
+		EXPECT_FALSE(Tree->Exists(GetMeta("RockX", 0u)));
+		EXPECT_TRUE(IsInBin("guid: нова 0"));
+		EXPECT_EQ(Report.LoneMetas, (std::vector<FString> { GetMeta("RockX", 0u), GetMeta("RockX", 1u) }));
+		EXPECT_TRUE(Report.PutBack.empty());
+		EXPECT_EQ(DescribeLeft(Report), "2 .meta files are in the Recycle Bin, because their files are gone");
+	}
+	for (const Way_E way : { Way_E::Start, Way_E::Retry })
+	{
+		SCOPED_TRACE(FString::Format("a file that was deleted beside the move, way {}", static_cast<int>(way)).CStr());
+		SetBack();
+		EndBefore(MakeRename(), 1u);
+		ASSERT_TRUE(platform::RemoveFile(Tree->Abs(GetFile("Rock", 0u))));
+		(void)(way == Way_E::Start ? Start() : Retry());
+		CloseEditor();
+		EXPECT_FALSE(Tree->Exists(GetFile("RockX", 0u)));
+		EXPECT_TRUE(FindApart().empty()) << "no meta stands alone";
+		EXPECT_TRUE(std::ranges::contains(FindTexts(), GetSettings(0u))) << "nor are the settings gone";
+	}
+}
+
+// Of a meta that somebody has saved since, and of one whose file the stash has, nobody can say that it is left over.
+TEST_F(OpHandedOnTest_T, AMetaThatSomebodyNeedsYetStaysWhereItIs)
+{
+	{
+		SCOPED_TRACE("saved since");
+		EndBefore(MakeDuplicates(), 1u + kAssets);
+		Tree->Write(GetMeta("RockX", 0u), "guid: нова 0; їхні налаштування");
+		EXPECT_TRUE(Abandon()) << Error.CStr();
+		EXPECT_EQ(Tree->Read(GetMeta("RockX", 0u)), "guid: нова 0; їхні налаштування");
+		EXPECT_EQ(Report.LoneMetas, std::vector<FString> { GetMeta("RockX", 1u) });
+	}
+	{
+		SCOPED_TRACE("its file is in the stash");
+		SetBack();
+		EndBefore(MakeDuplicates(), 2u + kAssets);
+		const std::filesystem::path file = Tree->Abs(GetFile("RockX", 0u));
+		ASSERT_TRUE(platform::Stat(file).has_value());
+		Git.Stash.emplace(file, GetPicture(0u));
+		ASSERT_TRUE(platform::RemoveFile(file));
+		EXPECT_TRUE(Abandon()) << Error.CStr();
+		EXPECT_EQ(Tree->Read(GetMeta("RockX", 0u)), "guid: нова 0");
+		EXPECT_EQ(Report.LoneMetas, std::vector<FString> { GetMeta("RockX", 1u) });
+		EXPECT_TRUE(Git.Pop());
+		EXPECT_TRUE(FindApart().empty());
+	}
+}
 
 // ---- What a person hears of it ----
 

@@ -423,6 +423,14 @@ FString DescribeLeft (const SAssetWriteReport& Report)
 				: FString::Format("{} files as they were before are", files),
 			unicode::ToDisplayText(folder), bMore ? " and in a folder beside it" : "");
 	}
+	if (const size_t metas = Report.LoneMetas.size(); metas != 0u)
+	{
+		text.AppendFormat(
+			"{}{}", text.IsEmpty() ? "" : ", ",
+			metas == 1u
+				? FString("1 .meta is in the Recycle Bin, because its file is gone")
+				: FString::Format("{} .meta files are in the Recycle Bin, because their files are gone", metas));
+	}
 	return text;
 }
 
@@ -442,6 +450,12 @@ std::vector<LeftFile_D> ListLeft (const SAssetWriteReport& Report)
 				? FString::Format("'{}' is nowhere else", kept)
 				: FString::Format(
 					"'{}' as it was before is nowhere but in '{}'", unicode::ToDisplayText(file.Path), kept)
+		});
+	}
+	for (const FString& meta : Report.LoneMetas)
+	{
+		files.push_back({
+			meta, FString::Format("'{}' is in the Recycle Bin, because its file is gone", unicode::ToDisplayText(meta))
 		});
 	}
 	return files;

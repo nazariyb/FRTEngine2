@@ -104,6 +104,15 @@ struct Untrashed_D
 };
 
 
+// A meta that was apart from its asset when the operation came to its end (OpWatch_T::MatchMetas).
+struct MatchedMeta_D
+{
+	size_t Step = 0u;       // that was about it
+	FString Path;           // its mount path
+	bool bBinned = false;   // else it was gone, and is beside its asset again
+};
+
+
 // What the second names of files begin with in an undo folder: the number of the step follows.
 inline constexpr FStringLiteral kSecondPrefix = "second-";
 
@@ -159,6 +168,16 @@ public:
 	// Behind the last step: the same for each file that was gone or was another one when its step wanted to delete it. All of
 	// them go to the Recycle Bin. Left, by step: true for one that is not asked for.
 	void TrashUntaken (std::vector<bool> Left);
+	// Behind all else that brings files back or deletes them. A meta that is at the one place of a Move while its asset is at the
+	// other one goes to it (GetJoined). Where the asset of a meta that the operation is about is there and
+	// the meta is nowhere, the meta comes back; where the asset is nowhere, or whole at its other place, a meta that the operation
+	// had put there, or whose asset it has taken away, goes to the Recycle Bin. Neither where the VCS has the other half put away.
+	// bEnds: of an operation that is abandoned. Done: as the journal has it.
+	void MatchMetas (const std::vector<bool>& Done, bool bEnds);
+	// Of an operation that is over: counts GetApart().
+	void CountApart ();
+	// What MatchMetas has done.
+	[[nodiscard]] const std::vector<MatchedMeta_D>& GetMatched () const noexcept { return Matched; }
 	// Removes the folders that PutBackUntrashed has made, where nothing is in them.
 	void RemoveMadeFolders ();
 	// The files of the undo folder that are nowhere else, now that the operation is over: neither at a place that a step gives or
@@ -307,9 +326,7 @@ private:
 	[[nodiscard]] bool WaitsBesideMoved (size_t Step) const;
 	// The file of the Move Step, which is gone, is to come back to where the other one of its asset is, or comes back to.
 	void JoinPair (size_t Step);
-	// Of an operation that ends: a meta that is at the one place while its asset is at the other one goes to it.
 	void JoinHalves ();
-	void CountApart ();
 	void MarkWrittenOver (size_t Step);
 	void TakeNotes (const std::vector<bool>& Done);
 	[[nodiscard]] FString BringBackAtRest (bool bEnds);
@@ -341,8 +358,13 @@ private:
 	void AskForSources (const std::vector<bool>& Done);
 	// To the Recycle Bin, each under its own name.
 	void TrashKept (std::span<const Untrashed_D> Files);
-	// Of an operation that ends: the metas that it had deleted, and whose assets a command has brought back without them.
-	void PutBackTrashedMetas (const std::vector<bool>& Done);
+	// Makes the file Place, the meta that the step Step is about, from what the operation has of it. False: it has nothing.
+	// bEnds: as it was before a step that has not run.
+	[[nodiscard]] bool MakeMeta (
+		size_t Step,
+		const std::filesystem::path& Place,
+		const std::vector<bool>& Done,
+		bool bEnds);
 	[[nodiscard]] bool MakeFolderFor (const std::filesystem::path& File, FString* OutError);
 	// The folders of other operations that this one copies from.
 	[[nodiscard]] std::vector<std::filesystem::path> FindKeepers () const;
@@ -411,6 +433,7 @@ private:
 	std::vector<size_t> Gone;
 	std::vector<size_t> Binned;
 	std::vector<size_t> Joined;
+	std::vector<MatchedMeta_D> Matched;
 	size_t Apart = 0u;
 	std::vector<std::filesystem::path> MadeFolders;   // each after those above it
 };

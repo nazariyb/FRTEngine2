@@ -3128,7 +3128,7 @@ struct CAssetRepairs::SImpl
 		}
 		const SAssetWriteReport& report = Op.Outcome.Report;
 		if (State == AssetOpState_E::Applied || (State == AssetOpState_E::NotApplied && report.bChangedDisk)
-			|| (State != AssetOpState_E::Unfinished && !report.Kept.empty()))
+			|| (State != AssetOpState_E::Unfinished && !(report.Kept.empty() && report.LoneMetas.empty())))
 		{
 			AddLeftFiles(Op.Outcome);
 		}

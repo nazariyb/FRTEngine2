@@ -205,7 +205,8 @@ struct SAssetWriteReport
 	// Of RollForward, FinishByItself and Abandon: the files that the op was to trash and at whose place another one was by then.
 	// That one stays, and what the op had found there is in the Recycle Bin.
 	std::vector<FString> Binned;
-	std::vector<KeptFile_D> Kept;   // what is nowhere but in an undo folder, and stays there
+	std::vector<FString> LoneMetas;   // in the Recycle Bin, since the asset of each is gone
+	std::vector<KeptFile_D> Kept;     // what is nowhere but in an undo folder, and stays there
 	// Of Abandon: the assets that will stand apart from their metas once the VCS gives back what it has put away. Whoever takes
 	// that out first has none: Abandon joins the two halves where the asset is.
 	size_t Apart = 0u;

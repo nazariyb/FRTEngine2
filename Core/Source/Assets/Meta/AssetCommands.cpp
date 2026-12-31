@@ -175,6 +175,7 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op, bool bKeepsUn
 	{
 		SAssetWriteReport left;
 		left.Kept = result.Report.Kept;
+		left.LoneMetas = result.Report.LoneMetas;
 		for (const LeftFile_D& file : ListLeft(left))
 		{
 			result.Problems.push_back(

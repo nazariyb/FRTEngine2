@@ -1156,6 +1156,21 @@ SVcsResult CAssetWriter::StopForTest (SAssetWriteReport& Report)
 }
 
 
+namespace
+{
+// A step left as it is: said, reported, and never added to a VCS.
+void Skip (SAssetWriteReport& Report, uint32 Origin, FStringView Verb, const FString& Path, FStringView Reason)
+{
+	log::Warning(log::Assets, "The operation '{}' left '{}' as it is: {}.", Verb, ToDisplayText(Path), Reason);
+	Report.bStale = true;
+	Report.Changed.push_back(Path);
+	Report.Whys.push_back(DescribeLeft(Path, Reason));
+	Report.Results[Origin] = AssetStepResult_E::Skipped;
+	++Report.StepsSkipped;
+}
+}
+
+
 /**
  * The steps, then Add, then End. Every step checks what is on disk first, so this is both the first run and the replay.
  */
@@ -1192,6 +1207,59 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 		for (const size_t step : watch.GetBinned())
 		{
 			Report.Binned.push_back(steps[step].Path);
+		}
+	};
+	// It is not left as it was after all.
+	const auto forgetLeft = [&Report] (const FString& Path)
+	{
+		for (size_t at = std::min(Report.Changed.size(), Report.Whys.size()); at-- > 0u;)
+		{
+			if (Report.Changed[at] == Path)
+			{
+				Report.Changed.erase(Report.Changed.begin() + at);
+				Report.Whys.erase(Report.Whys.begin() + at);
+			}
+		}
+	};
+	const auto matchMetas = [&]
+	{
+		watch.MatchMetas(Plan.Done, false);
+		Plan.Done.resize(count, false);   // a first run has none
+		for (const size_t step : watch.GetJoined())
+		{
+			if (!watch.IsDone(step))
+			{
+				continue;   // at its old place, where the asset has stayed
+			}
+			Report.Results[Plan.Steps[step].Origin] = AssetStepResult_E::Ran;
+			Report.bChangedDisk = true;
+			forgetLeft(steps[step].Path);
+			forgetLeft(steps[step].ToPath);
+		}
+		for (const MatchedMeta_D& meta : watch.GetMatched())
+		{
+			if (meta.bBinned || steps[meta.Step].Kind == EAssetOpStep::Trash)
+			{
+				Report.Results[Plan.Steps[meta.Step].Origin] = AssetStepResult_E::Skipped;   // it is not as the step left it
+			}
+			if (meta.bBinned)
+			{
+				Report.LoneMetas.push_back(meta.Path);
+				continue;
+			}
+			// A copy stays skipped: whoever takes this back leaves the file as it is, and its meta with it.
+			for (size_t step = 0u; step < count; ++step)
+			{
+				const bool bMoved = steps[step].Kind == EAssetOpStep::Move && steps[step].ToPath == meta.Path;
+				if (bMoved || (step == meta.Step && steps[step].Kind == EAssetOpStep::WriteFile))
+				{
+					Report.Results[Plan.Steps[step].Origin] = AssetStepResult_E::Ran;
+					Report.bChangedDisk = true;
+					Plan.Done[step] = true;
+					forgetLeft(steps[step].Path);
+					forgetLeft(steps[step].ToPath);
+				}
+			}
 		}
 	};
 	FString why = bReplay && !Plan.bLooked ? watch.PutBackOfEarlierRun(Plan.Done) : FString();
@@ -1273,6 +1341,10 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 				Plan.bLooked = watch.Finish();
 				return Plan.bLooked ? result : stopForVcs();
 			}
+			if (watch.WasDisturbed() && !Report.bChangedDisk && !Report.bLeftUnfinished)
+			{
+				matchMetas();   // what had moved is at its old place again, but for what a command has taken
+			}
 			return result;
 		}
 		if (!bMovesOrTrashes && done != AssetStepResult_E::Skipped)
@@ -1312,8 +1384,35 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 	{
 		watch.RemoveMadeFolders();
 	}
+	const bool bDisturbed = bReplay || watch.WasDisturbed();
+	if (bDisturbed)
+	{
+		// What a deletion could not know at its last look.
+		for (size_t step = 0u; step < count; ++step)
+		{
+			if (steps[step].Kind != EAssetOpStep::Trash
+				|| Report.Results[Plan.Steps[step].Origin] == AssetStepResult_E::Skipped)
+			{
+				continue;
+			}
+			if (std::ranges::binary_search(watch.GetPutAway(), step))
+			{
+				Skip(
+					Report, Plan.Steps[step].Origin, Plan.Entry.Op.Verb, steps[step].Path,
+					FString::Format(
+						"{}'s stash has it, and it comes back with that", Plan.Steps[step].Provider->GetName()));
+			}
+			else if (Exists(Plan.Steps[step].From))
+			{
+				Skip(
+					Report, Plan.Steps[step].Origin, Plan.Entry.Op.Verb, steps[step].Path,
+					"it is there again after it was deleted");
+			}
+		}
+		matchMetas();
+	}
 	// Where nobody has come between, what the op kept is where its steps have brought it.
-	if ((bReplay || Report.bStale || watch.WasDisturbed()) && !NoteWhatIsLeft(watch, Plan.Done, false, Report, &error))
+	if ((bDisturbed || Report.bStale) && !NoteWhatIsLeft(watch, Plan.Done, false, Report, &error))
 	{
 		return Failure(std::move(error));
 	}
@@ -1478,6 +1577,11 @@ FString CAssetWriter::PutBackAtEnd (const SOpJournalContents& Contents, SAssetWr
 	// What was looked for was all there or with the VCS, and what is missing since somebody has taken away.
 	FString why = watch.PutBackAtEnd(Contents.Done, Contents.bLooked);
 	why = why.IsEmpty() ? watch.PutBackUntrashed(Contents.Done, true) : std::move(why);
+	if (why.IsEmpty())
+	{
+		watch.MatchMetas(Contents.Done, true);
+		watch.CountApart();
+	}
 	if (FString error; why.IsEmpty() && !NoteWhatIsLeft(watch, Contents.Done, false, OutReport, &error))
 	{
 		why = std::move(error);
@@ -1487,8 +1591,17 @@ FString CAssetWriter::PutBackAtEnd (const SOpJournalContents& Contents, SAssetWr
 	OutReport.Joined = ListFiles(op, watch, watch.GetJoined());
 	OutReport.WaitedMs = watch.GetWaitedMs();
 	OutReport.PutBack = ListFiles(op, watch, watch.GetPutBack());
+	for (const MatchedMeta_D& meta : watch.GetMatched())
+	{
+		(meta.bBinned ? OutReport.LoneMetas : OutReport.PutBack).push_back(meta.Path);
+	}
 	OutReport.PutAway = ListFiles(op, watch, watch.GetPutAway());
 	OutReport.Gone = ListFiles(op, watch, watch.GetGone());
+	std::erase_if(
+		OutReport.PutBack,
+		[&OutReport] (const FString& File) { return std::ranges::contains(OutReport.LoneMetas, File); });
+	std::erase_if(
+		OutReport.Gone, [&OutReport] (const FString& File) { return std::ranges::contains(OutReport.PutBack, File); });
 	return why;
 }
 
@@ -1586,28 +1699,16 @@ void CAssetWriter::CountRest (const SAssetOp& Op, SAssetWriteReport& OutReport) 
 			rest.AtBoth += bThere && bAtOldPlace ? 1u : 0u;
 			rest.NotMoved += !bThere || (bCaseOnly && bLeft) ? 1u : 0u;
 		}
-		else if (bLeft && !(step.Kind == EAssetOpStep::WriteFile && HoldsBytes(path, step.Bytes)))
+		else if (bLeft
+			&& !(
+				step.Kind == EAssetOpStep::WriteFile
+					? HoldsBytes(path, step.Bytes)
+					: HashFileStable(path) == step.Hash))
 		{
 			++rest.NotWritten;
 		}
 	}
 }
-
-
-namespace
-{
-// A step left as it is: said, reported, and never added to a VCS.
-void Skip (SAssetWriteReport& Report, uint32 Origin, FStringView Verb, const FString& Path, FStringView Reason)
-{
-	log::Warning(log::Assets, "The operation '{}' left '{}' as it is: {}.", Verb, ToDisplayText(Path), Reason);
-	Report.bStale = true;
-	Report.Changed.push_back(Path);
-	Report.Whys.push_back(DescribeLeft(Path, Reason));
-	Report.Results[Origin] = AssetStepResult_E::Skipped;
-	++Report.StepsSkipped;
-}
-}
-
 
 // On a replay that finds a file at both ends of the Move Index: whether the one at its target is the op's, moved and perhaps
 // written by a later step already, and the other one is not.

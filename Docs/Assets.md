@@ -3634,8 +3634,7 @@ a crash the next start finishes the operation; each step can run twice without h
   A file that is gone, or that somebody has changed, is left as it is and named. "Abandon"
   ends the operation where it stands: it puts back files that got lost on the way, writes nothing else and lists the steps
   that were not done. A file that has no place to go back to is named with the reason and with its second name, and the
-  operation goes on waiting. An asset at the one place whose `.meta` is at the other one gets it back beside it, unless another
-  file is there. What is in a stash cannot be joined: "After "git stash pop", 2 assets will stand apart from their .meta"
+  operation goes on waiting. What is in a stash cannot be joined: "After "git stash pop", 2 assets will stand apart from their .meta"
   says how many that will be, and whoever takes the files out first and abandons then has none.
   Afterwards the line of the commands names the operation, and says in numbers what is not as it
   wanted it: "Finished: Import 200 files into Bulk. 3 files are missing.", "Ended: Rename Rock to RockX (400 files). 2 files
@@ -3645,6 +3644,12 @@ a crash the next start finishes the operation; each step can run twice without h
   that root until that engine has finished it. A journal that is damaged in the middle (whole records behind one that
   does not read) stops the writing too: look at the files, then abandon the operation. Nobody can list what it had not
   done.
+- **An asset and its `.meta` at the end.** However an operation ends that was interrupted or that something came between, it
+  looks at each of its assets once more. A `.meta` goes to where its asset is: from the other place of the move, or as the
+  operation had written or kept it. When the asset is at neither place, or whole at the other one, a `.meta` that the operation
+  had written, moved or put back goes to the Recycle Bin, and "Details" name it: "3 .meta files are in the Recycle Bin, because
+  their files are gone". A `.meta` that you have saved since stays, a file that you have made where a moved one had been does
+  not get its `.meta`, and where the stash has the one half nothing is done to the other.
 - **Finished later.** A file that somebody saved or put there in the meantime stays as it is, and the outcome names it
   with the reason. When the meta that was to take an identity over is one of them, the file whose identity it is stays
   too, in a redo as well. An operation that was refused with nothing done is never run later.

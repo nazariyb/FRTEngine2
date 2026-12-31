@@ -63,8 +63,8 @@ struct VcsStop_D
 [[nodiscard]] FRT_CORE_API FStringView GetStashAdvice (FStringView Why);
 // "3 files were left as they are".
 [[nodiscard]] FRT_CORE_API FString DescribeLeftFiles (size_t Files);
-// What a person has to know of the files of an op that is over, in one line: how many were left as they are, and how many
-// are nowhere but in an undo folder, and where that is. Empty: nothing.
+// What a person has to know of the files of an op that is over, in one line: how many were left as they are, how many are nowhere
+// but in an undo folder, and where that is, and how many metas went with their files. Empty: nothing.
 [[nodiscard]] FRT_CORE_API FString DescribeLeft (const SAssetWriteReport& Report);
 
 
