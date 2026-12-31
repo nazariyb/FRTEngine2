@@ -105,6 +105,9 @@
  * one that fails for any other reason goes back, as ever.
  * Later, files are put back only when a person asks: by RollForward, which then goes on, and by Abandon, and not where the op
  * had looked for its files when it stopped, since what is gone then a person has taken away. No start and no other op does it.
+ * A file that the op was to trash is another matter: gone or not, it goes to the Recycle Bin. So whoever goes on with the op
+ * puts it back first, from the op's undo folder, where a command has taken it before its turn came (OpWatch.h), and Abandon does
+ * so too. When another file is at its place by then, that one stays, and the one of the undo folder goes to the Bin.
  *
  * Edit [31]'s TakeOwnership(Root) (the Owner.lock, then RollForward, shared by CEngine and AssetTool) is F4's, which wires
  * the hosts; since Run settles the journal itself, it is what lets a host finish an op at start-up rather than at its
@@ -117,6 +120,7 @@ class CNoneVcsProvider;
 class OwnPaths_T;
 
 
+class OpWatch_T;
 struct WatchedStep_D;
 
 
@@ -189,6 +193,9 @@ struct SAssetWriteReport
 	std::vector<FString> PutBack;
 	std::vector<FString> PutAway;
 	std::vector<FString> Gone;
+	// Of RollForward, FinishByItself and Abandon: the files that the op was to trash and at whose place another one was by then.
+	// That one stays, and what the op had found there is in the Recycle Bin.
+	std::vector<FString> Binned;
 	AssetOpRest_D Rest;   // of RollForward and Abandon, once the op is over
 	// Why the op that the log holds is not finished: this one (bLeftUnfinished), or, where Run was given another, the earlier
 	// one that it was to finish first. In its own words, without the name of either.
@@ -250,9 +257,9 @@ public:
 	/**
 	 * Ends the op that the log holds unfinished where it stands: the log is emptied, no step is run or undone, and the temporary
 	 * file of a copy that was not finished goes. For an op that nothing can finish (a refused provider, a file that somebody
-	 * keeps open), when a person says so. Its undo folder may go afterwards, so a file that the op had moved or made, and that
-	 * is nowhere any more, is put back first where the op had it, once the VCS is at rest: not one that is gone since the op had
-	 * looked for all of them, and never over another file. OutReport names those that came back (PutBack), and those that are
+	 * keeps open), when a person says so. Its undo folder may go afterwards, so a file that the op had moved or made, or was to
+	 * trash, and that is nowhere any more, is put back first where the op had it, once the VCS is at rest: not one that is gone
+	 * since the op had looked for all of them, and never over another file. OutReport names those that came back (PutBack), and those that are
 	 * missing and stay so (PutAway, Gone). OutLeft is that op, and OutReport.Results say of each step whether the disk is as it
 	 * leaves it (AlreadySo) or not (NotRun). A log that is damaged in the middle (SOpJournalContents) is emptied too: OutLeft
 	 * has no Id then, and nobody can say what was left. False without the writer lock, when the log cannot be read or emptied,
@@ -352,6 +359,9 @@ private:
 	// Of an unfinished op that is not gone on with: puts back what it had moved and the VCS took away without having it. Done:
 	// as the log has it, by step. Not empty: why a file of it is still gone.
 	[[nodiscard]] FString PutBackAtEnd (const SOpJournalContents& Contents, SAssetWriteReport& OutReport) const;
+	// Before the log forgets an op that a crash had interrupted: says in the undo folders that it needed which files are nowhere
+	// else, so that whoever empties them leaves those (NoteOnlyCopies). Done: as the log has it.
+	[[nodiscard]] bool NoteWhatIsLeft (OpWatch_T& Watch, const std::vector<bool>& Done, FString* OutError) const;
 	[[nodiscard]] SVcsResult ExecuteMovesOrTrashes (
 		SPlan& Plan,
 		size_t Begin,

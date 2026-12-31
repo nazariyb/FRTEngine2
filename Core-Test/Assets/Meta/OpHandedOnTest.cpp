@@ -1,0 +1,618 @@
+// What an operation that was interrupted, retried or abandoned throws away: nothing that a person had (OpUndo.h). First one
+// order of events a test, then all of them: whatever git does to the tree between the end of a process and the word of a
+// person, each file's bytes are somewhere at the end, and each asset has its meta.
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <span>
+#include <system_error>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include "AssetWriterTestUtils.h"
+#include "FileCommandsTestUtils.h"
+#include "TestCommon.h"
+
+#include "Assets/Meta/AssetCommands.h"
+#include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/OpJournal.h"
+#include "Assets/Meta/OpUndo.h"
+#include "Assets/Meta/ProblemList.h"
+#include "Assets/Vcs/NoneVcsProvider.h"
+#include "Containers/String.h"
+#include "Platform/FileMove.h"
+#include "Platform/FileSystem.h"
+
+using namespace frt;
+using namespace frt::assets;
+using frt::test::meta::CopyStep;
+using frt::test::meta::CWriterTree;
+using frt::test::meta::FileStep;
+using frt::test::meta::HashOf;
+using frt::test::meta::MakeOp;
+using frt::test::meta::PathStep;
+using frt::test::meta::RewriteStep;
+using frt::test::meta::WriteStep;
+
+
+namespace
+{
+constexpr uint32 kAssets = 2u;
+constexpr FStringLiteral kAlias = "; колишня назва";   // what a rename adds to a meta
+
+// The path of each file below Root, and what it holds.
+std::map<std::filesystem::path, FString> ReadAll (const std::filesystem::path& Root)
+{
+	std::map<std::filesystem::path, FString> files;
+	std::error_code ec;
+	for (const auto& entry : std::filesystem::recursive_directory_iterator(Root, ec))
+	{
+		if (!entry.is_directory(ec))
+		{
+			files.emplace(entry.path(), platform::ReadFileText(entry.path()).value_or(FString()));
+		}
+	}
+	return files;
+}
+
+
+/**
+ * The files of a folder in a repository of git's, as far as an operation meets it: what the last commit has, and what a stash
+ * has. A test runs the commands, always between two processes of the writer. Nothing goes to the Recycle Bin: a folder of the
+ * test's own stands in for it.
+ */
+class Repository_T final : public IVcsProvider
+{
+public:
+	virtual bool Detect (const FString&) override { return true; }
+	virtual bool IsBusy () const override { return false; }
+	virtual SVcsResult CheckOut (std::span<const FString>) override { return {}; }
+	virtual SVcsResult Add (std::span<const FString>) override { return {}; }
+	virtual SVcsResult GetCommittedFacts (std::span<const FString>, std::vector<bool>&) override { return {}; }
+	virtual SVcsResult GetStaged (std::vector<FString>&) override { return {}; }
+	virtual FStringView GetName () const override { return "Git"; }
+
+	virtual SVcsResult StatusOf (std::span<const FString> Files, std::vector<SVcsStatus>& Out) override
+	{
+		Out.clear();
+		for (const FString& file : Files)
+		{
+			const auto committed = Committed.find(file.ToPath());
+			const bool bAsCommitted = committed != Committed.end() && ReadText(committed->first) == committed->second;
+			Out.push_back({
+				committed == Committed.end() ? EVcsState::Untracked
+					: bAsCommitted ? EVcsState::Clean
+					: EVcsState::Modified
+			});
+		}
+		return {};
+	}
+
+	virtual SVcsResult Move (std::span<const SVcsMove> Moves) override { return Plain.Move(Moves); }
+
+	virtual SVcsResult MoveWatched (std::span<const SVcsMove> Moves, VcsWatch_I& Watch) override
+	{
+		return Plain.MoveWatched(Moves, Watch);
+	}
+
+	virtual SVcsResult Delete (std::span<const FString> Files) override
+	{
+		for (const FString& file : Files)
+		{
+			if (bBinRefuses)
+			{
+				return { EVcsError::Failed, FString::Format("the test's bin does not take '{}'", file) };
+			}
+			const std::filesystem::path place = Bin / FString::Format("{}", Binned++).ToPath();
+			if (platform::Stat(file.ToPath()).has_value() && !platform::MoveFileNoReplace(file.ToPath(), place))
+			{
+				return { EVcsError::Failed, "it cannot be moved" };
+			}
+		}
+		return {};
+	}
+
+	virtual VcsLook_D Look () const override { return { VcsActivity_E::Quiet, Stamp, 3'600'000u }; }
+
+	virtual SVcsResult FindPutAway (
+		std::span<const VcsMissing_D> Files,
+		std::chrono::system_clock::time_point,
+		std::vector<bool>& Out,
+		const std::function<bool()>&) override
+	{
+		Out.clear();
+		for (const VcsMissing_D& file : Files)
+		{
+			const auto stashed = Stash.find(file.File.ToPath());
+			Out.push_back(
+				stashed != Stash.end()
+				&& (file.LastName.IsEmpty() || ReadText(file.LastName.ToPath()) == stashed->second));
+		}
+		return {};
+	}
+
+	// ---- Commands ----
+
+	void Commit ()
+	{
+		Committed = ReadAll(Root);
+		++Stamp;
+	}
+
+	void Clean ()
+	{
+		for (const auto& [path, text] : ReadAll(Root))
+		{
+			if (!Committed.contains(path))
+			{
+				EXPECT_TRUE(platform::RemoveFile(path));
+			}
+		}
+		RemoveEmptyFolders();
+		++Stamp;
+	}
+
+	void Reset ()
+	{
+		for (const auto& [path, text] : Committed)
+		{
+			EXPECT_TRUE(platform::MakeFolder(path.parent_path()));
+			platform::RemoveFile(path);
+			EXPECT_TRUE(platform::WriteFileText(path, text));
+		}
+		++Stamp;
+	}
+
+	void StashAll ()
+	{
+		const std::map<std::filesystem::path, FString> tree = ReadAll(Root);
+		for (const auto& [path, text] : tree)
+		{
+			const auto committed = Committed.find(path);
+			if (committed == Committed.end() || committed->second != text)
+			{
+				Stash.emplace(path, text);
+			}
+		}
+		for (const auto& [path, text] : Committed)
+		{
+			if (!tree.contains(path))
+			{
+				StashedDeletions.insert(path);
+			}
+		}
+		Reset();
+		Clean();
+	}
+
+	[[nodiscard]] bool HasStash () const { return !Stash.empty() || !StashedDeletions.empty(); }
+
+	// False with nothing changed, as git does it: a file is in the way.
+	[[nodiscard]] bool Pop ()
+	{
+		for (const auto& [path, text] : Stash)
+		{
+			const auto committed = Committed.find(path);
+			const bool bAsCommitted = committed != Committed.end() && ReadText(path) == committed->second;
+			if (platform::Stat(path).has_value() && !bAsCommitted)
+			{
+				return false;
+			}
+		}
+		for (const auto& [path, text] : Stash)
+		{
+			EXPECT_TRUE(platform::MakeFolder(path.parent_path()));
+			platform::RemoveFile(path);
+			EXPECT_TRUE(platform::WriteFileText(path, text));
+		}
+		for (const std::filesystem::path& path : StashedDeletions)
+		{
+			platform::RemoveFile(path);
+		}
+		RemoveEmptyFolders();
+		Stash.clear();
+		StashedDeletions.clear();
+		++Stamp;
+		return true;
+	}
+
+	void Forget ()
+	{
+		Committed.clear();
+		Stash.clear();
+		StashedDeletions.clear();
+		bBinRefuses = false;
+	}
+
+	[[nodiscard]] static FString ReadText (const std::filesystem::path& Path)
+	{
+		return platform::ReadFileText(Path).value_or(FString());
+	}
+
+	std::filesystem::path Root;   // of the files
+	std::filesystem::path Bin;
+	std::map<std::filesystem::path, FString> Committed;
+	std::map<std::filesystem::path, FString> Stash;
+	std::set<std::filesystem::path> StashedDeletions;
+	bool bBinRefuses = false;
+
+private:
+	void RemoveEmptyFolders () const
+	{
+		std::vector<std::filesystem::path> folders;
+		std::error_code ec;
+		for (const auto& entry : std::filesystem::recursive_directory_iterator(Root, ec))
+		{
+			if (entry.is_directory(ec))
+			{
+				folders.push_back(entry.path());
+			}
+		}
+		for (size_t index = folders.size(); index-- > 0u;)
+		{
+			(void)platform::RemoveEmptyFolder(folders[index]);
+		}
+	}
+
+	CNoneVcsProvider Plain;
+	uint64 Stamp = 1u;
+	uint32 Binned = 0u;
+};
+
+
+// kAssets pictures with their metas in /Project/Rock, a writer over the repository, and the ways in which an operation of it
+// ends.
+class OpHandedOnTest_T : public ::testing::Test
+{
+protected:
+	virtual void SetUp () override
+	{
+		// The names of the parameterised ones have a '/' in them.
+		static uint32 gCount = 0u;
+		Tree = std::make_unique<CWriterTree>(FString::Format("Передане {}", ++gCount));
+		Git.Root = Tree->Tree.ProjectContent();
+		Git.Bin = Tree->Tree.Root / "Кошик";
+		ASSERT_TRUE(platform::MakeFolder(Git.Bin));
+		SetBack();
+	}
+
+	// Nothing but the files as they are before the operation, and a new process.
+	void SetBack ()
+	{
+		Tree->Writer.reset();
+		for (const std::filesystem::path& folder : { Git.Root, Git.Bin, Tree->Tree.ProjectDir() / "Local" })
+		{
+			FString error;
+			ASSERT_TRUE(platform::RemoveTree(folder, &error)) << error.CStr();
+		}
+		ASSERT_TRUE(platform::MakeFolder(Git.Root) && platform::MakeFolder(Git.Bin));
+		ASSERT_TRUE(platform::MakeFolder(Tree->Abs("/Project/Rock")));
+		Git.Forget();
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			Tree->Write(GetFile("Rock", asset), GetPicture(asset));
+			Tree->Write(GetMeta("Rock", asset), GetSettings(asset));
+		}
+		Restart();
+	}
+
+	void Restart () { Tree->Writer = Tree->MakeWriter(true, &Git); }
+
+	[[nodiscard]] static FString GetFile (FStringView Folder, uint32 Asset)
+	{
+		return FString::Format("/Project/{}/{}.png", Folder, Asset);
+	}
+
+	[[nodiscard]] static FString GetMeta (FStringView Folder, uint32 Asset) { return GetFile(Folder, Asset) + ".meta"; }
+	[[nodiscard]] static FString GetPicture (uint32 Asset) { return FString::Format("картинка {}", Asset); }
+	[[nodiscard]] static FString GetSettings (uint32 Asset) { return FString::Format("guid: {}; мітка", Asset); }
+	[[nodiscard]] static FString GetOldPicture (uint32 Asset) { return FString::Format("старша {}", Asset); }
+	[[nodiscard]] static FString GetOldSettings (uint32 Asset) { return FString::Format("guid: {}", Asset); }
+
+	[[nodiscard]] static SAssetOp MakeDeletion ()
+	{
+		std::vector<SAssetOpStep> steps;
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			steps.push_back(FileStep(EAssetOpStep::Trash, GetFile("Rock", asset), GetPicture(asset)));
+			steps.push_back(FileStep(EAssetOpStep::Trash, GetMeta("Rock", asset), GetSettings(asset)));
+		}
+		steps.push_back(PathStep(EAssetOpStep::RemoveEmptyFolder, "/Project/Rock"));
+		return MakeOp(std::move(steps));
+	}
+
+	// Into /Project/RockX; the metas remember the old path.
+	[[nodiscard]] static SAssetOp MakeRename ()
+	{
+		std::vector<SAssetOpStep> steps { PathStep(EAssetOpStep::MakeFolder, "/Project/RockX") };
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			steps.push_back(
+				FileStep(EAssetOpStep::Move, GetFile("Rock", asset), GetPicture(asset), GetFile("RockX", asset)));
+			steps.push_back(
+				FileStep(EAssetOpStep::Move, GetMeta("Rock", asset), GetSettings(asset), GetMeta("RockX", asset)));
+		}
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			steps.push_back(RewriteStep(
+				GetMeta("RockX", asset), FString::Format("{}{}", GetSettings(asset), FStringView(kAlias)),
+				GetSettings(asset)));
+		}
+		steps.push_back(PathStep(EAssetOpStep::RemoveEmptyFolder, "/Project/Rock"));
+		return MakeOp(std::move(steps));
+	}
+
+	// Into /Project/RockX as well, whose metas have an identity of their own.
+	[[nodiscard]] static SAssetOp MakeDuplicates ()
+	{
+		std::vector<SAssetOpStep> steps { PathStep(EAssetOpStep::MakeFolder, "/Project/RockX") };
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			steps.push_back(CopyStep(GetFile("Rock", asset), GetFile("RockX", asset), GetPicture(asset)));
+			steps.push_back(WriteStep(GetMeta("RockX", asset), FString::Format("guid: нова {}", asset)));
+		}
+		return MakeOp(std::move(steps));
+	}
+
+	[[nodiscard]] std::filesystem::path GetFolder (const SAssetOp& Op) const
+	{
+		return GetUndoFolder(Tree->Tree.ProjectDir(), Op.Id);
+	}
+
+	// The process of Op ends before its step Step, counted as the journal has them.
+	void EndBefore (const SAssetOp& Op, uint32 Step)
+	{
+		FString why;
+		ASSERT_TRUE(KeepForUndo(Op, Tree->Mounts, GetFolder(Op), why)) << why.CStr();
+		Tree->Writer->SetStopAfterStepForTest(Step);
+		SAssetWriteReport report;
+		(void)Tree->Writer->Run(Op, report);
+		Restart();
+	}
+
+	// Op as a whole, and the operation that takes it back.
+	[[nodiscard]] SAssetOp RunAndInvert (const SAssetOp& Op)
+	{
+		FString why;
+		EXPECT_TRUE(KeepForUndo(Op, Tree->Mounts, GetFolder(Op), why)) << why.CStr();
+		const SAssetCommandResult ran = RunAssetOp(*Tree->Writer, Op, true);
+		EXPECT_TRUE(ran.IsOk());
+		std::optional<SAssetOp> inverse = MakeInverseOp(Op, ran.Report, GetFolder(Op), why);
+		EXPECT_TRUE(inverse.has_value()) << why.CStr();
+		return std::move(inverse).value_or(SAssetOp());
+	}
+
+	// As the editor does it: what the journal holds, then the folders that nobody needs any more. False: a person is asked.
+	bool Start ()
+	{
+		Restart();
+		SAssetWriteReport started;
+		const bool bOver = Tree->Writer->FinishByItself(started, &Error);
+		EmptyUndoFolders(Tree->Tree.ProjectDir(), Tree->Writer->GetUnfinished());
+		return bOver;
+	}
+
+	bool Retry () { return Tree->Writer->RollForward(Report, &Error); }
+
+	bool Abandon ()
+	{
+		SOpJournalEntry left;
+		return Tree->Writer->Abandon(left, Report, &Error);
+	}
+
+	// Of whoever has nothing to go on with.
+	void CloseEditor () const { EmptyUndoFolders(Tree->Tree.ProjectDir(), Tree->Writer->GetUnfinished()); }
+
+	// Every text that is in the tree, a commit, a stash, the Bin or a folder that is kept for an undo.
+	[[nodiscard]] std::vector<FString> FindTexts () const
+	{
+		std::vector<FString> texts;
+		for (const std::map<std::filesystem::path, FString>& files : {
+			ReadAll(Git.Root), ReadAll(Git.Bin), Git.Committed, Git.Stash,
+			ReadAll(Tree->Tree.ProjectDir() / "Local/Assets/Undo")
+		})
+		{
+			for (const auto& [path, text] : files)
+			{
+				texts.push_back(text);
+			}
+		}
+		return texts;
+	}
+
+	[[nodiscard]] bool IsInBin (FStringView Text) const
+	{
+		return std::ranges::any_of(ReadAll(Git.Bin), [&] (const auto& File) { return File.second == Text; });
+	}
+
+	// How many files of /Project/<Folder> hold what they held before the operation.
+	[[nodiscard]] uint32 CountAsBefore (FStringView Folder) const
+	{
+		uint32 count = 0u;
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			count += Tree->Read(GetFile(Folder, asset)) == GetPicture(asset) ? 1u : 0u;
+			count += Tree->Read(GetMeta(Folder, asset)) == GetSettings(asset) ? 1u : 0u;
+		}
+		return count;
+	}
+
+	[[nodiscard]] uint32 CountInBin () const
+	{
+		uint32 count = 0u;
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			count += IsInBin(GetPicture(asset)) ? 1u : 0u;
+			count += IsInBin(GetSettings(asset)) ? 1u : 0u;
+		}
+		return count;
+	}
+
+	std::unique_ptr<CWriterTree> Tree;
+	Repository_T Git;
+	SAssetWriteReport Report;
+	FString Error;
+};
+
+
+enum class Way_E : uint8
+{
+	Start,
+	Retry,
+	Abandon
+};
+}
+
+
+// ---- A deletion ----
+
+// Nobody has committed the files: `git clean -fd` takes those that the deletion had not come to.
+TEST_F(OpHandedOnTest_T, WhatACleanTakesFromAnInterruptedDeletionGoesToTheBinToo)
+{
+	for (const Way_E way : { Way_E::Start, Way_E::Retry })
+	{
+		for (const uint32 step : { 0u, 1u, 2u })
+		{
+			SCOPED_TRACE(FString::Format("way {}, step {}", static_cast<int>(way), step).CStr());
+			SetBack();
+			EndBefore(MakeDeletion(), step);
+			Git.Clean();
+			EXPECT_EQ(CountInBin(), step);
+			EXPECT_TRUE(way == Way_E::Start ? Start() : Retry()) << Error.CStr();
+			EXPECT_EQ(CountInBin(), 2u * kAssets) << "a person can take them out of the Bin";
+			EXPECT_TRUE(ReadAll(Git.Root).empty());
+			EXPECT_FALSE(platform::Stat(Tree->Abs("/Project/Rock")).has_value());
+			CloseEditor();
+			EXPECT_EQ(CountInBin(), 2u * kAssets);
+			EXPECT_TRUE(ReadAll(Tree->Tree.ProjectDir() / "Local/Assets/Undo").empty()) << "all of it was handed on";
+		}
+	}
+}
+
+TEST_F(OpHandedOnTest_T, WhoAbandonsADeletionGetsBackWhatACleanTook)
+{
+	for (const uint32 step : { 0u, 1u, 2u })
+	{
+		SCOPED_TRACE(step);
+		SetBack();
+		EndBefore(MakeDeletion(), step);
+		Git.Clean();
+		EXPECT_TRUE(Abandon()) << Error.CStr();
+		EXPECT_EQ(CountAsBefore("Rock"), 2u * kAssets - step);
+		EXPECT_EQ(Report.PutBack.size(), 2u * kAssets - step);
+		EXPECT_EQ(CountInBin(), step);
+		CloseEditor();
+		EXPECT_TRUE(ReadAll(Tree->Tree.ProjectDir() / "Local/Assets/Undo").empty());
+	}
+}
+
+TEST_F(OpHandedOnTest_T, WhatTheBinRefusesStaysAtItsPlaceAndIsNamed)
+{
+	EndBefore(MakeDeletion(), 1u);
+	Git.Clean();
+	Git.bBinRefuses = true;
+	EXPECT_FALSE(Retry());
+	EXPECT_NE(Error.Find("/Project/Rock/0.png.meta"), FStringView::NotFound) << Error.CStr();
+	EXPECT_EQ(CountAsBefore("Rock"), 2u * kAssets - 1u);
+	EXPECT_TRUE(Tree->Writer->GetUnfinished().has_value());
+	Git.bBinRefuses = false;
+	EXPECT_TRUE(Retry()) << Error.CStr();
+	EXPECT_EQ(CountInBin(), 2u * kAssets);
+}
+
+// A stash that has them gives them back after the operation, so nobody goes on before they are out of it.
+TEST_F(OpHandedOnTest_T, ADeletionWaitsForTheStashThatHasItsFiles)
+{
+	for (const Way_E way : { Way_E::Start, Way_E::Retry })
+	{
+		SCOPED_TRACE(static_cast<int>(way));
+		SetBack();
+		EndBefore(MakeDeletion(), 1u);
+		Git.StashAll();
+		EXPECT_FALSE(way == Way_E::Start ? Start() : Retry());
+		EXPECT_NE(Error.Find("in Git's stash"), FStringView::NotFound) << Error.CStr();
+		EXPECT_EQ(CountInBin(), 1u);
+		if (way == Way_E::Retry)
+		{
+			EXPECT_EQ(Error, "3 of 4 files are in Git's stash: take them out first (git stash pop), then retry");
+		}
+		ASSERT_TRUE(Git.Pop());
+		EXPECT_TRUE(Retry()) << Error.CStr();
+		EXPECT_EQ(CountInBin(), 2u * kAssets);
+	}
+	SetBack();
+	EndBefore(MakeDeletion(), 1u);
+	Git.StashAll();
+	EXPECT_TRUE(Abandon()) << Error.CStr();
+	EXPECT_EQ(Report.PutAway.size(), 3u);
+	EXPECT_TRUE(Report.PutBack.empty());
+	EXPECT_TRUE(Git.Pop());
+	EXPECT_EQ(CountAsBefore("Rock"), 3u);
+}
+
+// ---- The rule ----
+
+// Somebody has written another text over the file before the operation could: it is left as it is, and what the file held when
+// the operation began is in its undo folder alone.
+TEST_F(OpHandedOnTest_T, AnUndoFolderWithTheOnlyCopyOfAFileStays)
+{
+	for (const Way_E way : { Way_E::Start, Way_E::Retry, Way_E::Abandon })
+	{
+		SCOPED_TRACE(static_cast<int>(way));
+		SetBack();
+		const SAssetOp op = MakeOp({
+			WriteStep("/Project/n.txt", "нове"),
+			RewriteStep(GetMeta("Rock", 0u), "guid: 0; інша", GetSettings(0u)),
+		});
+		EndBefore(op, 0u);
+		platform::RemoveFile(Tree->Abs(GetMeta("Rock", 0u)));
+		Tree->Write(GetMeta("Rock", 0u), "guid: 0; чужа");
+		EXPECT_TRUE(way == Way_E::Start ? Start() : way == Way_E::Retry ? Retry() : Abandon()) << Error.CStr();
+		EXPECT_EQ(Tree->Read(GetMeta("Rock", 0u)), "guid: 0; чужа");
+		CloseEditor();
+		(void)Start();
+		CloseEditor();
+		EXPECT_EQ(Repository_T::ReadText(GetFolder(op) / "1"), GetSettings(0u));
+
+		// Once the bytes are where they were, nothing keeps the folder.
+		platform::RemoveFile(Tree->Abs(GetMeta("Rock", 0u)));
+		Tree->Write(GetMeta("Rock", 0u), GetSettings(0u));
+		CloseEditor();
+		EXPECT_FALSE(platform::Stat(GetFolder(op)).has_value());
+	}
+}
+
+// One that ended in order has done what it was asked to, and goes with the editor as ever.
+TEST_F(OpHandedOnTest_T, TheUndoFolderOfAnOperationThatEndedGoesWithTheEditor)
+{
+	for (const bool bRename : { true, false })
+	{
+		SetBack();
+		const SAssetOp op = bRename ? MakeRename() : MakeDeletion();
+		FString why;
+		ASSERT_TRUE(KeepForUndo(op, Tree->Mounts, GetFolder(op), why)) << why.CStr();
+		EXPECT_TRUE(RunAssetOp(*Tree->Writer, op, true).IsOk());
+		EXPECT_TRUE(platform::Stat(GetFolder(op)).has_value());
+		CloseEditor();
+		EXPECT_FALSE(platform::Stat(GetFolder(op)).has_value());
+
+		// So has one that a start or a person has brought to its end.
+		for (const bool bStart : { true, false })
+		{
+			SetBack();
+			const SAssetOp next = bRename ? MakeRename() : MakeDeletion();
+			EndBefore(next, 2u);
+			EXPECT_TRUE(bStart ? Start() : Retry()) << Error.CStr();
+			CloseEditor();
+			EXPECT_FALSE(platform::Stat(GetFolder(next)).has_value());
+		}
+	}
+}

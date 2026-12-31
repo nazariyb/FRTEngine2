@@ -1187,6 +1187,14 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 		}
 	};
 	FString why = bReplay && !Plan.bLooked ? watch.PutBackOfEarlierRun(Plan.Done) : FString();
+	if (bReplay && why.IsEmpty() && watch.GetPutAway().empty())
+	{
+		why = watch.PutBackUntrashed(Plan.Done, false);
+		for (const size_t step : watch.GetBinned())
+		{
+			Report.Binned.push_back(steps[step].Path);
+		}
+	}
 	if (const std::vector<size_t>& stashed = watch.GetPutAway(); why.IsEmpty() && !stashed.empty())
 	{
 		// Put away since FinishLogged asked: the steps would go on without them. Named where the earlier run had left them.
@@ -1287,6 +1295,14 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 	AddCreated(Plan, Report);
 
 	FString error;
+	if (bReplay)
+	{
+		watch.RemoveMadeFolders();
+		if (!NoteWhatIsLeft(watch, Plan.Done, &error))
+		{
+			return Failure(std::move(error));
+		}
+	}
 	if (!Journal.End(Plan.Entry.Op.Id, &error))
 	{
 		// Every step is done; the log then holds a finished op or one whose replay changes nothing.
@@ -1423,7 +1439,8 @@ std::vector<WatchedStep_D> CAssetWriter::ListWatched (const SAssetOp& Op) const
 		IVcsProvider* toProvider = nullptr;
 		const bool bResolved = step.Kind == EAssetOpStep::Move
 				? Resolve(step.Path, one.From, one.Provider) && Resolve(step.ToPath, one.To, toProvider)
-			: step.Kind == EAssetOpStep::WriteFile ? Resolve(step.Path, one.From, one.Provider)
+			: step.Kind == EAssetOpStep::WriteFile || step.Kind == EAssetOpStep::Trash
+				? Resolve(step.Path, one.From, one.Provider)
 			: step.Kind == EAssetOpStep::CopyFile ? Resolve(step.ToPath, one.To, one.Provider)
 			: false;
 		one.Provider = bResolved ? one.Provider : nullptr;
@@ -1439,11 +1456,26 @@ FString CAssetWriter::PutBackAtEnd (const SOpJournalContents& Contents, SAssetWr
 	OpWatch_T watch(ListWatched(op), GetUndoFolder(Desc.OwnerRoot, op.Id), Journal.GetPath(), Desc.bEndsWaits);
 	// What was looked for was all there or with the VCS, and what is missing since somebody has taken away.
 	FString why = watch.PutBackAtEnd(Contents.Done, Contents.bLooked);
+	why = why.IsEmpty() ? watch.PutBackUntrashed(Contents.Done, true) : std::move(why);
+	if (FString error; why.IsEmpty() && !NoteWhatIsLeft(watch, Contents.Done, &error))
+	{
+		why = std::move(error);
+	}
+	OutReport.Binned = ListFiles(op, watch, watch.GetBinned());
 	OutReport.WaitedMs = watch.GetWaitedMs();
 	OutReport.PutBack = ListFiles(op, watch, watch.GetPutBack());
 	OutReport.PutAway = ListFiles(op, watch, watch.GetPutAway());
 	OutReport.Gone = ListFiles(op, watch, watch.GetGone());
 	return why;
+}
+
+bool CAssetWriter::NoteWhatIsLeft (OpWatch_T& Watch, const std::vector<bool>& Done, FString* OutError) const
+{
+	return std::ranges::all_of(Watch.FindOnlyCopies(Done), [&] (const auto& Left)
+	{
+		const auto& [folder, files] = Left;
+		return !HasFolder(folder) || NoteOnlyCopies(Desc.OwnerRoot, folder, files, OutError);
+	});
 }
 
 void CAssetWriter::CountRest (const SAssetOp& Op, SAssetWriteReport& OutReport) const
@@ -2707,8 +2739,10 @@ bool CAssetWriter::FinishLogged (
 		OutReport.bAsksPerson = OutReport.bAsksPerson || bStashed;
 		OutReport.WhyUnfinished = result.Message;
 		// The reason that a person had read is an old one now. An op that waited for nobody goes on with the next start.
-		if (bAsked && !bEndedByTest && !OutReport.bStoppedByVcs
-			&& (bStashed || !contents.Held.IsEmpty() || !DescribeUndone(entry.Op, contents.Done).IsEmpty()))
+		// What its VCS has put away, on the other hand, a start has not seen for the last time.
+		if (!bEndedByTest && !OutReport.bStoppedByVcs
+			&& (bStashed
+				|| (bAsked && (!contents.Held.IsEmpty() || !DescribeUndone(entry.Op, contents.Done).IsEmpty()))))
 		{
 			HoldAgain(entry.Op, bStashed ? FString() : result.Message, plan.bLooked, OutReport);
 		}
@@ -2782,7 +2816,8 @@ bool CAssetWriter::Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutRepo
 	{
 		return fail(std::move(why));
 	}
-	if (!Journal.Clear(&error))
+	// Which folder a damaged log speaks of, and which files of it are handed on, nobody can say.
+	if ((contents.bDamaged && !NoteAllOnlyCopies(Desc.OwnerRoot, &error)) || !Journal.Clear(&error))
 	{
 		return fail(std::move(error));
 	}

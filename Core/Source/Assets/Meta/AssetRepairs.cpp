@@ -1364,7 +1364,7 @@ void AddTouched (const SAssetOp& Op, const SAssetWriteReport& Report, TouchedFil
 		}
 		if (!ended.Inverse.has_value())
 		{
-			platform::RemoveTree(folder);   // nothing will copy from it
+			(void)RemoveUndoFolder(Writer.GetOwnerRoot(), folder);   // nothing will copy from it
 		}
 	}
 	return ended;
@@ -1954,8 +1954,16 @@ uint32 GetStartWaitMs () noexcept
 // An interrupted op that a start has finished.
 [[nodiscard]] FString DescribeFinishedOp (const SAssetOp& Op, const SAssetWriteReport& Report)
 {
-	const FString op = DescribeOpAsCommand(Op);
-	return Report.Whys.empty() ? op : FString::Format("{}: {}", op, DescribeLeftFiles(Report.Whys.size()));
+	FString text = DescribeOpAsCommand(Op);
+	if (!Report.Whys.empty())
+	{
+		text.AppendFormat(": {}", DescribeLeftFiles(Report.Whys.size()));
+	}
+	if (!Report.Binned.empty())
+	{
+		text.AppendFormat("{}{}", Report.Whys.empty() ? ": " : ", ", DescribeBinned(Report.Binned.size()));
+	}
+	return text;
 }
 
 void AddFinishedByClaim (const std::filesystem::path& Root, FString What)

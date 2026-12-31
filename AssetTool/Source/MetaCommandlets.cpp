@@ -434,7 +434,12 @@ int32 EndUnfinishedOperation (CCommandletContext& Context, bool bRetry)
 	}
 	if (unfinished.has_value())
 	{
-		platform::RemoveTree(assets::GetUndoFolder(Context.GetMountRoot(), unfinished->Op.Id));   // nobody undoes it
+		// Nobody undoes it.
+		if (FString stays; !assets::RemoveUndoFolder(
+			Context.GetMountRoot(), assets::GetUndoFolder(Context.GetMountRoot(), unfinished->Op.Id), &stays))
+		{
+			Context.Print("  " + stays);
+		}
 	}
 	for (const FString& why : report.Whys)
 	{
@@ -453,6 +458,10 @@ int32 EndUnfinishedOperation (CCommandletContext& Context, bool bRetry)
 				Context.Print(FString::Format("  '{}' {}", unicode::ToDisplayText(file), state));
 			}
 		}
+	}
+	if (!report.Binned.empty())
+	{
+		Context.Print(FString::Format("  {}", assets::DescribeBinned(report.Binned.size())));
 	}
 	const FStringView outcome = bRetry ? "finished" : "abandoned";
 	Context.Print(

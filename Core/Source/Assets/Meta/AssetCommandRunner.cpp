@@ -2449,6 +2449,10 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 					{
 						ticket->Remark += FString::Format(" {}.", DescribePutBack(Outcome.Report.PutBack.size()));
 					}
+					if (!Outcome.Report.Binned.empty())
+					{
+						ticket->Remark += FString::Format(" {}.", DescribeBinned(Outcome.Report.Binned.size()));
+					}
 				}
 				AskForStatus();
 				EndOp(*ticket, Outcome);

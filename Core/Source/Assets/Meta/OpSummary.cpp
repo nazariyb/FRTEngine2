@@ -393,6 +393,13 @@ FString DescribePutBack (size_t Files)
 		: FString::Format("{} files that were gone were put back", Files);
 }
 
+FString DescribeBinned (size_t Files)
+{
+	return Files == 1u
+		? FString("1 file that had changed is in the Recycle Bin as it was before")
+		: FString::Format("{} files that had changed are in the Recycle Bin as they were before", Files);
+}
+
 std::vector<SDiagnostic> ListStoppedOp (const SAssetWriteReport& Report)
 {
 	std::vector<SDiagnostic> problems;

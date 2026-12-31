@@ -6,11 +6,13 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
 #include "CoreTypes.h"
 #include "Assets/Meta/OpJournal.h"
+#include "Assets/Meta/OpUndo.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Containers/StringMap.h"
 #include "Platform/FileSystem.h"
@@ -31,6 +33,10 @@
  * place back from there. It is back when its last bytes are: a VCS that knows the file puts an older state of it at the old
  * place. That one stays, and the file comes to its new place. An asset and its meta have their second names together, before
  * the first of the two moves: an asset that comes back without its meta is another one to all that refer to it.
+ *
+ * A file that the operation was to trash and had not come to is in the undo folder from the beginning (KeepForUndo). Where a
+ * command has taken it, or has put another state of it at its place, it is Untrashed_D: it goes to the Recycle Bin like the
+ * others when the operation goes on, and gets its place back when it ends.
  */
 namespace frt::assets
 {
@@ -87,6 +93,18 @@ private:
 };
 
 
+// A file that a Trash step has not deleted, by the notes of the journal, and that is nowhere but in the undo folder.
+struct Untrashed_D
+{
+	size_t Step = 0u;
+	std::filesystem::path Name;   // of the kept file
+	bool bTaken = false;          // another file is at its place; else none
+};
+
+
+// What the second names of files begin with in an undo folder: the number of the step follows.
+inline constexpr FStringLiteral kSecondPrefix = "second-";
+
 // False as well when one of them cannot be read.
 [[nodiscard]] bool HaveSameBytes (const std::filesystem::path& One, const std::filesystem::path& Other);
 
@@ -128,8 +146,21 @@ public:
 	[[nodiscard]] FString PutBackAtEnd (const std::vector<bool>& Done, bool bLooked);
 	// Of an operation that stands still, by what the journal has of it (Done): fills the lists of the steps whose file is at none
 	// of its places, GetPutAway() where the VCS has it, and GetGone(). LongestMs: how long the VCS has for its answer. AddTakenBack
-	// is in it.
+	// is in it, and what a deletion has not come to is in GetPutAway() too where the VCS has it.
 	void FindLost (const std::vector<bool>& Done, uint32 LongestMs = ~0u);
+	// Before the steps of an operation that goes on, and at the end of one that does not (bEnds): each file that it was to trash
+	// and that is nowhere but in the undo folder gets its place back, so that its step can delete it like the others. One whose
+	// place is taken goes to the Recycle Bin from here (GetBinned). One that the VCS has is left alone (GetPutAway), and an
+	// operation that goes on leaves them all alone then. What cannot be done with a file is said in the log, and the file stays
+	// where it is. Not empty: nothing was done, and why.
+	[[nodiscard]] FString PutBackUntrashed (const std::vector<bool>& Done, bool bEnds);
+	// Removes the folders that PutBackUntrashed has made, where nothing is in them.
+	void RemoveMadeFolders ();
+	// The files of the undo folder that are nowhere else, now that the operation is over: neither at a place that a step gives or
+	// has given them, nor with the VCS, and no step has replaced or deleted them. The same of those files in the folders that the
+	// operation copies from which its steps are about. By folder, each of which has an entry.
+	[[nodiscard]] std::vector<std::pair<std::filesystem::path, std::vector<OnlyCopy_D>>> FindOnlyCopies (
+		const std::vector<bool>& Done);
 	// Looks at the files as they are, and gives a second name to those that an earlier run has moved or, by Done, has copied.
 	// Before the first step. Done: of a replay, by step, what the journal has.
 	void Begin (bool bReplay, const std::vector<bool>& Done);
@@ -182,6 +213,9 @@ public:
 	[[nodiscard]] const std::vector<size_t>& GetPutBack () const noexcept { return PutBack; }
 	[[nodiscard]] const std::vector<size_t>& GetPutAway () const noexcept { return PutAway; }
 	[[nodiscard]] const std::vector<size_t>& GetGone () const noexcept { return Gone; }
+	// Trash steps whose file went to the Recycle Bin out of the undo folder, and those whose file has its place back.
+	[[nodiscard]] const std::vector<size_t>& GetBinned () const noexcept { return Binned; }
+	[[nodiscard]] const std::vector<size_t>& GetUntrashed () const noexcept { return Untrashed; }
 	// Adds to GetPutAway() the steps that were done and whose file is as it was before them, or at its old place again, because
 	// the VCS has put away what they had made.
 	void AddTakenBack ();
@@ -275,6 +309,16 @@ private:
 	[[nodiscard]] std::filesystem::path FindLastName (size_t Step) const;
 	[[nodiscard]] std::filesystem::path FindKeptFile (const hash::SContentHash& Hash) const;
 	[[nodiscard]] std::filesystem::path WriteForQuestion (size_t Step) const;
+	[[nodiscard]] std::vector<Untrashed_D> FindUntrashed (const std::vector<bool>& Done) const;
+	// Takes those out of InOutFiles that the VCS has put away, into PutAway.
+	void AskForUntrashed (std::vector<Untrashed_D>& InOutFiles);
+	// To the Recycle Bin, each under its own name.
+	void TrashKept (std::span<const Untrashed_D> Files);
+	[[nodiscard]] bool MakeFolderFor (const std::filesystem::path& File, FString* OutError);
+	// The folders of other operations that this one copies from.
+	[[nodiscard]] std::vector<std::filesystem::path> FindKeepers () const;
+	// Whether what the kept file File holds is where the step Step has it, or was replaced or deleted by it.
+	[[nodiscard]] bool IsHandedOn (size_t Step, const std::filesystem::path& File, const std::vector<bool>& Done) const;
 	// Those of Lost, which are in order, whose file the VCS has put away.
 	[[nodiscard]] std::vector<size_t> FindPutAway (const std::vector<size_t>& Lost);
 	// Sets bCutShort when this process ends meanwhile, or the time is up.
@@ -325,5 +369,8 @@ private:
 	std::vector<size_t> PutBack;
 	std::vector<size_t> PutAway;
 	std::vector<size_t> Gone;
+	std::vector<size_t> Binned;
+	std::vector<size_t> Untrashed;
+	std::vector<std::filesystem::path> MadeFolders;   // each after those above it
 };
 }

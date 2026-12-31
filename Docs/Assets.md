@@ -3551,6 +3551,10 @@ a crash the next start finishes the operation; each step can run twice without h
   A file that was only saved since is no such sign: it stays as you have saved it, a copied or imported one with its `.meta`.
   The notes are not flushed, so a power cut may lose the last ones: then
   the operation is finished, as is one of an engine that notes nothing.
+- **A deletion that was interrupted.** A file that it had not come to, and that somebody has taken away since (`git clean`),
+  is put back from what is kept for the undo, with its folder, and goes to the Recycle Bin like the others, at the next start
+  too. "Abandon" puts it back and leaves it there. When the Recycle Bin does not take it, it stays at its place and is named.
+  While a stash has such a file, the operation waits for `git stash pop` like any other.
 - **What a step expects.** A write or a copy says what its target holds (nothing, or bytes of a hash), a move or a
   deletion which bytes the file has. What is different is left as it is. When that shows before the first write, the
   whole operation is planned again. At the very moment when a file is replaced it still has to be the one whose
@@ -3631,7 +3635,10 @@ a crash the next start finishes the operation; each step can run twice without h
   `Local/Assets/Undo/<operation>/`, as a second name of the same file where the file system can, which costs no space,
   else as a copy. The undo is an operation like any other, so a crash in the middle of it is finished too. It never
   takes later work away: a file that was saved since makes the undo refuse, by name, with nothing written. What is kept
-  goes when the process that owns the project starts or ends, but for what an unfinished operation needs. A program that
+  goes when the process that owns the project starts or ends, but for what an unfinished operation needs. A folder that has
+  the only copy of a file stays as well when the operation was interrupted and has not handed that file on: `only-here.txt` in
+  it names the file and its place, and the log says so at every start until the file is somewhere else or the folder is
+  deleted. A program that
   writes into the file in place changes the kept one with it; the undo finds that by the hash and refuses.
 
 ### References that lead nowhere

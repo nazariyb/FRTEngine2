@@ -25,6 +25,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <ranges>
 #include <set>
 #include <thread>
 #include <vector>
@@ -1233,6 +1234,8 @@ private:
 			Done.clear();
 			ToRedo.clear();
 		}
+		std::vector<FString> made;
+		FNames binned;
 		const bool bEdits = Pick(2u) == 0u;
 		if (bEdits)
 		{
@@ -1243,6 +1246,8 @@ private:
 			const uint32 again = Pick(static_cast<uint32>(logged.size()) + 1u);
 			Tell(FString::Format("stopped again after {} steps", again));
 			Tree.Writer->SetStopAfterStepForTest(again);
+			std::vector<FString> stay;
+			PutBackKept(logged, noted, undoFolder, binned, stay);
 			SAssetWriteReport half;
 			if (Tree.Writer->RollForward(half) || !half.bLeftUnfinished)
 			{
@@ -1257,6 +1262,7 @@ private:
 				Edit(Op);
 			}
 		}
+		PutBackKept(logged, noted, undoFolder, binned, made);
 		SAssetWriteReport replay;
 		FString error;
 		if (!Tree.Writer->RollForward(replay, &error))
@@ -1265,6 +1271,13 @@ private:
 			return;
 		}
 		const Rules_T::Outcome_D outcome = Rules.Apply(Model, logged, 0u, logged.size(), true, noted);
+		for (const FString& folder : std::views::reverse(made))
+		{
+			if (Rules_T::IsEmptyFolder(Model, folder))
+			{
+				Model.Folders.erase(folder);
+			}
+		}
 		for (size_t index = 0u; index < logged.size(); ++index)
 		{
 			const auto expected = outcome.Results.find(GetKey(logged[index]));
@@ -1293,6 +1306,45 @@ private:
 		for (const auto& [path, text] : Model.Files)
 		{
 			Alive.insert(text);
+		}
+	}
+
+	// What a replay does first: a file that the operation had not come to delete and that somebody has deleted meanwhile is put
+	// back from what was kept of it, so that it goes to the trash like the others. Where another file is in its place, what was
+	// kept goes to the trash, and that is done then (InOutBinned). OutMade: the folders that this makes.
+	void PutBackKept (
+		const std::vector<SAssetOpStep>& Logged,
+		const FNames& Noted,
+		const std::filesystem::path& UndoFolder,
+		FNames& InOutBinned,
+		std::vector<FString>& OutMade)
+	{
+		FNames kept;
+		AddTextsIn(UndoFolder, kept);
+		for (const SAssetOpStep& step : Logged)
+		{
+			const auto text = Texts.find(step.Hash);
+			if (step.Kind != EAssetOpStep::Trash || Noted.contains(GetKey(step)) || InOutBinned.contains(step.Path)
+				|| text == Texts.end() || !kept.contains(text->second) || Rules_T::IsBelowAFile(Model, step.Path))
+			{
+				continue;
+			}
+			if (const FString* const there = Model.Find(step.Path); there != nullptr)
+			{
+				if (HashOf(*there) != step.Hash)
+				{
+					InOutBinned.insert(step.Path);
+				}
+				continue;
+			}
+			std::vector<FString> made;
+			for (FString folder = GetFolder(step.Path); !Model.Folders.contains(folder); folder = GetFolder(folder))
+			{
+				made.push_back(folder);
+			}
+			OutMade.insert(OutMade.end(), made.rbegin(), made.rend());
+			Rules_T::AddFolder(Model, GetFolder(step.Path));
+			Model.Files[step.Path] = text->second;
 		}
 	}
 

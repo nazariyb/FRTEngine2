@@ -10,6 +10,7 @@
 #include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/OpWatch.h"
 #include "Assets/MountPaths.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Containers/StringMap.h"
@@ -25,6 +26,12 @@ namespace
 {
 constexpr FStringLiteral kUndoVerb = "undo ";
 constexpr FStringLiteral kKeptPrefix = "Local/Assets/Undo/";   // GetUndoDir, from the owner root
+// The file in which an undo folder says what is nowhere else (NoteOnlyCopies): a sentence for whoever finds the folder, then a
+// line for each file, its name there, a tab, and where it belongs, from the owner root. No kept file has such a name.
+constexpr const char* kOnlyCopiesName = "only-here.txt";
+constexpr FStringLiteral kOnlyCopiesHead =
+	"The files that are named here are nowhere else: an operation that was interrupted has not handed them on. Copy those that "
+	"you need to their place, and delete this folder.\n";
 
 [[nodiscard]] std::filesystem::path GetUndoDir (const std::filesystem::path& OwnerRoot)
 {
@@ -42,15 +49,6 @@ constexpr FStringLiteral kKeptPrefix = "Local/Assets/Undo/";   // GetUndoDir, fr
 {
 	return SGuid::Parse(FString::FromPath(Path.ToPath().parent_path().filename()));
 }
-
-
-struct IdentityHash_T
-{
-	[[nodiscard]] size_t operator() (const platform::SFileIdentity& Identity) const noexcept
-	{
-		return static_cast<size_t>(Identity.GetHash());
-	}
-};
 
 
 [[nodiscard]] bool IsWrite (const SAssetOpStep& Step) noexcept
@@ -493,35 +491,173 @@ bool IsTrashedInBin (const SAssetOp& Undo, const CMountTable& Mounts)
 	{
 		return false;
 	}
-	std::unordered_map<platform::SFileIdentity, uintmax_t, IdentityHash_T> names;
-	const std::filesystem::path undoDir = first->parent_path().parent_path();
-	platform::EnumerateDirectory(undoDir, [&] (const platform::SDirectoryEntry& Folder)
-	{
-		if (!Folder.Stat.bDirectory || Folder.bNameSurrogate)
-		{
-			return;
-		}
-		platform::EnumerateDirectory(
-			undoDir / Folder.Name.ToPath(),
-			[&] (const platform::SDirectoryEntry& Entry) { ++names[Entry.Stat.Identity]; });
-	});
+	const KeptNames_T names(first->parent_path().parent_path());
 	const size_t stride = (trashed.size() + kMostAsked - 1u) / kMostAsked;
 	for (size_t index = 0u; index < trashed.size(); index += stride)
 	{
 		const std::optional<std::filesystem::path> kept = GetKeptFilePath(*trashed[index], Mounts);
 		const std::optional<platform::SFileStat> stat = kept.has_value() ? platform::Stat(*kept) : std::nullopt;
 		const std::optional<std::filesystem::path> place = Mounts.FromMountPath(trashed[index]->ToPath);
-		if (!stat.has_value() || !place.has_value() || platform::GetFileIdentity(*place) == stat->Identity)
+		if (!stat.has_value() || !place.has_value() || platform::GetFileIdentity(*place) == stat->Identity
+			|| !names.HasNameElsewhere(*kept))
 		{
 			return false;
 		}
-		const auto known = names.find(stat->Identity);
-		std::error_code ec;
-		const uintmax_t all = std::filesystem::hard_link_count(*kept, ec);
-		if (ec || known == names.end() || all <= known->second)
+	}
+	return true;
+}
+
+
+KeptNames_T::KeptNames_T (const std::filesystem::path& UndoDir)
+{
+	platform::EnumerateDirectory(UndoDir, [&] (const platform::SDirectoryEntry& Folder)
+	{
+		if (!Folder.Stat.bDirectory || Folder.bNameSurrogate)
+		{
+			return;
+		}
+		platform::EnumerateDirectory(
+			UndoDir / Folder.Name.ToPath(),
+			[&] (const platform::SDirectoryEntry& Entry) { ++Names[Entry.Stat.Identity]; });
+	});
+}
+
+bool KeptNames_T::HasNameElsewhere (const std::filesystem::path& File) const
+{
+	const std::optional<platform::SFileIdentity> identity = platform::GetFileIdentity(File);
+	const auto known = identity.has_value() ? Names.find(*identity) : Names.end();
+	std::error_code ec;
+	const uintmax_t all = std::filesystem::hard_link_count(File, ec);
+	return !ec && known != Names.end() && all > known->second;
+}
+
+std::vector<std::filesystem::path> KeptNames_T::FindOnlyCopies (const std::filesystem::path& UndoFolder) const
+{
+	std::vector<std::pair<uint32, std::filesystem::path>> files;   // by the number of the step, the others behind all
+	platform::EnumerateDirectory(UndoFolder, [&] (const platform::SDirectoryEntry& Entry)
+	{
+		const std::optional<uint32> step = Entry.Name.ToUInt32();
+		if (!Entry.Stat.bDirectory && (step.has_value() || Entry.Name.StartsWith(kSecondPrefix)))
+		{
+			files.emplace_back(step.value_or(~0u), UndoFolder / Entry.Name.ToPath());
+		}
+	});
+	std::ranges::sort(files);
+	std::vector<std::filesystem::path> only;
+	for (auto& [step, file] : files)
+	{
+		if (!HasNameElsewhere(file))
+		{
+			only.push_back(std::move(file));
+		}
+	}
+	return only;
+}
+
+bool NoteOnlyCopies (
+	const std::filesystem::path& OwnerRoot,
+	const std::filesystem::path& UndoFolder,
+	std::span<const OnlyCopy_D> Files,
+	FString* OutError)
+{
+	const std::filesystem::path note = UndoFolder / kOnlyCopiesName;
+	if (Files.empty())
+	{
+		return !platform::Stat(note).has_value() || platform::RemoveFile(note, OutError);
+	}
+	FString text(kOnlyCopiesHead);
+	for (const OnlyCopy_D& file : Files)
+	{
+		const FString name = FString::FromPath(file.File.filename());
+		if (file.Places.empty())
+		{
+			text.AppendFormat("{}\t\n", name);
+		}
+		for (const std::filesystem::path& place : file.Places)
+		{
+			text.AppendFormat(
+				"{}\t{}\n", name, FString::FromPath(place.lexically_relative(OwnerRoot), EPathStyle::Generic));
+		}
+	}
+	return platform::WriteFileAtomic(note, text.View(), false, OutError);
+}
+
+bool NoteAllOnlyCopies (const std::filesystem::path& OwnerRoot, FString* OutError)
+{
+	const std::filesystem::path dir = GetUndoDir(OwnerRoot);
+	const KeptNames_T names(dir);
+	std::vector<std::filesystem::path> folders;
+	platform::EnumerateDirectory(dir, [&] (const platform::SDirectoryEntry& Entry)
+	{
+		if (SGuid::Parse(Entry.Name).has_value() && Entry.Stat.bDirectory && !Entry.bNameSurrogate)
+		{
+			folders.push_back(dir / Entry.Name.ToPath());
+		}
+	});
+	for (const std::filesystem::path& folder : folders)
+	{
+		std::vector<OnlyCopy_D> files;
+		for (std::filesystem::path& file : names.FindOnlyCopies(folder))
+		{
+			files.push_back({ std::move(file), {} });
+		}
+		if (!files.empty() && !NoteOnlyCopies(OwnerRoot, folder, files, OutError))
 		{
 			return false;
 		}
+	}
+	return true;
+}
+
+bool RemoveUndoFolder (const std::filesystem::path& OwnerRoot, const std::filesystem::path& UndoFolder, FString* OutWhy)
+{
+	std::vector<FString> left;   // where each belongs, or its name in the folder
+	if (const std::optional<FString> note = platform::ReadFileText(UndoFolder / kOnlyCopiesName); note.has_value())
+	{
+		const KeptNames_T names(UndoFolder.parent_path());
+		std::vector<std::pair<FString, FString>> files;   // one after the other those of one name
+		for (const FStringView line : note->View().Split('\n', EStringSplit::SkipEmpty))
+		{
+			if (const SStringSplit parts = line.SplitFirst('\t'))
+			{
+				files.emplace_back(FString(parts.Left), FString(parts.Right));
+			}
+		}
+		for (size_t begin = 0u; begin < files.size();)
+		{
+			const std::filesystem::path file = UndoFolder / files[begin].first.ToPath();
+			bool bHandedOn = !IsFile(file) || names.HasNameElsewhere(file);
+			size_t end = begin;
+			for (; end < files.size() && files[end].first == files[begin].first; ++end)
+			{
+				bHandedOn = bHandedOn
+					|| (!files[end].second.IsEmpty() && HaveSameBytes(file, OwnerRoot / files[end].second.ToPath()));
+			}
+			if (!bHandedOn)
+			{
+				left.push_back(files[begin].second.IsEmpty() ? files[begin].first : files[begin].second);
+			}
+			begin = end;
+		}
+	}
+	if (!left.empty())
+	{
+		const FString why = FString::Format(
+			"'{}' stays: it has the only copy of '{}'{}, which an operation that was interrupted has not handed on",
+			unicode::ToDisplayText(FString::FromPath(UndoFolder.lexically_relative(OwnerRoot), EPathStyle::Generic)),
+			unicode::ToDisplayText(left.front()),
+			left.size() > 1u ? FString::Format(" and {} more", left.size() - 1u) : FString());
+		log::Warning(log::Assets, "{}.", why);
+		if (OutWhy != nullptr)
+		{
+			*OutWhy = why;
+		}
+		return false;
+	}
+	FString error;
+	if (!platform::RemoveTree(UndoFolder, &error))
+	{
+		log::Info(log::Assets, "Kept for an undo that cannot come any more, and not removed: {}", error);
 	}
 	return true;
 }
@@ -566,11 +702,7 @@ void EmptyUndoFolders (const std::filesystem::path& OwnerRoot, const std::option
 	});
 	for (const std::filesystem::path& folder : gone)
 	{
-		FString error;
-		if (!platform::RemoveTree(folder, &error))
-		{
-			log::Info(log::Assets, "Kept for an undo that cannot come any more, and not removed: {}", error);
-		}
+		(void)RemoveUndoFolder(OwnerRoot, folder);
 	}
 }
 }

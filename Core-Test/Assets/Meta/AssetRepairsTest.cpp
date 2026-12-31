@@ -4378,11 +4378,11 @@ TEST(AssetRepairs, AnOpThatRunsSaysHowFarItIsAndOneThatWaitsForTheScanDoesNot)
 
 namespace
 {
-std::filesystem::path MakeKept (const CRepairTree& Tree, const SGuid& Id)
+std::filesystem::path MakeKept (const CRepairTree& Tree, const SGuid& Id, FStringView Text = "kept")
 {
 	const std::filesystem::path folder = GetUndoFolder(Tree.Tree.ProjectDir(), Id);
 	EXPECT_TRUE(platform::MakeFolder(folder));
-	EXPECT_TRUE(platform::WriteFileText(folder / "0", "kept"));
+	EXPECT_TRUE(platform::WriteFileText(folder / "0", Text));
 	return folder;
 }
 
@@ -4405,7 +4405,8 @@ TEST(AssetRepairs, AStartAndAnEndForgetWhatIsKeptForUndosButNotWhatAnUnfinishedO
 	WritePair(tree, "a.png", GuidA);
 	const std::filesystem::path old = MakeKept(tree, SGuid::NewRandom());
 	const SGuid unfinished = LeaveUnfinishedTrash(tree, "/Project/a.png");
-	const std::filesystem::path needed = MakeKept(tree, unfinished);
+	const std::filesystem::path needed =
+		MakeKept(tree, unfinished, platform::ReadFileText(tree.Tree.ProjectContent() / "a.png").value_or(FString()));
 	std::filesystem::path kept;
 	{
 		CRig rig(tree);

@@ -63,6 +63,8 @@ struct VcsStop_D
 [[nodiscard]] FRT_CORE_API FString DescribeRest (const AssetOpRest_D& Rest);
 // "12 files that were gone were put back".
 [[nodiscard]] FRT_CORE_API FString DescribePutBack (size_t Files);
+// "3 files that had changed are in the Recycle Bin as they were before": the others that are at their places now stay there.
+[[nodiscard]] FRT_CORE_API FString DescribeBinned (size_t Files);
 // What to tell whoever gave the command of an op that waits for a person (bAsksPerson): why, what the two ways on are, and
 // each file that the VCS took away, by its mount path.
 [[nodiscard]] FRT_CORE_API std::vector<SDiagnostic> ListStoppedOp (const SAssetWriteReport& Report);
