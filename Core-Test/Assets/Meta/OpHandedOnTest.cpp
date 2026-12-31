@@ -47,6 +47,7 @@ namespace
 {
 constexpr uint32 kAssets = 2u;
 constexpr FStringLiteral kAlias = "; колишня назва";   // what a rename adds to a meta
+constexpr FStringLiteral kOnly = "єдина";
 
 // The path of each file below Root, and what it holds.
 std::map<std::filesystem::path, FString> ReadAll (const std::filesystem::path& Root)
@@ -506,6 +507,17 @@ protected:
 		return count;
 	}
 
+	// A file in the undo folder of Op that is nowhere else, and is said to be so (OpUndo.cpp has the form of the note).
+	void LeaveOnlyCopy (const SAssetOp& Op) const
+	{
+		ASSERT_TRUE(platform::MakeFolder(GetFolder(Op)));
+		ASSERT_TRUE(platform::WriteFileText(GetFolder(Op) / "77", kOnly));
+		const FString place = FString::FromPath(
+			Tree->Abs("/Project/Rock/була.png").lexically_relative(Tree->Tree.ProjectDir()), EPathStyle::Generic);
+		ASSERT_TRUE(platform::WriteFileText(
+			GetFolder(Op) / "only-here.txt", FString::Format("Ці файли є тільки тут.\n77\t{}\n", place)));
+	}
+
 	std::unique_ptr<CWriterTree> Tree;
 	Repository_T Git;
 	SAssetWriteReport Report;
@@ -781,6 +793,37 @@ TEST_F(OpHandedOnTest_T, AnUndoFolderWithTheOnlyCopyOfAFileStays)
 		Tree->Write(GetMeta("Rock", 0u), GetSettings(0u));
 		CloseEditor();
 		EXPECT_FALSE(platform::Stat(GetFolder(op)).has_value());
+	}
+}
+
+// A second Ctrl+Z begins the same undo anew. Its folder may be there yet, for what the first one has left in it.
+TEST_F(OpHandedOnTest_T, AnUndoThatIsAskedForAgainDoesNotEmptyItsFolder)
+{
+	const SAssetOp op = MakeRename();
+	FString why;
+	ASSERT_TRUE(KeepForUndo(op, Tree->Mounts, GetFolder(op), why)) << why.CStr();
+	LeaveOnlyCopy(op);
+	ASSERT_TRUE(KeepForUndo(op, Tree->Mounts, GetFolder(op), why)) << why.CStr();
+	EXPECT_TRUE(RunAssetOp(*Tree->Writer, op, true).IsOk());
+	CloseEditor();
+	EXPECT_TRUE(std::ranges::contains(FindTexts(), FString(kOnly)));
+	EXPECT_FALSE(platform::Stat(GetFolder(op)).has_value()) << "the second one has handed on what it had";
+}
+
+// The folder of the operation that is taken back may have been left with something of its own.
+TEST_F(OpHandedOnTest_T, AnUndoThatEndsLeavesWhatIsNotedInTheFolderThatItCopiesFrom)
+{
+	for (const Way_E way : { Way_E::Start, Way_E::Retry, Way_E::Abandon })
+	{
+		SCOPED_TRACE(static_cast<int>(way));
+		SetBack();
+		const SAssetOp op = MakeRename();
+		const SAssetOp undo = RunAndInvert(op);
+		LeaveOnlyCopy(op);
+		EndBefore(undo, 2u);
+		EXPECT_TRUE(way == Way_E::Start ? Start() : way == Way_E::Retry ? Retry() : Abandon()) << Error.CStr();
+		CloseEditor();
+		EXPECT_TRUE(std::ranges::contains(FindTexts(), FString(kOnly)));
 	}
 }
 

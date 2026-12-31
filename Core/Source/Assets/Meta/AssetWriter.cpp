@@ -1490,8 +1490,10 @@ bool CAssetWriter::NoteWhatIsLeft (OpWatch_T& Watch, const std::vector<bool>& Do
 {
 	return std::ranges::all_of(Watch.FindOnlyCopies(Done), [&] (const auto& Left)
 	{
+		// What another folder says of its files was found out about another op.
 		const auto& [folder, files] = Left;
-		return !HasFolder(folder) || NoteOnlyCopies(Desc.OwnerRoot, folder, files, OutError);
+		return !HasFolder(folder)
+			|| NoteOnlyCopies(Desc.OwnerRoot, folder, files, folder != Watch.GetUndoFolder(), OutError);
 	});
 }
 

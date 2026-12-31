@@ -73,7 +73,8 @@ struct SAssetWriteReport;
 [[nodiscard]] FRT_CORE_API bool IsKeptFile (FStringView Path);
 
 // Fills UndoFolder, before Op starts, with the files as they are that Op replaces or trashes; for an op without one it makes
-// no folder. False with the reason when one cannot be kept (a copy does not fit on the volume), or when Op deletes more files
+// no folder. What an earlier attempt of Op has left there goes, or, where it is nowhere else, to a folder of another name.
+// False with the reason when one cannot be kept (a copy does not fit on the volume), or when Op deletes more files
 // than the journal takes for the undo that makes them again (FitsOpJournal): Op is not to run then, and the folder is gone
 // again. On a worker: where the file system has no second names it copies.
 FRT_CORE_API bool KeepForUndo (
@@ -128,7 +129,10 @@ public:
 	// The files of UndoFolder that are nowhere else: first those that an undo copies from, in the order of their steps.
 	[[nodiscard]] std::vector<std::filesystem::path> FindOnlyCopies (const std::filesystem::path& UndoFolder) const;
 
-private:
+	// All files of UndoFolder that an operation has kept or given a second name, in the same order.
+	[[nodiscard]] static std::vector<std::filesystem::path> FindAll (const std::filesystem::path& UndoFolder);
+
+
 	struct IdentityHash_T
 	{
 		[[nodiscard]] size_t operator() (const platform::SFileIdentity& Identity) const noexcept
@@ -138,6 +142,7 @@ private:
 	};
 
 
+private:
 	std::unordered_map<platform::SFileIdentity, uintmax_t, IdentityHash_T> Names;   // how many each file has
 };
 
@@ -147,15 +152,19 @@ struct OnlyCopy_D
 {
 	std::filesystem::path File;
 	std::vector<std::filesystem::path> Places;   // where it belongs, absolute. Empty: nobody knows
+	bool bThere = false;                         // it is at one of them yet, and a command that is at work may take it
+	FString Path;                                // the mount path of the place where a person looks for it. Empty: nobody knows
 };
 
 
 // Says in UndoFolder, one of OwnerRoot's, which of its files are nowhere else, now that its operation is over: the folder stays
-// for them. Files empty: takes back what was said there. False with the reason when that cannot be written.
+// for them. bAdds: beside what is said there already; else in place of it, and Files empty takes it back. False with the reason
+// when that cannot be written.
 [[nodiscard]] bool NoteOnlyCopies (
 	const std::filesystem::path& OwnerRoot,
 	const std::filesystem::path& UndoFolder,
 	std::span<const OnlyCopy_D> Files,
+	bool bAdds = false,
 	FString* OutError = nullptr);
 
 // The same for all undo folders of OwnerRoot, whose operations nobody knows any more: each file of them that is nowhere else.

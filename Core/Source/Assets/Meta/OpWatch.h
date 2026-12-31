@@ -175,6 +175,7 @@ public:
 	void After (size_t Step);
 	// The file of the Move Step is at its old place again.
 	void AfterBack (size_t Step);
+	[[nodiscard]] const std::filesystem::path& GetUndoFolder () const noexcept { return UndoFolder; }
 	// Whether a Move is at its old place again: then Finish() is asked behind the last one that went back, too.
 	[[nodiscard]] bool HasGoneBack () const { return std::ranges::any_of(States, &State_D::bBack); }
 	// Step's file could not be moved or deleted.

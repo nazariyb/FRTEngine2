@@ -167,7 +167,7 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op, bool bKeepsUn
 	result.Vcs = Writer.Run(result.Op, result.Report);
 	if (!bKeepsUndo && !result.Report.bLeftUnfinished)
 	{
-		platform::RemoveTree(GetUndoFolder(Writer.GetOwnerRoot(), result.Op.Id));
+		(void)RemoveUndoFolder(Writer.GetOwnerRoot(), GetUndoFolder(Writer.GetOwnerRoot(), result.Op.Id));
 	}
 	if (result.Vcs.Error == EVcsError::None)
 	{
