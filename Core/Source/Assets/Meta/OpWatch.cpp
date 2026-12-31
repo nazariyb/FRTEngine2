@@ -1926,7 +1926,7 @@ void OpWatch_T::MatchMetas (const std::vector<bool>& Done, bool bEnds)
 
 	const auto getMeta = [] (const std::filesystem::path& File)
 	{
-		return std::filesystem::path(File) += MetaFileSuffix.CStr();
+		return std::filesystem::path(File) += FStringView(MetaFileSuffix).ToPath();
 	};
 	const auto isThere = [] (const std::filesystem::path& File) { return platform::Stat(File).has_value(); };
 	const auto getGuid = [&] (const Place_D& Place)
