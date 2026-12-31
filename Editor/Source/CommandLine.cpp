@@ -64,7 +64,7 @@ CommandLine_T::CommandLine_T (Ask_T InAsk, std::function<void()> InCloseNow)
 	, CloseNow(std::move(InCloseNow))
 {}
 
-void CommandLine_T::Update (const assets::AssetCommands_T* Commands, bool bInFinishing, double Now)
+void CommandLine_T::Update (const assets::AssetCommands_T* Commands, bool bInFinishing, double Now, bool bInClosingNow)
 {
 	const assets::AssetCommandStatus_D status =
 		Commands != nullptr ? Commands->GetStatus() : assets::AssetCommandStatus_D {};
@@ -91,6 +91,7 @@ void CommandLine_T::Update (const assets::AssetCommands_T* Commands, bool bInFin
 		Cancelled.Clear();
 	}
 	bFinishing = bInFinishing;
+	bClosingNow = bInClosingNow;
 	bPreparing = !bRunning && (!Preparing.IsEmpty() || !Cancelled.IsEmpty());
 	Text = !bPreparing ? FString() : !Preparing.IsEmpty() ? Preparing : Cancelled;
 	const bool bSaid = Status.Ticket != 0u && (bRunning || Status.bRefused || Status.bWarns || Now - Since < kSeconds);
@@ -112,7 +113,7 @@ void CommandLine_T::Draw (assets::AssetCommands_T* Commands, float Width)
 		{ "Undo", Status.bCanUndo && !bRunning && !bPreparing },
 		{ "Details", IsRefused() || IsWarning() },
 		{ ui::kClearText, IsRefused() || IsWarning() || (Status.bOfStart && !bPreparing) },
-		{ "Close now", bFinishing && bRunning },
+		{ "Close now", bFinishing && bRunning && !bClosingNow },
 	};
 	static_assert(std::size(actions) == static_cast<size_t>(LineAction_E::Count));
 	const ImGuiStyle& style = ImGui::GetStyle();

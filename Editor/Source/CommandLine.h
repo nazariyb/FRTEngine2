@@ -31,8 +31,8 @@ public:
 	CommandLine_T (Ask_T InAsk, std::function<void()> InCloseNow);
 
 	// Every frame, before the line is drawn, with the time in seconds. bInFinishing: the editor closes when the commands are
-	// done. Commands: null where there are none.
-	void Update (const assets::AssetCommands_T* Commands, bool bInFinishing, double Now);
+	// done. bInClosingNow: it was told to close now, and there is nothing more to press. Commands: null where there are none.
+	void Update (const assets::AssetCommands_T* Commands, bool bInFinishing, double Now, bool bInClosingNow = false);
 	// What is not asked yet, as a whole text (CommandDialogs_T::GetPreparing); empty: nothing. For Update.
 	void SetPreparing (FString InPreparing) { Preparing = std::move(InPreparing); }
 
@@ -61,6 +61,7 @@ private:
 	double Since = 0.0;   // when Status became what it is
 	bool bRunning = false;
 	bool bFinishing = false;
+	bool bClosingNow = false;
 	bool bPreparing = false;   // Text is Preparing or Cancelled, and no command's
 	FString Preparing;
 	FString Cancelled;

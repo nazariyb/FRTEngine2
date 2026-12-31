@@ -57,6 +57,8 @@ public:
 	[[nodiscard]] bool IsFinishing () const noexcept { return Step == Step_E::Finishing; }
 	// Not for them either, but for the operation that is writing: what has not begun is dropped, and no journal has it.
 	void CloseNow () noexcept;
+	// Nobody has to be asked for that any more.
+	[[nodiscard]] bool IsClosingNow () const noexcept { return IsFinishing() && bCloseNow; }
 
 private:
 	enum class Step_E : uint8

@@ -3444,11 +3444,13 @@ refused by its name.
   full disk, a crash) has to be finished or ended first, with "Retry" or "Abandon" in the Asset problems panel. The
   edits that were made to an open document since then stay.
 - **During Play** the edits of assets are kept when you stop; the changes of the world are not. The editor says so once.
-- **Closing the editor** waits until no command waits or runs. "Close now" waits only for the operation that is writing
-  at that moment. What had not begun is dropped, the other files of a "Save all" or a "Fix all safe" too: no journal has
-  it, so the next start does not do it either. Unsaved documents are asked about all the same. Only an operation that
-  did not end, as after a crash, is finished at the next start ("An operation of the journal"). An operation that waits
-  for git at that moment keeps nobody: it stops where it is, and the next start goes on with it.
+- **Closing the editor** waits until no command waits or runs: "Finishing: Moving 3,000 assets: 1,200 of 3,000". "Close
+  now" drops what has not begun, the other files of a "Save all" or a "Fix all safe" too: no journal has it, so the next
+  start does not do it either. Unsaved documents are asked about all the same. Then the editor waits only for the operation
+  that is writing at that moment, however long that takes. It goes on drawing meanwhile, with the same line without the
+  button, and ends when the operation has. Nothing else keeps it, not a build, an import or a scan either. Nor does an
+  operation that waits for git at that moment: it stops where it is, and the next start goes on with it, as with one that
+  did not end because of a crash ("An operation of the journal").
 
 ### What each command writes
 

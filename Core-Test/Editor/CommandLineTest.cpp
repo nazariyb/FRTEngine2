@@ -1,7 +1,8 @@
 // The one line that says what the asset commands do (Editor/Source/CommandLine.h). Invariants:
 // - what went well is said for kSeconds; what is at work as long as it takes; what was refused, and what the start finished for
 //   an editor that had been interrupted, until it is dismissed or the next command ends;
-// - "Details" shows every reason, "x" takes the line away, and while the editor waits for the commands "Close now" is there;
+// - "Details" shows every reason, "x" takes the line away, and while the editor waits for the commands "Close now" is there,
+//   until it was pressed;
 // - the line keeps to its width, however long its text is, and its tooltip, which has all of it, to the window.
 #include <gtest/gtest.h>
 
@@ -38,9 +39,9 @@ struct LineWorld_T
 	{}
 
 	// The line's text at Now.
-	FString At (double Now, bool bFinishing = false)
+	FString At (double Now, bool bFinishing = false, bool bClosingNow = false)
 	{
-		Line.Update(World.Commands.get(), bFinishing, Now);
+		Line.Update(World.Commands.get(), bFinishing, Now, bClosingNow);
 		return Line.GetText();
 	}
 
@@ -339,9 +340,15 @@ TEST(CommandLineTest, WhileTheEditorWaitsItCanBeToldToCloseNow)
 	(void)world.At(0.0);
 	world.Press(world.Close);
 	EXPECT_FALSE(world.bClosedNow) << "nobody closes the editor: there is no such button";
-	(void)world.At(1.0, true);
+	const FString said = world.At(1.0, true);
 	world.Press(world.Close);
 	EXPECT_TRUE(world.bClosedNow);
+	// Told so, it goes on saying what is at work, and offers nothing twice. (Fails when the button stays.)
+	world.bClosedNow = false;
+	EXPECT_EQ(world.At(2.0, true, true), said);
+	EXPECT_TRUE(said.StartsWith("Finishing: ")) << said.CStr();
+	world.Press(world.Close);
+	EXPECT_FALSE(world.bClosedNow);
 }
 
 TEST(CommandLineTest, ItKeepsToItsWidth)

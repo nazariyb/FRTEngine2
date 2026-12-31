@@ -256,6 +256,15 @@ public:
 	uint64 UndoIfLast (uint64 Ticket);
 	uint64 Redo ();
 	/**
+	 * For a host that closes and waits no longer than it has to: what has not begun to write is dropped, each command with the
+	 * reason, and its documents are unsaved again. The operation that writes goes on, and so does a command that has done one
+	 * part and not the next. The host goes on pumping while IsWriting: Quiesce would wait for it without a frame.
+	 */
+	void DropWaiting ();
+	// Whether an operation is changing files. Not one that waits for the version control system, for as long as that takes:
+	// Quiesce ends that wait, and the next start goes on with the operation.
+	[[nodiscard]] bool IsWriting ();
+	/**
 	 * Before the registry, the worker pool and the providers go: drops the commands that wait (NotApplied), waits for the
 	 * one that runs and takes nothing more. The destructor calls it.
 	 */

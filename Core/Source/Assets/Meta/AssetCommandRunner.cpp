@@ -74,6 +74,8 @@ constexpr double kPassingPollSeconds = 0.25;
 constexpr double kHeldPollSeconds = 1.0;
 // How long an operation writes .meta files before its first file, or behind its last, before the line says so.
 constexpr double kMetasUntoldSeconds = 1.0;
+// How long an operation gets no further before the VCS is asked whether that one keeps it.
+constexpr double kStandstillSeconds = 1.0;
 
 
 // What a worker does for a ticket. bFinished is set when its work is gone, run or dropped (a module barrier's drain), by the
@@ -305,6 +307,7 @@ struct Ticket_T
 	uint64 TellsMetasFrom = 0u;          // a timestamp, once it writes such .meta files; 0: it does not
 	std::optional<uint32> StepsBefore;   // what the writer counts until it begins this one: the steps of the one before
 	uint32 FilesBefore = 0u;             // of the operations before it
+	bool bPartDone = false;              // a part of the operation is written, and the rest is being planned again
 	bool bGivenUp = false;               // an operation of it was planned over changing files, or stopped halfway
 	bool bAsksPerson = false;            // it stopped because of the version control system: its first problem says it all
 	std::vector<SAssetOp> Inverses;
@@ -1958,10 +1961,89 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 
 	// ---- Operations ----
 
+	using OnDone_T = std::function<void(const AssetOpOutcome_D& Outcome)>;
+
 	void SubmitOp (Ticket_T& Ticket, AssetOpRequest_D Request)
 	{
+		SubmitOp(Ticket, std::move(Request.OnDone), [&] (OnDone_T OnDone)
+		{
+			Request.OnDone = std::move(OnDone);
+			return Desc.Repairs->SubmitOp(std::move(Request));
+		});
+	}
+
+	// Submit hands the queue one operation of Ticket, with who is told of its end, and says its number.
+	void SubmitOp (Ticket_T& Ticket, OnDone_T OnDone, TFunctionRef<uint64(OnDone_T OnDone)> Submit)
+	{
+		const auto told = std::make_shared<const OnDone_T>(std::move(OnDone));
+		const uint64 op = Submit([this, alive = std::weak_ptr(Alive), told] (const AssetOpOutcome_D& Outcome)
+		{
+			if (!alive.expired())
+			{
+				OpenOps.erase(Outcome.Ticket);
+				(*told)(Outcome);
+			}
+		});
+		OpenOps.emplace(op, told);
 		++Ticket.OpsLeft;
-		Ticket.OpTickets.push_back(Desc.Repairs->SubmitOp(std::move(Request)));
+		Ticket.OpTickets.push_back(op);
+	}
+
+	// Whether a command stands between two of its operations, or between the parts of one: what it has done must not stay alone.
+	[[nodiscard]] bool IsHalfDone () const
+	{
+		return std::ranges::any_of(Tickets, [] (const Ticket_T& Ticket)
+		{
+			const bool bMoved = Ticket.Move != nullptr && !Ticket.Move->Back.empty();
+			return Ticket.OpsLeft != 0u && (bMoved || Ticket.bPartDone);
+		});
+	}
+
+	void DropWaiting ()
+	{
+		if (Desc.Repairs != nullptr && !IsHalfDone())
+		{
+			Desc.Repairs->DropOps();
+			const uint64 running = Desc.Repairs->GetRunningOp().Ticket;
+			std::vector<std::pair<uint64, std::shared_ptr<const OnDone_T>>> dropped(OpenOps.begin(), OpenOps.end());
+			std::erase_if(dropped, [running] (const auto& Op) { return Op.first == running; });
+			for (const auto& [op, onDone] : dropped)
+			{
+				OpenOps.erase(op);
+				AssetOpOutcome_D outcome;
+				outcome.Ticket = op;
+				outcome.Problems = { MakeRefusal({}, FString(kClosing)) };
+				(*onDone)(outcome);
+			}
+		}
+		for (Ticket_T& ticket : Tickets)
+		{
+			if (IsTold(ticket) && ticket.Stage == Stage_E::Waiting)
+			{
+				AddProblem(ticket, {}, kClosing);
+				End(ticket);
+			}
+		}
+	}
+
+	[[nodiscard]] bool IsWriting ()
+	{
+		const RunningOp_D running = Desc.Repairs != nullptr ? Desc.Repairs->GetRunningOp() : RunningOp_D {};
+		if (running.Ticket == 0u)
+		{
+			return IsHalfDone();
+		}
+		const std::pair progress(running.Ticket, running.StepsDone);
+		if (std::exchange(LastProgress, progress) != progress)
+		{
+			StandsFrom = platform::MakeDeadline(kStandstillSeconds);
+		}
+		return platform::ReadTimestamp() < StandsFrom
+			|| std::ranges::none_of(Desc.Registry->GetMounts().GetMounts(), [this] (const SMount& Mount)
+		{
+			const std::optional<FString> refusal = Desc.Repairs->GetRewriteRefusal(Mount.Id);
+			return refusal.has_value() && !refusal->IsEmpty();
+		});
 	}
 
 	// One of Ticket's operations has ended. The last ends it. One that stopped halfway is told of twice, the second time by a
@@ -1975,6 +2057,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		Ticket.FilesBefore += static_cast<uint32>(std::ranges::count(Ticket.FileSteps, true));
 		Ticket.FileSteps.clear();
 		Ticket.Written.clear();
+		Ticket.bPartDone = false;
 		if (--Ticket.OpsLeft == 0u && HaveDocumentsEnded(Ticket))
 		{
 			Finish(Ticket);
@@ -2128,12 +2211,16 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 	// and all of one that ends there, is OnDone's.
 	[[nodiscard]] std::function<bool(const AssetOpOutcome_D& Part)> MakeOnPart (const Ticket_T& Ticket)
 	{
-		return
-			[this, alive = std::weak_ptr(Alive), bGoesOn = CanGoOn(Ticket.Command.Kind)] (const AssetOpOutcome_D& Part)
+		return [this, alive = std::weak_ptr(Alive), number = Ticket.Number,
+			bGoesOn = CanGoOn(Ticket.Command.Kind)] (const AssetOpOutcome_D& Part)
 		{
 			if (bGoesOn && !alive.expired())
 			{
 				FollowOp(Part);
+				if (Ticket_T* const ticket = FindOpen(number))
+				{
+					ticket->bPartDone = true;
+				}
 			}
 			return bGoesOn;
 		};
@@ -2453,11 +2540,12 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 				AskForStatus();
 				EndOp(*ticket, Outcome);
 			};
-			++Ticket.OpsLeft;
-			Ticket.OpTickets.push_back(
-				bRetry
-					? Desc.Repairs->SubmitRetry(op->Mount, op->Id, std::move(done))
-					: Desc.Repairs->SubmitAbandon(op->Mount, op->Id, std::move(done)));
+			SubmitOp(Ticket, std::move(done), [&] (OnDone_T OnDone)
+			{
+				return bRetry
+					? Desc.Repairs->SubmitRetry(op->Mount, op->Id, std::move(OnDone))
+					: Desc.Repairs->SubmitAbandon(op->Mount, op->Id, std::move(OnDone));
+			});
 		}
 		if (Ticket.OpsLeft == 0u)
 		{
@@ -3873,7 +3961,10 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 	std::map<uint64, std::shared_ptr<MoveJob_T>> Halfway;   // by entry: undone, or done again, only in part
 	std::set<uint64> RefusedOnce;                           // entries whose last undo or redo wrote nothing, since a file was not as it had left it
 	std::map<SGuid, StoppedOp_D> Stopped;
-	std::vector<std::shared_ptr<SaveJob_T>> SavesUnderWay;   // in the order of the queue
+	std::vector<std::shared_ptr<SaveJob_T>> SavesUnderWay;       // in the order of the queue
+	std::map<uint64, std::shared_ptr<const OnDone_T>> OpenOps;   // of ours in the queue, by number, with who is told of the end
+	std::pair<uint64, uint32> LastProgress;                      // IsWriting's: of which operation how many steps were done
+	uint64 StandsFrom = 0u;                                      // a timestamp: from then on that one counts as standing still
 	std::shared_ptr<const std::vector<SelectionEntry_D>> Selected;
 	uint64 SelectedRevision = 0u;
 	AssetCommandStatus_D Status;       // of the last ticket that said something, for when none is at work
@@ -4082,6 +4173,18 @@ uint64 AssetCommands_T::Redo ()
 {
 	Impl->CheckOwnerThread();
 	return Impl->MoveInHistory(true);
+}
+
+void AssetCommands_T::DropWaiting ()
+{
+	Impl->CheckOwnerThread();
+	Impl->DropWaiting();
+}
+
+bool AssetCommands_T::IsWriting ()
+{
+	Impl->CheckOwnerThread();
+	return Impl->IsWriting();
 }
 
 void AssetCommands_T::Quiesce ()
