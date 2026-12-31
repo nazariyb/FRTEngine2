@@ -46,13 +46,14 @@ enum class Act_E : uint8
 	Switch,
 	SwitchBack,
 	Pop,
-	PutBack,   // a file that the command before took away is there again
-	Save       // another text in a file that git knows
+	PutBack,      // a file that the command before took away is there again
+	Save,         // another text in a file that git knows
+	SaveStashed   // the same in one that the newest stash has a change of
 };
 
 constexpr FStringLiteral kActNames[] = {
 	"clean -fd", "reset --hard", "checkout .", "add -A", "stash", "stash -u", "stash --staged", "switch",
-	"switch back", "stash pop", "(a file put back)", "(a file saved)"
+	"switch back", "stash pop", "(a file put back)", "(a file saved)", "(a file saved that is stashed)"
 };
 
 const std::vector<Act_E> kSequences[] = {
@@ -72,6 +73,8 @@ const std::vector<Act_E> kSequences[] = {
 	{ Act_E::Stash, Act_E::Save, Act_E::Pop },
 	{ Act_E::Save, Act_E::Switch, Act_E::SwitchBack },
 	{ Act_E::Add, Act_E::Switch, Act_E::SwitchBack },
+	{ Act_E::Stash, Act_E::SaveStashed, Act_E::Pop },
+	{ Act_E::StashAll, Act_E::SaveStashed, Act_E::Pop },
 };
 
 
@@ -173,9 +176,20 @@ public:
 		EXPECT_TRUE(Provider.Detect(FString::FromPath(Tree.ProjectContent())));
 	}
 
-	test::SProcessResult Run (std::vector<FString> Arguments) const
+	test::SProcessResult Run (const std::vector<FString>& Arguments) const
 	{
-		return test::RunGit(Git, Root, std::move(Arguments));
+		// Another thread's git ends, and takes the folder with it that this one's output was about to go to: that git has not
+		// begun, and is started once more.
+		test::SProcessResult result;
+		for (uint32 turn = 0u; turn < 100u; ++turn)
+		{
+			result = test::RunGit(Git, Root, Arguments);
+			if (result.ExitCode != -1 || !result.Errors.StartsWith("cannot create the child's standard handles"))
+			{
+				break;
+			}
+		}
+		return result;
 	}
 
 	// Everything as Start has it, with the files of Work. What the repository remembers of that is in these few files.
@@ -190,14 +204,14 @@ public:
 		(void)Run({ "update-index", "-q", "--refresh" });   // it says which files are not as they were
 	}
 
-	[[nodiscard]] bool Do (Act_E Act) const
+	[[nodiscard]] test::SProcessResult Do (Act_E Act) const
 	{
 		const std::vector<FString> arguments[] = {
 			{ "clean", "-fdq" }, { "reset", "-q", "--hard" }, { "checkout", "-q", "." }, { "add", "-A" },
 			{ "stash", "push", "-q" }, { "stash", "push", "-q", "-u" }, { "stash", "push", "-q", "--staged" },
 			{ "switch", "-q", "other" }, { "switch", "-q", "main" }, { "stash", "pop", "-q" }
 		};
-		return Run(arguments[static_cast<size_t>(Act)]).ExitCode == 0;
+		return Run(arguments[static_cast<size_t>(Act)]);
 	}
 
 	void See (const WorkTree_T& Before, uint64 StampBefore, Seen_T& Out)
@@ -245,7 +259,7 @@ private:
 			EXPECT_TRUE(platform::WriteFileText(Root / place.ToPath(), text));
 			arguments.push_back(place);
 		}
-		const FString listed = Run(std::move(arguments)).Output;
+		const FString listed = Run(arguments).Output;
 		auto text = texts.begin();
 		for (const FStringView id : listed.View().Split('\n', EStringSplit::SkipEmpty | EStringSplit::Trim))
 		{
@@ -264,7 +278,7 @@ private:
 			arguments.push_back(FString::Format("100644,{},{}", Ids.at(text), name));
 		}
 		EXPECT_EQ(Run({ "read-tree", "--empty" }).ExitCode, 0);
-		EXPECT_EQ(Run(std::move(arguments)).ExitCode, 0);
+		EXPECT_EQ(Run(arguments).ExitCode, 0);
 		return FString(Run({ "write-tree" }).Output.View().TrimEnd());
 	}
 
@@ -374,6 +388,19 @@ void Ask (
 	}
 }
 
+// A file that git knows, and that the newest stash has a change of; empty: it has none.
+[[nodiscard]] FString FindStashed (const ModelGit_T& Git)
+{
+	const Files_T index = Git.GetIndex();
+	const Stash_T& stash = Git.Stashes.front();
+	const auto found = std::ranges::find_if(stash.Work, [&] (const auto& File)
+	{
+		const FString* const head = FindText(stash.Head, File.first);
+		return index.contains(File.first) && head != nullptr && *head != File.second;
+	});
+	return found != stash.Work.end() ? found->first : FString();
+}
+
 // The first file that Before has and Now does not.
 [[nodiscard]] const std::pair<const FString, WorkFile_T>* FindGone (const WorkTree_T& Before, const Files_T& Now)
 {
@@ -431,6 +458,7 @@ protected:
 			Model.Git.Stashes.back().Untracked = start.Work;   // the older one: a pop without a stash before it takes that
 			real.Begin(start);
 			const WorkTree_T first = ReadWorkTree(Model.Git.GetRoot());
+			bool bInTheWay = false;   // of what the next pop brings
 			FString done =
 				FString::Format("{}, cut after {}:", kOperationNames[static_cast<uint32>(from.Operation)], from.Steps);
 			for (const Act_E act : kSequences[sequence])
@@ -439,16 +467,19 @@ protected:
 				SCOPED_TRACE(done.CStr());
 				const WorkTree_T beforeModel = ReadWorkTree(Model.Git.GetRoot());
 				const WorkTree_T beforeReal = ReadWorkTree(real.Root);
-				if (act == Act_E::PutBack || act == Act_E::Save)
+				if (act >= Act_E::PutBack)
 				{
 					const auto* const gone = FindGone(first, GetTexts(beforeModel));
 					const Files_T index = Model.Git.GetIndex();
-					const FString name = act == Act_E::Save ? index.rbegin()->first
+					const bool bSaves = act != Act_E::PutBack;
+					const FString name = act == Act_E::SaveStashed ? FindStashed(Model.Git)
+						: bSaves ? index.rbegin()->first
 						: gone != nullptr ? gone->first
 						: FString();
-					const FString text = act == Act_E::Save ? FString("збережено людиною\n")
+					const FString text = bSaves ? FString("збережено людиною\n")
 						: gone != nullptr ? gone->second.Text
 						: FString();
+					bInTheWay = bInTheWay || (act == Act_E::SaveStashed && !name.IsEmpty());
 					for (const std::filesystem::path& root : { Model.Git.GetRoot(), real.Root })
 					{
 						EXPECT_TRUE(name.IsEmpty() || platform::WriteFileText(root / name.ToPath(), text));
@@ -463,12 +494,18 @@ protected:
 				Seen_T one;
 				Seen_T other;
 				one.bWell = Model.Provider.Run(static_cast<GitCommand_E>(act));
-				other.bWell = real.Do(act);
+				const test::SProcessResult said = real.Do(act);
+				other.bWell = said.ExitCode == 0;
 				SeeModel(Model, beforeModel, stampOfModel, one);
 				real.See(beforeReal, stamp, other);
 				Ask(Model.Provider, Model.Git.GetRoot(), names, texts, bLast, bStash, one);
 				Ask(real.Provider, real.Root, names, texts, bLast, bStash, other);
-				EXPECT_EQ(one.bWell, other.bWell);
+				EXPECT_EQ(one.bWell, other.bWell) << said.ExitCode << ": " << said.Errors.CStr();
+				if (act == Act_E::Pop && bInTheWay)
+				{
+					EXPECT_FALSE(other.bWell);
+					++Refused;
+				}
 				EXPECT_EQ(one.bSeenByLook, other.bSeenByLook);
 				EXPECT_TRUE(one.Files == other.Files)
 					<< "the model has" << Describe(one.Files).CStr() << "\n  git has" << Describe(other.Files).CStr();
@@ -498,6 +535,7 @@ protected:
 	}
 
 	std::filesystem::path Git;
+	mutable std::atomic<uint32> Refused = 0u;   // pops, since a file that they would write was saved
 };
 }
 
@@ -527,6 +565,7 @@ TEST_F(OpLossMatrixGitTest_T, TheModelDoesWhatGitDoes)
 		}
 	}
 	const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began);
+	EXPECT_NE(Refused.load(), 0u);
 	RecordProperty("commands", static_cast<int>(played.load()));
 	std::printf("%u commands beside the real git in %lld ms\n", played.load(), static_cast<long long>(took.count()));
 }
