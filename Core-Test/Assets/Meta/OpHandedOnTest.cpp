@@ -710,7 +710,7 @@ TEST_F(OpHandedOnTest_T, FilesThatSomebodyBroughtBackAreNotDeletedASecondTimeUna
 TEST_F(OpHandedOnTest_T, AnAssetThatIsBackGetsItsMetaOutOfTheUndoFolder)
 {
 	Git.Commit();
-	std::erase_if(Git.Committed, [] (const auto& File) { return File.first.extension() == L".meta"; });
+	std::erase_if(Git.Committed, [] (const auto& File) { return File.first.extension() == ".meta"; });
 	EndBefore(MakeDeletion(), 2u * kAssets);
 	Git.Reset();
 	EXPECT_FALSE(Start());
