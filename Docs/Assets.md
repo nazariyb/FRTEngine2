@@ -3694,7 +3694,8 @@ a crash the next start finishes the operation; each step can run twice without h
   comment in the kept one does count. The line of the command says it too, "1 file as it was before is nowhere but in 'Local/Assets/Undo/<operation>'",
   and its "Details" name each file. An undo that is asked for a second time keeps its files in a new folder and leaves that
   one as it is. A program that
-  writes into the file in place changes the kept one with it; the undo finds that by the hash and refuses.
+  writes into the file in place changes the kept one with it; the undo finds that by the hash and refuses. When that is then
+  the only copy, it is named with its place like the others, and the words are "as it was saved last".
 
 ### References that lead nowhere
 

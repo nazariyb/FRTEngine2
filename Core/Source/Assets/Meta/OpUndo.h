@@ -154,6 +154,7 @@ struct OnlyCopy_D
 	std::vector<std::filesystem::path> Places;   // where it belongs, absolute. Empty: nobody knows
 	bool bThere = false;                         // it is at one of them yet, and a command that is at work may take it
 	FString Path;                                // the mount path of the place where a person looks for it. Empty: nobody knows
+	bool bNewer = false;                         // somebody has saved it since the operation began
 };
 
 

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -1191,6 +1192,40 @@ TEST_F(OpHandedOnTest_T, AMetaThatDiffersOnlyInWhereItWasIsNotTheLastOfItsKind)
 			CloseEditor();
 			EXPECT_EQ(platform::Stat(GetFolder(op)).has_value(), bComment || differs == Differs_E::InAnEarlierPlace);
 		}
+	}
+}
+
+// Most programs save into a new file. One that writes into the file itself writes into what the undo folder keeps as well, which
+// is the same one: then that is what the person has saved last, and it is of the step whose number it has.
+TEST_F(OpHandedOnTest_T, AFileThatWasSavedInPlaceIsNamedWhereItBelongs)
+{
+	for (const Way_E way : { Way_E::Retry, Way_E::Abandon })
+	{
+		SCOPED_TRACE(static_cast<int>(way));
+		SetBack();
+		const SAssetOp op = MakeDeletion();
+		EndBefore(op, 1u);
+		const FString file = GetFile("Rock", 1u);
+		{
+			std::ofstream saved(Tree->Abs(file), std::ios::binary | std::ios::trunc);
+			saved << FStringView(kOnly).GetData();
+		}
+		ASSERT_EQ(Repository_T::ReadText(GetFolder(op) / "2"), kOnly) << "the two names are of one file";
+		Git.Clean();
+		EXPECT_TRUE(way == Way_E::Retry ? Retry() : Abandon()) << Error.CStr();
+		EXPECT_EQ(Repository_T::ReadText(GetFolder(op) / "2"), kOnly);
+		ASSERT_EQ(Report.Kept.size(), 1u);
+		EXPECT_EQ(Report.Kept.front().Path, file);
+		const FString folder =
+			FString::FromPath(GetFolder(op).lexically_relative(Tree->Tree.ProjectDir()), EPathStyle::Generic);
+		EXPECT_TRUE(DescribeLeft(Report).Contains(
+			FString::Format("1 file as it was saved last is nowhere but in '{}'", folder)))
+			<< DescribeLeft(Report).CStr();
+		const std::vector<LeftFile_D> left = ListLeft(Report);
+		EXPECT_TRUE(std::ranges::contains(
+			left, FString::Format("'{}' as it was saved last is nowhere but in '{}/2'", file, folder),
+			&LeftFile_D::Why));
+		EXPECT_TRUE(Repository_T::ReadText(GetFolder(op) / "only-here.txt").Contains("2\tContent/Rock/1.png\n"));
 	}
 }
 

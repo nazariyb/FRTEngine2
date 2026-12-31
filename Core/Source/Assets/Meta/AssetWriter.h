@@ -168,8 +168,9 @@ struct AssetOpRest_D
 // A file as it was before an op, that only an undo folder has by now.
 struct KeptFile_D
 {
-	FString Path;   // where it was, a mount path. Empty: nobody knows
-	FString File;   // where it is, from the root whose folder it is
+	FString Path;          // where it was, a mount path. Empty: nobody knows
+	FString File;          // where it is, from the root whose folder it is
+	bool bNewer = false;   // as somebody has saved it since the op began
 };
 
 

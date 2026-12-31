@@ -359,6 +359,10 @@ private:
 	// Of the Move Step, whose file is at neither place: the name that it has in the folder of an operation that this one undoes.
 	[[nodiscard]] std::filesystem::path FindLentName (size_t Step) const;
 	[[nodiscard]] std::filesystem::path FindKeptFile (const hash::SContentHash& Hash) const;
+	// The files that the undo keeps, by their bytes.
+	[[nodiscard]] const std::vector<std::pair<hash::SContentHash, std::filesystem::path>>& GetKept () const;
+	// Of a kept file whose bytes no step knows: the step that it was kept for; kNoStep: nobody can tell.
+	[[nodiscard]] size_t FindStepOfSaved (const std::filesystem::path& File) const;
 	[[nodiscard]] std::filesystem::path WriteForQuestion (size_t Step) const;
 	[[nodiscard]] std::vector<Untrashed_D> FindUntrashed (const std::vector<bool>& Done) const;
 	// Takes those out of InOutFiles that the VCS has put away, into PutAway.

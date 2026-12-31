@@ -774,7 +774,7 @@ std::filesystem::path OpWatch_T::FindLentName (size_t Step) const
 	return lent != Lent->end() ? lent->second : std::filesystem::path();
 }
 
-std::filesystem::path OpWatch_T::FindKeptFile (const hash::SContentHash& Hash) const
+const std::vector<std::pair<hash::SContentHash, std::filesystem::path>>& OpWatch_T::GetKept () const
 {
 	if (!Kept.has_value())
 	{
@@ -791,8 +791,36 @@ std::filesystem::path OpWatch_T::FindKeptFile (const hash::SContentHash& Hash) c
 			}
 		});
 	}
-	const auto found = std::ranges::find(*Kept, Hash, &std::pair<hash::SContentHash, std::filesystem::path>::first);
-	return Hash.IsValid() && found != Kept->end() ? found->second : std::filesystem::path();
+	return *Kept;
+}
+
+std::filesystem::path OpWatch_T::FindKeptFile (const hash::SContentHash& Hash) const
+{
+	const auto& kept = GetKept();
+	const auto found = std::ranges::find(kept, Hash, &std::pair<hash::SContentHash, std::filesystem::path>::first);
+	return Hash.IsValid() && found != kept.end() ? found->second : std::filesystem::path();
+}
+
+/**
+ * Whoever writes into a file itself, instead of putting a new one in its place, writes into the kept one too: they are one file.
+ * It has the number of its step then, unless the writer has put the steps in another order: the file that this step had taken is
+ * there all the same, and it is another one that was saved.
+ */
+size_t OpWatch_T::FindStepOfSaved (const std::filesystem::path& File) const
+{
+	const auto getTaken = [] (const SAssetOpStep& Step)
+	{
+		return Step.Kind == EAssetOpStep::Trash ? Step.Hash
+			: MakesFile(Step) && Step.Prior == EAssetOpPrior::Holds ? Step.PriorHash
+			: hash::SContentHash();
+	};
+	const size_t step = FString::FromPath(File.filename()).ToUInt32().value_or(~0u);
+	const hash::SContentHash taken = step < Steps.size() ? getTaken(*Steps[step].Step) : hash::SContentHash();
+	const auto wanted =
+		std::ranges::count_if(Steps, [&] (const WatchedStep_D& Step) { return getTaken(*Step.Step) == taken; });
+	const auto there =
+		std::ranges::count(GetKept(), taken, &std::pair<hash::SContentHash, std::filesystem::path>::first);
+	return taken.IsValid() && there < wanted ? step : kNoStep;
 }
 
 void OpWatch_T::Begin (bool bReplay, const std::vector<bool>& Done)
@@ -2383,8 +2411,24 @@ std::vector<std::pair<std::filesystem::path, std::vector<OnlyCopy_D>>> OpWatch_T
 						steps.push_back(*second);
 					}
 				}
+				if (const size_t saved = hash.has_value() && steps.empty() && folder == UndoFolder
+					? FindStepOfSaved(file.front())
+					: kNoStep;
+					saved != kNoStep)
+				{
+					const auto isAt = [&] (const std::filesystem::path& Place)
+					{
+						return HashFileStable(Place) == hash;
+					};
+					if (isAt(Steps[saved].From) || isAt(Steps[saved].To))
+					{
+						continue;
+					}
+					steps.push_back(saved);
+					only.bNewer = true;
+				}
 				// Of the files in another folder that no step is about nobody has lost anything. One that cannot be read may be any.
-				if (hash.has_value()
+				if (hash.has_value() && !only.bNewer
 					&& (steps.empty()
 						? folder != UndoFolder
 						: std::ranges::any_of(

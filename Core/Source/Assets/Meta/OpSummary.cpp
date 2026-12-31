@@ -426,17 +426,23 @@ FString DescribeLeft (const SAssetWriteReport& Report)
 		FStringSetIgnoreCase names;
 		const FString folder(GetMountPathParent(Report.Kept.front().File));
 		bool bMore = false;
+		bool bBefore = true;
+		bool bNewer = true;
 		for (const KeptFile_D& file : Report.Kept)
 		{
 			names.insert(file.Path.IsEmpty() ? file.File : file.Path);
 			bMore = bMore || GetMountPathParent(file.File) != folder;
+			bBefore = bBefore && !file.bNewer && !file.Path.IsEmpty();
+			bNewer = bNewer && file.bNewer;
 		}
 		const size_t files = names.size();
 		text.AppendFormat(
 			"{}{} nowhere but in '{}'{}", text.IsEmpty() ? "" : ", ",
 			files == 1u
-				? FString("1 file as it was before is")
-				: FString::Format("{} files as they were before are", files),
+				? FString::Format("1 file{} is", bBefore ? " as it was before" : bNewer ? " as it was saved last" : "")
+				: FString::Format(
+					"{} files{} are", files,
+					bBefore ? " as they were before" : bNewer ? " as they were saved last" : ""),
 			unicode::ToDisplayText(folder), bMore ? " and in a folder beside it" : "");
 	}
 	if (const size_t metas = Report.LoneMetas.size(); metas != 0u)
@@ -465,7 +471,8 @@ std::vector<LeftFile_D> ListLeft (const SAssetWriteReport& Report)
 			file.Path.IsEmpty()
 				? FString::Format("'{}' is nowhere else", kept)
 				: FString::Format(
-					"'{}' as it was before is nowhere but in '{}'", unicode::ToDisplayText(file.Path), kept)
+					"'{}' as it was {} is nowhere but in '{}'", unicode::ToDisplayText(file.Path),
+					file.bNewer ? "saved last" : "before", kept)
 		});
 	}
 	for (const FString& meta : Report.LoneMetas)
