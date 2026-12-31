@@ -801,9 +801,9 @@ SMOKE_TEXTURES = ('Demo',)
 # assets (StreamableHeldChange) and new settings of the build service's tools (BuildServiceReconfigureTest). The end of the editor
 # and its scripted runs: the question before it closes (EditorClosingTest), the smoke test's waiting steps (SmokeSequence), what
 # a window is told, a request to close and dropped files (WindowEventsTest), and that a scripted run opens no file dialog (FileDialogTest).
-# An operation beside a Git command: with a git of its own (OpBesideGitTest_T) and with one that is played (OpWatchTest_T, and for an
-# asset with its meta OpWatchPairTest_T), one that was interrupted (OpLeftUnfinishedTest_T), and what is said of both (OpMessagesTest,
-# OpSummaryTest). Where the editor's windows stand at its first start, and which of them has the keyboard (EditorLayoutTest); and that
+# An operation beside a Git command: with a git of its own (OpBesideGitTest_T, and for an asset with its meta PairsBesideGitTest_T)
+# and with one that is played (OpWatchTest_T, OpWatchPairTest_T), one that was interrupted (OpLeftUnfinishedTest_T), and what is said
+# of both (OpMessagesTest, OpSummaryTest). Where the editor's windows stand at its first start, and which of them has the keyboard (EditorLayoutTest); and that
 # the panel of statistics asks the drive for its session's folder only when the answer may have changed (DebugTools).
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
@@ -956,7 +956,8 @@ REGISTRY_GATE_TESTS = (
     'Streaming/UnlabelledReferenceWait_T.*', 'RenamedMaterialTest.*', 'SubAssetRenameOrderTest.*',
     'StreamableHeldChange.*', 'BuildServiceReconfigureTest.*',
     'EditorClosingTest.*', 'SmokeSequence.*', 'WindowEventsTest.*', 'FileDialogTest.*',
-    'OpBesideGitTest_T.*', 'OpWatchTest_T.*', 'OpWatchPairTest_T.*', 'OpLeftUnfinishedTest_T.*', 'OpMessagesTest.*', 'OpSummaryTest.*',
+    'OpBesideGitTest_T.*', 'PairsBesideGitTest_T.*', 'OpWatchTest_T.*', 'OpWatchPairTest_T.*', 'OpLeftUnfinishedTest_T.*',
+    'OpMessagesTest.*', 'OpSummaryTest.*',
     'EditorLayoutTest.*', 'DebugTools.*',
 )
 # --nightly: the registry's benchmark suites in Release, the DISABLED_ ones included. Each pattern must name at least
