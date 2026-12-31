@@ -119,6 +119,10 @@ inline constexpr FStringLiteral kSecondPrefix = "second-";
 // False as well when one of them cannot be read.
 [[nodiscard]] bool HaveSameBytes (const std::filesystem::path& One, const std::filesystem::path& Other);
 
+// Whether the meta Other says all that Kept, a meta that an undo folder has, says of the same asset. Other may well know of more
+// places where the asset has been, and that it was where it is says nothing. A comment in Kept is one that Other lacks.
+[[nodiscard]] bool SaysNoMoreThan (const std::filesystem::path& Kept, const std::filesystem::path& Other);
+
 // Whether the step only writes a new meta: the lifecycle makes one that gets lost again, or its source went with it.
 [[nodiscard]] bool MakesNewMeta (const SAssetOpStep& Step);
 
@@ -373,8 +377,12 @@ private:
 	[[nodiscard]] bool MakeFolderFor (const std::filesystem::path& File, FString* OutError);
 	// The folders of other operations that this one copies from.
 	[[nodiscard]] std::vector<std::filesystem::path> FindKeepers () const;
-	// Whether what a kept file with the bytes Hash holds is where the step Step has it, or was replaced or deleted by it.
-	[[nodiscard]] bool IsHandedOn (size_t Step, const hash::SContentHash& Hash, const std::vector<bool>& Done) const;
+	// Whether what File, a kept file with the bytes Hash, holds is where the step Step has it, or was replaced or deleted by it.
+	[[nodiscard]] bool IsHandedOn (
+		size_t Step,
+		const std::filesystem::path& File,
+		const hash::SContentHash& Hash,
+		const std::vector<bool>& Done) const;
 	// Behind the Trash Step: whether a command has taken the file away after the last look, so that it never came to the Bin.
 	[[nodiscard]] bool WasTakenFirst (size_t Step);
 	// Those of Lost, which are in order, whose file the VCS has put away.

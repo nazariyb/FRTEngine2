@@ -636,7 +636,8 @@ bool NoteOnlyCopies (
 		}
 		for (const std::filesystem::path& place : file.Places)
 		{
-			entries.emplace_back(name, FString::FromPath(place.lexically_relative(OwnerRoot), EPathStyle::Generic));
+			const std::filesystem::path relative = place.lexically_relative(OwnerRoot);   // none from another volume
+			entries.emplace_back(name, FString::FromPath(relative.empty() ? place : relative, EPathStyle::Generic));
 		}
 	}
 	return WriteOnlyCopies(UndoFolder, entries, OutError);
@@ -683,8 +684,11 @@ bool RemoveUndoFolder (const std::filesystem::path& OwnerRoot, const std::filesy
 			size_t end = begin;
 			for (; end < files.size() && files[end].first == files[begin].first; ++end)
 			{
+				const std::filesystem::path place = OwnerRoot / files[end].second.ToPath();
 				bHandedOn = bHandedOn
-					|| (!files[end].second.IsEmpty() && HaveSameBytes(file, OwnerRoot / files[end].second.ToPath()));
+					|| (!files[end].second.IsEmpty()
+						&& (HaveSameBytes(file, place)
+							|| (GetMetaSource(files[end].second).has_value() && SaysNoMoreThan(file, place))));
 			}
 			if (!bHandedOn)
 			{

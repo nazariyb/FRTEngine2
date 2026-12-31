@@ -22,6 +22,7 @@
 
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/OpJournal.h"
 #include "Assets/Meta/OpSummary.h"
@@ -39,6 +40,7 @@ using frt::test::meta::CopyStep;
 using frt::test::meta::CWriterTree;
 using frt::test::meta::FileStep;
 using frt::test::meta::HashOf;
+using frt::test::meta::MakeMetaText;
 using frt::test::meta::MakeOp;
 using frt::test::meta::PathStep;
 using frt::test::meta::RewriteStep;
@@ -1069,6 +1071,126 @@ TEST_F(OpHandedOnTest_T, AnUndoFolderWithTheOnlyCopyOfAFileStays)
 		Tree->Write(GetMeta("Rock", 0u), GetSettings(0u));
 		CloseEditor();
 		EXPECT_FALSE(platform::Stat(GetFolder(op)).has_value());
+	}
+}
+
+// What was copied is where it was, whatever becomes of the copy.
+TEST_F(OpHandedOnTest_T, ACopyThatSomebodyHasSavedOverLosesNothing)
+{
+	for (const Way_E way : { Way_E::Start, Way_E::Retry, Way_E::Abandon })
+	{
+		SCOPED_TRACE(static_cast<int>(way));
+		SetBack();
+		const SAssetOp op = MakeDuplicates();
+		EndBefore(op, kFirstCopy + kAssets);
+		platform::RemoveFile(Tree->Abs(GetFile("RockX", 0u)));
+		Tree->Write(GetFile("RockX", 0u), "чужа");
+		EXPECT_TRUE(way == Way_E::Start ? Start() : way == Way_E::Retry ? Retry() : Abandon()) << Error.CStr();
+		EXPECT_TRUE(Report.Kept.empty()) << Report.Kept.front().Path.CStr();
+		EXPECT_FALSE(platform::Stat(GetFolder(op) / "only-here.txt").has_value());
+		EXPECT_EQ(Tree->Read(GetFile("RockX", 0u)), "чужа");
+		CloseEditor();
+		EXPECT_FALSE(platform::Stat(GetFolder(op)).has_value());
+	}
+}
+
+// Whoever gives up the undo of a rename leaves metas that say where their assets have been. What they said before the rename is
+// nothing that a person had written: only what differs in anything else, or what is of another asset, is the last of its kind.
+TEST_F(OpHandedOnTest_T, AMetaThatDiffersOnlyInWhereItWasIsNotTheLastOfItsKind)
+{
+	enum class Differs_E : uint8
+	{
+		OnlyInPlace,
+		InASetting,
+		InAComment,
+		InItsGuid,
+		InAnEarlierPlace
+	};
+
+
+	for (const Differs_E differs : {
+		Differs_E::OnlyInPlace, Differs_E::InASetting, Differs_E::InAComment, Differs_E::InItsGuid,
+		Differs_E::InAnEarlierPlace
+	})
+	{
+		for (const uint32 step : { 1u, 3u, 5u })
+		{
+			SCOPED_TRACE(FString::Format("{}, step {}", static_cast<int>(differs), step).CStr());
+			SetBack();
+			const bool bComment = differs == Differs_E::InAComment;
+			std::vector<SAssetOpStep> steps { PathStep(EAssetOpStep::MakeFolder, "/Project/RockX") };
+			std::vector<SAssetOpStep> written;
+			for (uint32 asset = 0u; asset < kAssets; ++asset)
+			{
+				const SGuid guid = SGuid::NewRandom();
+				std::vector<FString> former;
+				if (differs == Differs_E::InAnEarlierPlace)
+				{
+					former.emplace_back(FString::Format("/Project/Раніше/{}.png", asset));
+				}
+				const FString before = MakeMetaText(guid, former) + (bComment ? "# нотатка\n" : "");
+				former.push_back(GetFile("Rock", asset));
+				platform::RemoveFile(Tree->Abs(GetMeta("Rock", asset)));
+				Tree->Write(GetMeta("Rock", asset), before);
+				steps.push_back(
+					FileStep(EAssetOpStep::Move, GetFile("Rock", asset), GetPicture(asset), GetFile("RockX", asset)));
+				steps.push_back(FileStep(EAssetOpStep::Move, GetMeta("Rock", asset), before, GetMeta("RockX", asset)));
+				written.push_back(RewriteStep(GetMeta("RockX", asset), MakeMetaText(guid, std::move(former)), before));
+			}
+			steps.insert(steps.end(), written.begin(), written.end());
+			steps.push_back(PathStep(EAssetOpStep::RemoveEmptyFolder, "/Project/Rock"));
+			const SAssetOp op = MakeOp(std::move(steps));
+			EndBefore(RunAndInvert(op), step);
+			if (differs != Differs_E::OnlyInPlace && !bComment)
+			{
+				const FString meta = GetMeta(Tree->Exists(GetMeta("Rock", 1u)) ? "Rock" : "RockX", 1u);
+				SMetaParseResult parsed;
+				ParseMeta(Tree->Read(meta), parsed);
+				const FString now = differs == Differs_E::InItsGuid ? MakeMetaText(SGuid::NewRandom())
+					: differs == Differs_E::InAnEarlierPlace ? MakeMetaText(parsed.Meta.Guid)
+					: Tree->Read(meta) + "Labels:\n  - Моя\n";
+				platform::RemoveFile(Tree->Abs(meta));
+				Tree->Write(meta, now);
+			}
+			EXPECT_TRUE(Abandon()) << Error.CStr();
+			CloseEditor();
+			if (differs == Differs_E::OnlyInPlace)
+			{
+				EXPECT_TRUE(Report.Kept.empty()) << Report.Kept.front().Path.CStr();
+				EXPECT_TRUE(ReadAll(Tree->Tree.ProjectDir() / "Local/Assets/Undo").empty());
+				continue;
+			}
+			// As it was before the rename, and where somebody has saved another one since, also as the rename had left it.
+			const FString folder = FString::FromPath(GetFolder(op).filename());
+			const auto kept = std::ranges::find_if(Report.Kept, [&] (const KeptFile_D& File)
+			{
+				return File.Path == GetMeta("Rock", 1u) && File.File.Contains(folder);
+			});
+			ASSERT_NE(kept, Report.Kept.end());
+			EXPECT_EQ(Report.Kept.size(), 2u);
+			EXPECT_EQ(
+				std::ranges::any_of(
+					Report.Kept, [] (const KeptFile_D& File) { return File.Path.EndsWith("/0.png.meta"); }),
+				bComment);
+			EXPECT_TRUE(platform::Stat(GetFolder(op)).has_value());
+
+			// The note of an earlier engine names all of them, and each start asks again.
+			const FString place = "Content/Rock/1.png.meta";
+			platform::RemoveFile(Tree->Abs(GetMeta("Rock", 1u)));
+			ASSERT_TRUE(platform::MakeFolder(Tree->Abs("/Project/Rock")));
+			SMetaParseResult parsed;
+			ParseMeta(Repository_T::ReadText(Tree->Tree.ProjectDir() / kept->File.ToPath()), parsed);
+			parsed.Meta.FormerPaths = { FString("/Project/Інде/1.png") };
+			FString other;
+			ASSERT_TRUE(EmitMeta(parsed.Meta, other));
+			Tree->Write(GetMeta("Rock", 1u), other);
+			ASSERT_TRUE(platform::WriteFileText(
+				GetFolder(op) / "only-here.txt",
+				FString::Format(
+					"Ці файли є тільки тут.\n{}\t{}\n", FString::FromPath(kept->File.ToPath().filename()), place)));
+			CloseEditor();
+			EXPECT_EQ(platform::Stat(GetFolder(op)).has_value(), bComment || differs == Differs_E::InAnEarlierPlace);
+		}
 	}
 }
 

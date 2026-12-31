@@ -1575,6 +1575,10 @@ std::vector<WatchedStep_D> CAssetWriter::ListWatched (const SAssetOp& Op) const
 			: step.Kind == EAssetOpStep::CopyFile ? Resolve(step.ToPath, one.To, one.Provider)
 			: false;
 		one.Provider = bResolved ? one.Provider : nullptr;
+		if (FString key; step.Kind == EAssetOpStep::CopyFile && !ResolveCopySource(step, one.From, key))
+		{
+			one.From.clear();
+		}
 		watched.push_back(std::move(one));
 	}
 	return watched;

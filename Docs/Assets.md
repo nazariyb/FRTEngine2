@@ -3689,7 +3689,9 @@ a crash the next start finishes the operation; each step can run twice without h
   goes when the process that owns the project starts or ends, but for what an unfinished operation needs. A folder that has
   the only copy of a file stays as well, however the operation ended that git or somebody else had disturbed: `only-here.txt`
   in it names the file and its place, and the log says so at every start until the file is somewhere else or the folder is
-  deleted. The line of the command says it too, "1 file as it was before is nowhere but in 'Local/Assets/Undo/<operation>'",
+  deleted. A copy that somebody has saved over is no such file while the original is there. Nor is a `.meta` whose asset has
+  one that says all of it: the same GUID, the same settings, and every place, name and GUID that the asset had before. A
+  comment in the kept one does count. The line of the command says it too, "1 file as it was before is nowhere but in 'Local/Assets/Undo/<operation>'",
   and its "Details" name each file. An undo that is asked for a second time keeps its files in a new folder and leaves that
   one as it is. A program that
   writes into the file in place changes the kept one with it; the undo finds that by the hash and refuses.

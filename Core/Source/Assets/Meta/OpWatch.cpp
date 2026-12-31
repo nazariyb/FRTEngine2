@@ -9,6 +9,7 @@
 #include <unordered_set>
 
 #include "Assets/FileHash.h"
+#include "Assets/Meta/AssetCommandPlanners.h"
 #include "Assets/Meta/LifecycleTypes.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
@@ -129,6 +130,35 @@ bool HaveSameBytes (const std::filesystem::path& One, const std::filesystem::pat
 	return hash.has_value() && hash == HashFileStable(Other);
 }
 
+bool SaysNoMoreThan (const std::filesystem::path& Kept, const std::filesystem::path& Other)
+{
+	const std::optional<FString> kept = platform::ReadFileText(Kept);
+	const std::optional<FString> other = kept.has_value() ? platform::ReadFileText(Other) : std::nullopt;
+	if (!other.has_value() || HasTextComments(*kept))
+	{
+		return false;
+	}
+	SMetaParseResult mine;
+	SMetaParseResult its;
+	ParseMeta(*kept, mine);
+	ParseMeta(*other, its);
+	const auto hasAll = [] (const auto& All, const auto& Some)
+	{
+		return std::ranges::all_of(Some, [&All] (const auto& One) { return std::ranges::contains(All, One); });
+	};
+	const FString place = FString::FromPath(Other, EPathStyle::Generic);
+	std::erase_if(mine.Meta.FormerPaths, [&place] (const FString& Former)
+	{
+		FStringView mount;
+		FStringView relative;
+		return SplitMountPath(Former, mount, relative) && place.EndsWith(FString::Format("/Content/{}.meta", relative));
+	});
+	return mine.State == EMetaParseState::Ok && its.State == EMetaParseState::Ok && mine.Meta.Guid.IsValid()
+		&& mine.Meta.Guid == its.Meta.Guid && HasSameSettings(mine.Meta, its.Meta)
+		&& hasAll(its.Meta.FormerPaths, mine.Meta.FormerPaths) && hasAll(its.Meta.FormerNames, mine.Meta.FormerNames)
+		&& hasAll(its.Meta.Aliases, mine.Meta.Aliases);
+}
+
 bool MakesNewMeta (const SAssetOpStep& Step)
 {
 	return Step.Kind == EAssetOpStep::WriteFile && Step.Prior == EAssetOpPrior::Absent
@@ -211,7 +241,8 @@ OpWatch_T::OpWatch_T (
 	}
 }
 
-// Of each folder that the operation takes a file from or puts one into, one file: all of them are in the same repository.
+// Of each folder that the operation takes a file from or puts one into, one file: all of them are in the same repository. What a
+// copy is made from may be anywhere.
 std::vector<FString> OpWatch_T::ListPlaces (const IVcsProvider& Provider) const
 {
 	std::vector<FString> files;
@@ -220,7 +251,9 @@ std::vector<FString> OpWatch_T::ListPlaces (const IVcsProvider& Provider) const
 	{
 		for (const std::filesystem::path* const file : { &step.From, &step.To })
 		{
-			if (step.Provider == &Provider && !file->empty() && folders.insert(file->parent_path()).second)
+			if (step.Provider == &Provider && !file->empty()
+				&& (file == &step.To || step.Step->Kind != EAssetOpStep::CopyFile)
+				&& folders.insert(file->parent_path()).second)
 			{
 				files.push_back(FString::FromPath(*file));
 			}
@@ -2208,13 +2241,22 @@ std::vector<std::filesystem::path> OpWatch_T::FindKeepers () const
 
 /**
  * A step that is done has deleted the file, or replaced it as it was asked to: what it has written is there. Everywhere else the
- * bytes themselves have to be at one of the step's places. Whether another file there is what somebody has saved since or what a
- * command has put there (`git reset --hard`), nobody can tell, and a folder that stays is no loss.
+ * bytes themselves have to be at one of the step's places, or, of a meta, one that says the same. Whether another file there is
+ * what somebody has saved since or what a command has put there (`git reset --hard`), nobody can tell, and a folder that stays is
+ * no loss.
  */
-bool OpWatch_T::IsHandedOn (size_t Step, const hash::SContentHash& Hash, const std::vector<bool>& Done) const
+bool OpWatch_T::IsHandedOn (
+	size_t Step,
+	const std::filesystem::path& File,
+	const hash::SContentHash& Hash,
+	const std::vector<bool>& Done) const
 {
 	const WatchedStep_D& step = Steps[Step];
-	const auto isAt = [&Hash] (const std::filesystem::path& Place) { return HashFileStable(Place) == Hash; };
+	const bool bMeta = GetMetaSource(step.Step->ToPath.IsEmpty() ? step.Step->Path : step.Step->ToPath).has_value();
+	const auto isAt = [&] (const std::filesystem::path& Place)
+	{
+		return HashFileStable(Place) == Hash || (bMeta && SaysNoMoreThan(File, Place));
+	};
 	const bool bDone = (States[Step].bDone && !States[Step].bOther) || (Step < Done.size() && Done[Step]);
 	if (std::ranges::binary_search(PutAway, Step) || std::ranges::contains(Binned, Step))
 	{
@@ -2231,6 +2273,11 @@ bool OpWatch_T::IsHandedOn (size_t Step, const hash::SContentHash& Hash, const s
 	if (step.Step->Kind == EAssetOpStep::Move)
 	{
 		return isAt(step.From);
+	}
+	// What a copy is made from is where it was, whatever has become of the copy.
+	if (step.Step->Kind == EAssetOpStep::CopyFile && !IsKeptFile(step.Step->Path) && isAt(step.From))
+	{
+		return true;
 	}
 	const hash::SContentHash written =
 		step.Step->Kind == EAssetOpStep::WriteFile ? hash::HashContent(step.Step->Bytes) : step.Step->Hash;
@@ -2340,7 +2387,8 @@ std::vector<std::pair<std::filesystem::path, std::vector<OnlyCopy_D>>> OpWatch_T
 				if (hash.has_value()
 					&& (steps.empty()
 						? folder != UndoFolder
-						: std::ranges::any_of(steps, [&] (size_t Step) { return IsHandedOn(Step, *hash, Done); })))
+						: std::ranges::any_of(
+							steps, [&] (size_t Step) { return IsHandedOn(Step, file.front(), *hash, Done); })))
 				{
 					continue;
 				}
