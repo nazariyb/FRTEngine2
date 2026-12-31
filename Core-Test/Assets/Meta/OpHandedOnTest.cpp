@@ -26,6 +26,7 @@
 #include "Assets/Meta/OpJournal.h"
 #include "Assets/Meta/OpUndo.h"
 #include "Assets/Meta/ProblemList.h"
+#include "Assets/RecordFrames.h"
 #include "Assets/Vcs/NoneVcsProvider.h"
 #include "Containers/String.h"
 #include "Platform/FileMove.h"
@@ -1416,6 +1417,28 @@ INSTANTIATE_TEST_SUITE_P(
 		<< kEventNames[static_cast<size_t>(std::get<2>(Info.param))]).GetString();
 });
 
+
+// What a folder said of its files outlives the operation whose log nobody can read, and gets more beside it.
+TEST_F(OpHandedOnTest_T, ADamagedJournalAddsToWhatAnUndoFolderSays)
+{
+	const SAssetOp op = MakeRename();
+	LeaveOnlyCopy(op);
+	ASSERT_TRUE(platform::WriteFileText(GetFolder(op) / "78", "друга"));
+	SOpJournalEntry entry;
+	entry.Op = op;
+	std::vector<uint8> bytes = EncodeOpJournalBegin(entry);
+	const std::optional<record_frames::SFrame> begin = record_frames::ReadFrame(bytes, 0u);
+	ASSERT_TRUE(begin.has_value());
+	bytes[begin->Size + record_frames::FrameHeaderBytes + 3u] ^= 0x20u;   // the first step; the others are whole
+	ASSERT_TRUE(platform::MakeFolder(Tree->Writer->GetJournalPath().parent_path()));
+	ASSERT_TRUE(platform::WriteFileBytes(Tree->Writer->GetJournalPath(), bytes));
+	EXPECT_TRUE(Abandon()) << Error.CStr();
+	const FString note = Repository_T::ReadText(GetFolder(op) / "only-here.txt");
+	EXPECT_TRUE(note.Contains("77\tContent/Rock/була.png")) << note.CStr();
+	EXPECT_TRUE(note.Contains("78")) << note.CStr();
+	CloseEditor();
+	EXPECT_TRUE(std::ranges::contains(FindTexts(), FString(kOnly)));
+}
 
 // ---- What a person reads of it ----
 
