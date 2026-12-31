@@ -1398,12 +1398,16 @@ void ReadUnfinished (const WriterSet_D& Set, std::span<const FString> Whys, Writ
 		const std::optional<SOpJournalEntry> entry = Set.Writers[root]->GetUnfinished(&error);
 		if (const FString waits = entry.has_value() ? Set.Writers[root]->GetWhyItWaits() : FString(); !waits.IsEmpty())
 		{
-			Out.Unfinished[root] = Unfinished_D { entry->Op.Id, FString(), DescribeWaitingOpInPanel(entry->Op, waits) };
+			Out.Unfinished[root] =
+				Unfinished_D { entry->Op.Id, entry->Op.Verb, DescribeWaitingOpInPanel(entry->Op, waits) };
 		}
 		else if (entry.has_value())
 		{
-			Out.Unfinished[root] =
-				Unfinished_D { entry->Op.Id, entry->Op.Verb, root < Whys.size() ? Whys[root] : FString() };
+			const bool bHasWhy = root < Whys.size() && !Whys[root].IsEmpty();
+			Out.Unfinished[root] = Unfinished_D {
+				entry->Op.Id, entry->Op.Verb,
+				DescribeWaitingOpInPanel(entry->Op, bHasWhy ? Whys[root].View() : FStringView("it was interrupted"))
+			};
 		}
 		else if (!error.IsEmpty())
 		{

@@ -2703,7 +2703,10 @@ TEST_F(OpWatchTest_T, AStartSaysThatFilesAreInTheStash)
 		"files that it had moved are gone. 0 of 8 files are in BulkA, 7 are in Git's stash, 1 is gone";
 	EXPECT_TRUE(started.bAsksPerson);
 	EXPECT_EQ(error, why);
-	EXPECT_EQ(Tree->Writer->GetWhyItWaits(), why);
+	EXPECT_EQ(
+		Tree->Writer->GetWhyItWaits(),
+		"files that it had moved are gone. When it was looked at last, files of it were in Git's stash, and others were gone")
+		<< "numbers grow old";
 	EXPECT_EQ(questions, 1u);
 
 	// Popped: then the person decides.
@@ -2955,7 +2958,7 @@ TEST_F(OpWatchTest_T, ARetryIsRefusedWhenAStashComesBetweenItsTwoLooks)
 		EXPECT_FALSE(Tree->Exists("/Project/n.txt"));
 		EXPECT_EQ(
 			Tree->Writer->GetWhyItWaits(),
-			"Git changed files while they were being moved. 0 of 8 files are in BulkA, 8 are in Git's stash");
+			"Git changed files while they were being moved. When it was looked at last, files of it were in Git's stash");
 
 		Provider.PutAway.clear();   // popped
 		for (uint32 file = 0u; file < kFiles; ++file)
@@ -3025,7 +3028,7 @@ TEST_F(OpWatchTest_T, ARetryThatFailsSaysWhyAndForgetsNothingThatWasLookedAt)
 	EXPECT_STREQ(Where().CStr(), "-NNNOOOO");
 	const FString why = Tree->Writer->GetWhyItWaits();
 	EXPECT_TRUE(why.Contains("'/Project/Bulk/6.txt'")) << why.CStr();
-	EXPECT_TRUE(why.EndsWith(". 3 of 8 files are in BulkA, 1 is gone")) << why.CStr();
+	EXPECT_TRUE(why.EndsWith(". When it was looked at last, files of it were gone")) << why.CStr();
 	EXPECT_FALSE(why.Contains("Git changed files")) << why.CStr();
 	SOpJournalEntry left;
 	SAssetWriteReport ended;

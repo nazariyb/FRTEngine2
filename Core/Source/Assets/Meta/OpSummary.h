@@ -1,5 +1,6 @@
 #pragma once
 
+#include <span>
 #include <vector>
 
 #include "Core.h"
@@ -47,6 +48,9 @@ struct VcsStop_D
 // Why Op waits then: "Git changed files while they were being moved. 149 of 400 files are in RockX, 5 that Git had removed were
 // put back".
 [[nodiscard]] FRT_CORE_API FString DescribeStoppedOp (const SAssetOp& Op, const VcsStop_D& Stop);
+// The same for the journal, which is read for as long as the op waits, while files come and go: without a number. "... When it
+// was looked at last, files of it were in Git's stash".
+[[nodiscard]] FRT_CORE_API FString DescribeHeldOp (const SAssetOp& Op, const VcsStop_D& Stop);
 // "Git is changing files, and has not come to an end. If no git is running, delete '<LockFile>'".
 [[nodiscard]] FRT_CORE_API FString DescribeStillChanging (FStringView Vcs, const FString& LockFile);
 // Why nobody goes on with Op while its VCS has the files of Steps put away: "150 of 400 files are in Git's stash: take them out
@@ -67,6 +71,8 @@ struct VcsStop_D
 [[nodiscard]] FRT_CORE_API FString DescribeBinned (size_t Files);
 // "After "git stash pop", 2 assets will stand apart from their .meta: ...", of an op that was abandoned.
 [[nodiscard]] FRT_CORE_API FString DescribeApart (size_t Assets);
+// Of how many assets Files are, an asset and its meta counted as one.
+[[nodiscard]] FRT_CORE_API size_t CountAssets (std::span<const FString> Files);
 // What to tell whoever gave the command of an op that waits for a person (bAsksPerson): why, what the two ways on are, and
 // each file that the VCS took away, by its mount path.
 [[nodiscard]] FRT_CORE_API std::vector<SDiagnostic> ListStoppedOp (const SAssetWriteReport& Report);

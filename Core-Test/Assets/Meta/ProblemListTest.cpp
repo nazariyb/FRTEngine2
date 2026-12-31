@@ -2174,7 +2174,8 @@ TEST(ProblemList, AnOperationThatDidNotEndIsOneEntryWithRetryAndAbandon)
 		EXPECT_EQ(lines[0].Origin, ProblemOrigin_E::Operation);
 		EXPECT_EQ(lines[0].Asset, "/Project");
 		EXPECT_EQ(lines[0].Problem.Severity, ESeverity::Error);
-		EXPECT_TRUE(lines[0].Problem.Message.Contains("'move'")) << lines[0].Problem.Message.CStr();
+		EXPECT_TRUE(lines[0].Problem.Message.View().StartsWith("A move could not go on. The move of "))
+			<< lines[0].Problem.Message.CStr();
 		const std::vector<SProblemFixIt> fixIts = GetProblemFixIts(lines[0], world.Context());
 		ASSERT_EQ(fixIts.size(), 2u) << DescribeFixes(fixIts).CStr();
 		EXPECT_EQ(fixIts[0].Label, "Retry");

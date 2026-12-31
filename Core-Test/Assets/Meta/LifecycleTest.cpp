@@ -1084,6 +1084,33 @@ TEST(LifecycleTest, ApplyingTheRepairsLeavesNothingToRepair)
 }
 
 // §4.7: the switches cover automatic repairs only; a person's command writes its metas whatever AutoRepairMetas says.
+// Nobody knows whether somebody has moved a meta on purpose. Whether it has its file there says what can be done.
+TEST(LifecycleTest, ALostMetaThatIsElsewhereSaysWhetherTheAssetIsAtTwoPlaces)
+{
+	for (const bool bTwice : { true, false })
+	{
+		SCOPED_TRACE(bTwice);
+		SWorld world;
+		world.AddPaired("/Project/A.png", G1, "a");
+		world.LoseMeta("/Project/A.png", Settled);
+		if (bTwice)
+		{
+			world.AddPaired("/Project/B.png", G1, "a").LastEventMs = world.Now - Settled;
+		}
+		world.AddMeta("/Project/B.png.meta", G1, Settled, !bTwice);
+		const SLifecycleResult result = RunAnswering(world);
+		const auto found = std::ranges::find(result.Problems, Meta008, &SDiagnostic::Code);
+		ASSERT_NE(found, result.Problems.end());
+		EXPECT_EQ(
+			found->Message,
+			FString::Format(
+				"its meta is gone, and its GUID {} is in /Project/B.png.meta, {}", G1.ToString(),
+				bTwice
+					? "which has its file too: the same asset is at two places. Delete one of the two, or give this file a new GUID"
+					: "which has no file beside it. Move that meta back to this file, or give this file a new GUID"));
+	}
+}
+
 TEST(LifecycleTest, ACommandIgnoresAutoRepairMetas)
 {
 	for (const SCase& testCase : GetCases())

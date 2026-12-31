@@ -467,7 +467,7 @@ private:
 	}
 
 	// §4.7 "Paired, meta gone": a known identity is never reminted. A lost meta is restored from a verified copy, and only
-	// when its GUID is not live in another meta, since then the meta moved on purpose and a restore would duplicate it.
+	// when its GUID is not live in another meta, since then the meta has moved and a restore would duplicate it.
 	void EvaluateLostMeta (uint32 Index)
 	{
 		const SLifecycleSource& source = Facts.Sources[Index];
@@ -498,9 +498,11 @@ private:
 			AddProblem(
 				ESeverity::Error, Meta008, source.MountPath,
 				FString::Format(
-					"its meta is gone and its GUID {} is now in {}: the meta "
-					"moved on purpose (an identity transfer), so it is not restored. Give this file a new GUID, or move the meta back",
-					source.RecordGuid.ToString(), Facts.LiveGuids[elsewhere.front()].MetaPath));
+					"its meta is gone, and its GUID {} is in {}, {}", source.RecordGuid.ToString(),
+					Facts.LiveGuids[elsewhere.front()].MetaPath,
+					HasFile(elsewhere.front())
+						? "which has its file too: the same asset is at two places. Delete one of the two, or give this file a new GUID"
+						: "which has no file beside it. Move that meta back to this file, or give this file a new GUID"));
 			for (const uint32 index : elsewhere)
 			{
 				const int32 orphan = FindOrphan(Facts.LiveGuids[index].MetaPath);

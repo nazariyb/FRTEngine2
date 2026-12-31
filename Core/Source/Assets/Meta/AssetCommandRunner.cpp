@@ -3410,6 +3410,25 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 
 	[[nodiscard]] static bool IsError (const SDiagnostic& Problem) { return Problem.Severity == ESeverity::Error; }
 
+	// An asset and its meta are one; an error about no file counts by itself.
+	[[nodiscard]] static size_t CountAssetsWithErrors (const std::vector<SDiagnostic>& Problems)
+	{
+		std::vector<FString> files;
+		size_t others = 0u;
+		for (const SDiagnostic& problem : Problems)
+		{
+			if (IsError(problem) && !problem.Subject.IsEmpty())
+			{
+				files.push_back(problem.Subject);
+			}
+			else if (IsError(problem))
+			{
+				++others;
+			}
+		}
+		return CountAssets(files) + others;
+	}
+
 	// Says what became of Ticket, by its problems.
 	void End (Ticket_T& Ticket)
 	{
@@ -3451,9 +3470,9 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			outcome.Text += FString::Format(" ({} of {} files)", errors, outcome.FilesTotal);
 		}
-		else if (errors > 1u)
+		else if (const size_t assets = CountAssetsWithErrors(outcome.Problems); assets > 1u)
 		{
-			outcome.Text += FString::Format(" (and {} more)", errors - 1u);
+			outcome.Text += FString::Format(" (and {} more)", assets - 1u);
 		}
 		outcome.Text += Ticket.Remark;
 		if (Ticket.Command.Kind == AssetCommandKind_E::Save && Ticket.Move == nullptr && outcome.FilesTotal == 0u)

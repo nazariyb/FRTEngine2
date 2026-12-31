@@ -4501,7 +4501,11 @@ TEST(AssetRepairs, AnUnfinishedOperationKeepsItsOwnReason)
 		ASSERT_EQ(lines.size(), 1u);
 		EXPECT_EQ(lines[0].Id, unfinished);
 		EXPECT_EQ(lines[0].Verb, "delete");
-		EXPECT_EQ(lines[0].Why, "locked by Оля");
+		EXPECT_EQ(
+			lines[0].Why,
+			"A deletion could not go on. The deletion of /Project/a.png (2 files) is not finished: locked by Оля. \"Retry\" "
+			"goes on with what is there now, \"Abandon\" ends it where it stands and puts back files that got lost on the "
+			"way");
 	};
 	checkLine();
 	Told_T told;

@@ -400,7 +400,7 @@ void AddToBatch (std::vector<SProviderBatch<T>>& Batches, IVcsProvider* Provider
 // what became of the rest of it. Whether it is planned again is its caller's to know.
 [[nodiscard]] SVcsResult FailStale (const SAssetWriteReport& Report)
 {
-	const size_t more = Report.Whys.size() - 1u;
+	const size_t more = std::max<size_t>(CountAssets(Report.Changed), 1u) - 1u;
 	return Failure(FString::Format(
 		"{}{}; {}", Report.Whys.front(), more > 0u ? FString::Format(" (and {} more)", more) : FString(),
 		Report.bChangedDisk ? "the rest of the operation is done" : "nothing was written"));
@@ -1373,7 +1373,9 @@ SVcsResult CAssetWriter::StopForVcs (SPlan& Plan, bool bReplay, bool bMayWait, S
 		stop.Gone = Report.Gone.size();
 	}
 	stop.Done = watch.FindDone();
-	const FString why = DescribeStoppedOp(Plan.Entry.Op, stop);
+	// A start says it once, and what it says stands in the panel while the files are on their way: without numbers.
+	const FString why =
+		bMayWait || stop.bChanged ? DescribeStoppedOp(Plan.Entry.Op, stop) : DescribeHeldOp(Plan.Entry.Op, stop);
 	const bool bBegun = bReplay || Report.bChangedDisk;
 	Plan.bEnded = bBegun && watch.IsOfNewMetasOnly() && Journal.End(Plan.Entry.Op.Id);
 	if (Plan.bEnded)
@@ -1384,7 +1386,7 @@ SVcsResult CAssetWriter::StopForVcs (SPlan& Plan, bool bReplay, bool bMayWait, S
 	{
 		Report.bAsksPerson = true;
 		FString error;
-		if (!Journal.Hold(Plan.Entry.Op.Id, why, watch.HasLooked(), &error))
+		if (!Journal.Hold(Plan.Entry.Op.Id, DescribeHeldOp(Plan.Entry.Op, stop), watch.HasLooked(), &error))
 		{
 			log::Warning(
 				log::Assets, "The operation journal '{}' does not say why '{}' stopped: {}",
@@ -1421,7 +1423,7 @@ void CAssetWriter::HoldAgain (const SAssetOp& Op, const FString& Reason, bool bL
 	}
 	OutReport.WhyUnfinished = DescribeStoppedOp(Op, stop);
 	FString error;
-	OutReport.bAsksPerson = Journal.Hold(Op.Id, OutReport.WhyUnfinished, bLooked, &error);
+	OutReport.bAsksPerson = Journal.Hold(Op.Id, DescribeHeldOp(Op, stop), bLooked, &error);
 	if (!OutReport.bAsksPerson)
 	{
 		log::Warning(
@@ -1764,7 +1766,12 @@ SVcsResult CAssetWriter::ExecuteMovesOrTrashes (
 			? provider.MoveWatched(moves[batch].Items, watch)
 			: provider.DeleteWatched(trashes[batch].Items, watch);
 	}
-	if (refusal.Error != EVcsError::None && Plan.Watch->GetStop() == WatchStop_E::No && Plan.Watch->HasGoneBack())
+	// Of a deletion, a file that is gone and that this op has not deleted: a command has taken it, and nobody refused anything.
+	const bool bTaken = !bMoves
+		&& std::ranges::any_of(
+			pending, [&Plan] (size_t At) { return !Plan.Watch->IsDone(At) && !Exists(Plan.Steps[At].From); });
+	if (refusal.Error != EVcsError::None && Plan.Watch->GetStop() == WatchStop_E::No
+		&& (Plan.Watch->HasGoneBack() || bTaken))
 	{
 		(void)Plan.Watch->Finish();   // a command may take a file on its way back as well: then it has stopped now
 	}
@@ -2526,9 +2533,8 @@ FString CAssetWriter::LookInStash (
 	stop.Done = watch.FindDone();
 	stop.PutAway = watch.GetPutAway().size();
 	stop.Gone = watch.GetGone().size();
-	FString why = DescribeStoppedOp(Op, stop);
-	(void)Journal.Hold(Op.Id, why, false);   // or the next start looks again
-	return why;
+	(void)Journal.Hold(Op.Id, DescribeHeldOp(Op, stop), false);   // or the next start looks again
+	return DescribeStoppedOp(Op, stop);
 }
 
 FString CAssetWriter::GetWhyItWaits (SAssetOp* OutOp) const

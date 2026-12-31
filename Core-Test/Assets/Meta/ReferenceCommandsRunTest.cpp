@@ -251,13 +251,13 @@ TEST(ReferenceCommandsTest, ACommandThatDidAPartSaysWhyAndCanBeGivenAgainOnceItI
 	{
 		const char* Verb;
 		const char* Done;   // the first file and how many more
-		const char* Kept;   // how many files more were left as they are
+		const char* Kept;   // how many assets more were left as they are
 		std::function<void(const ReferenceWorld_T&)> Write;
 		SAssetCommand Command;
 	};
 	std::vector<Part_D> parts;
 	parts.push_back({
-		"consolidate", "'Нова.png.meta' and 2 more files", " (and 2 more)",
+		"consolidate", "'Нова.png.meta' and 2 more files", " (and 1 more)",
 		[] (const ReferenceWorld_T& World)
 		{
 			WritePictures(World);

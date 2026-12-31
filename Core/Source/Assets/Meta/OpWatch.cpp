@@ -957,9 +957,9 @@ WatchStop_E OpWatch_T::WaitForRest (Seen_D& Seen, uint64 BeganMs)
 
 FString OpWatch_T::FindLeftLock (const Seen_D& Seen) const
 {
-	return LongestWaitMs == ~0u && Seen.Provider->Look().Activity == VcsActivity_E::Locked
-		? Seen.Provider->FindLockFile()
-		: FString();
+	const VcsLook_D look = Seen.Provider->Look();
+	const bool bStays = look.Activity == VcsActivity_E::Locked && (LongestWaitMs == ~0u || look.QuietMs >= kQuietMs);
+	return bStays ? Seen.Provider->FindLockFile() : FString();
 }
 
 /**

@@ -209,10 +209,7 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op, bool bKeepsUn
 	}
 	else if (result.Report.bRefusedByVcs)
 	{
-		const FStringView outcome = result.Report.bChangedDisk
-				? "; the files are written and the operation is left for start-up to finish"
-			: left.IsEmpty() ? FStringView("; nothing was written")
-			: left.View();
+		const FStringView outcome = left.IsEmpty() ? FStringView("; nothing was written") : left.View();
 		result.Problems.push_back(MakeProblem(
 			Writer, ESeverity::Error, Vcs002, subject,
 			FString::Format(

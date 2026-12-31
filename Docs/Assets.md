@@ -3585,7 +3585,9 @@ a crash the next start finishes the operation; each step can run twice without h
   "Retry" goes on with what is there then, "Abandon" ends it. The line of the commands says in numbers what is where ("Git
   changed files while they were being moved. 149 of 400 files are in RockX, 5 that Git had removed were put back"), "Details"
   has the names of the files that git took, and the row in the Asset problems panel begins with a sentence that fits a narrow
-  panel ("Git changed files of a move"). No file is lost: one that git deleted without having it gets its place back from a
+  panel ("Git changed files of a move"). A deletion that git overtook before its first file has done nothing and is over: "Git
+  changed files while they were being deleted: nothing was deleted; 400 files are in Git's stash".
+  No file is lost: one that git deleted without having it gets its place back from a
   second name that every moved or copied file has in `Local/Assets/Undo/<operation>/`, one that the operation has written is
   written again, and what is in the stash comes back with `git stash pop`. An asset and its `.meta` get their second names
   together, before the first of the two moves, and come back
@@ -3612,19 +3614,21 @@ a crash the next start finishes the operation; each step can run twice without h
   and to do that work anew would keep `git stash pop` from giving back what it has. And of files that a move had not come to
   yet: once it was finished without them, a half of an asset would come back alone. Once the stash was popped or dropped,
   "Retry" goes on with what is there. When nobody was there to see it, because the editor had been closed beside that
-  command or had crashed, the next start looks once, and the row in the Asset problems panel says how many files the stash
-  has. "Abandon" waits until git has come to rest, too, and says "Git is still changing files: try again when it is done"
+  command or had crashed, the next start looks once. The row in the Asset problems panel says that files were in the stash
+  "when it was looked at last", without a number, since it stands there while files come and go; "Retry" looks again.
+  "Abandon" waits until git has come to rest, too, and says "Git is still changing files: try again when it is done"
   when that takes longer than half a minute.
 - **A lock that git left behind.** A git that crashed leaves its `index.lock`, and nothing tells that one from the lock of a
-  command that is at work. When it stays for longer than half a minute, the reason names it: "If no git is running, delete
-  'P:/Game/.git/index.lock'". The engine never deletes it. A round of repairs that had to wait for so long ends there, and
+  command that is at work. When it stays for longer than half a minute, or for as long as a start waits, the reason names it:
+  "If no git is running, delete 'P:/Game/.git/index.lock'". The engine never deletes it.
+  A round of repairs that had to wait for so long ends there, and
   what is left of it comes with the next one.
 - **A version control system that does not add the new files** does not stop the operation: it is done, and `VCS003` names
   the first file and the number of the others, with the system's own message.
 - **An operation that cannot be finished** is listed in the Asset problems panel with its reason. "Retry" puts back what git
   took of its files and runs the rest of it. When something else keeps it from the end, a file that another program has
-  open, the row gives that reason from
-  then on, with the numbers of now. A file that is gone, or that somebody has changed, is left as it is and named. "Abandon"
+  open, the row gives that reason from then on.
+  A file that is gone, or that somebody has changed, is left as it is and named. "Abandon"
   ends the operation where it stands: it puts back files that got lost on the way, writes nothing else and lists the steps
   that were not done. A file that has no place to go back to is named with the reason and with its second name, and the
   operation goes on waiting. An asset at the one place whose `.meta` is at the other one gets it back beside it, unless another

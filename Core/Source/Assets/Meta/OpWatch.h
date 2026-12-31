@@ -284,8 +284,8 @@ private:
 	// A moment, unless this process ends or it has been too long since BeganMs.
 	[[nodiscard]] WatchStop_E WaitABit (const Seen_D& Seen, uint64 BeganMs);
 	[[nodiscard]] WatchStop_E WaitForRest (Seen_D& Seen, uint64 BeganMs);
-	// Behind a wait that came to no end: the lock file of Seen's VCS. Empty at a start, which waits for a moment only, and
-	// while anything but a lock was in the way.
+	// Behind a wait that came to no end: the lock file of Seen's VCS. Empty while anything but a lock was in the way.
+	// A start has no time to see whether a lock stays, and goes by how long it has been there.
 	[[nodiscard]] FString FindLeftLock (const Seen_D& Seen) const;
 	// bPutsAway: a command was seen that puts files away. Without, another file in the place of the op's is somebody's save.
 	[[nodiscard]] bool HasChanged (const Seen_D& Seen, bool bPutsAway);

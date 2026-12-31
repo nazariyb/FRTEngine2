@@ -126,9 +126,8 @@ TEST(OpMessagesTest, WhatTheVersionControlSystemStoppedSaysWhereTheFilesAreAndWh
 	EXPECT_EQ(
 		lines[0].Problem.Message,
 		"Recording changed files of a move. The move of /Project/Зброя to /Project/Каміння (6 files) is not finished: "
-		"Recording changed files while they were being moved. 3 of 6 files are in Каміння, 1 that Recording had removed was "
-		"put back. \"Retry\" goes on with what is there now, \"Abandon\" ends it where it stands and puts "
-		"back files that got lost on the way");
+		"Recording changed files while they were being moved. \"Retry\" goes on with what is there now, \"Abandon\" ends it "
+		"where it stands and puts back files that got lost on the way");
 
 	SAssetCommand retry = MakeCommand(AssetCommandKind_E::RetryOperation, { OfPath(lines[0].Problem.Subject) });
 	const AssetCommandOutcome_D retried = world.Run(std::move(retry));
@@ -578,6 +577,70 @@ TEST(OpMessagesTest, AStartWaitsForGitOnceAndNotTwice)
 	EXPECT_TRUE(world.Commands->GetStatus().bOfStart) << "it waits for the rest of a second and finishes the rename";
 }
 
+// A git that crashed has left its lock. After a restart the row is all that says which file that is.
+TEST(OpMessagesTest, ARowBesideALockThatStaysNamesItAfterARestartToo)
+{
+	FileWorld_T world("Замок");
+	world.WriteProject();
+	LeaveARenameUnfinished(world);
+	world.Tree.Vcs.SetLook({ VcsActivity_E::Locked, 5u, 60000u });
+	world.Tree.Vcs.SetLockFile("P:/x/.git/index.lock");
+	world.Open();
+	const std::vector<SProblemEntry> lines = ListUnfinishedOperations(*world.Registry->GetRepairs());
+	ASSERT_EQ(lines.size(), 1u);
+	EXPECT_EQ(
+		lines[0].Problem.Message,
+		"Recording got in the way of a move. The move of /Project/Зброя to /Project/Каміння (6 files) is not finished: "
+		"Recording is changing files, and has not come to an end. If no git is running, delete 'P:/x/.git/index.lock'. "
+		"\"Retry\" goes on with what is there now, \"Abandon\" ends it where it stands and puts back files that got lost "
+		"on the way");
+}
+
+// Nobody has refused anything then, and a deletion writes no files.
+TEST(OpMessagesTest, ADeletionThatIsOvertakenBeforeItsFirstFileSaysSo)
+{
+	FileWorld_T world("Випередили");
+	world.WriteProject();
+	world.Open();
+	world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 1u, 60000u });
+	world.Tree.Vcs.Refuse("Delete", EVcsError::Failed, "cannot find the file specified");
+	world.Tree.Vcs.SetDuringNextDelete([&world]
+	{
+		platform::RemoveFile(world.Tree.Abs("/Project/Дерево.png"));
+		platform::RemoveFile(world.Tree.Abs("/Project/Дерево.png.meta"));
+	});
+	const AssetCommandOutcome_D outcome =
+		world.Run(MakeCommand(AssetCommandKind_E::Delete, { OfPath("/Project/Дерево.png") }));
+	EXPECT_EQ(outcome.State, AssetCommandState_E::Refused);
+	EXPECT_EQ(
+		outcome.Text,
+		"Not deleted: Дерево.png: Recording changed files while they were being deleted: nothing was deleted; 2 files are "
+		"gone");
+	EXPECT_TRUE(ListUnfinishedOperations(*world.Registry->GetRepairs()).empty());
+}
+
+// An asset and its meta are two files and one thing to a person.
+TEST(OpMessagesTest, AssetsAreCountedWhereOneIsNamed)
+{
+	FileWorld_T world("Лік");
+	world.WriteProject();
+	world.Open();
+	(void)world.Run(MakeCommand(AssetCommandKind_E::Delete, { OfPath(kFrom) }));
+	const std::filesystem::path undo = world.Tree.Tree.ProjectDir() / "Local/Assets/Undo";
+	std::error_code ec;
+	for (const auto& entry : std::filesystem::recursive_directory_iterator(undo, ec))
+	{
+		if (entry.is_regular_file(ec))
+		{
+			platform::RemoveFile(entry.path());
+		}
+	}
+	const AssetCommandOutcome_D refused = world.Commands->WaitFor(world.Commands->Undo());
+	EXPECT_NE(refused.State, AssetCommandState_E::Applied);
+	EXPECT_TRUE(refused.Text.Contains(" (and 2 more)")) << refused.Text.CStr();
+	EXPECT_EQ(refused.Text.Find("more"), refused.Text.View().Find("more)")) << refused.Text.CStr();
+}
+
 // Then nothing waits for anybody, and what stopped it is all that there is to say.
 TEST(OpMessagesTest, ACommandStoppedBeforeItsFirstFileSaysOnlyWhatStoppedIt)
 {
@@ -852,7 +915,8 @@ TEST(OpMessagesTest, WhoRetriesIsSentToTheStashFirstAndToldWhatWasLeft)
 	const std::vector<SProblemEntry> lines = ListUnfinishedOperations(*world.Registry->GetRepairs());
 	ASSERT_EQ(lines.size(), 1u);
 	EXPECT_TRUE(lines[0].Problem.Message.Contains(
-		"1 is in Recording's stash. Take the files out of the stash first (git stash pop). \"Retry\" goes on"))
+		"Recording changed files while they were being moved. When it was looked at last, files of it were in Recording's "
+		"stash. Take the files out of the stash first (git stash pop). \"Retry\" looks again and goes on"))
 		<< lines[0].Problem.Message.CStr();
 
 	const AssetCommandOutcome_D refused =
@@ -914,17 +978,17 @@ TEST(OpMessagesTest, ARetryThatFailsForAnotherReasonSaysThatOneFromThenOn)
 		world.Run(MakeCommand(AssetCommandKind_E::RetryOperation, { OfPath("/Project") }));
 	CloseHandle(holder);
 	EXPECT_EQ(retried.State, AssetCommandState_E::NotApplied);
-	const FString why = FString::Format("another program has '{}' open. 3 of 6 files are in Каміння. ", open);
+	const FString why = FString::Format("another program has '{}' open", open);
 	EXPECT_EQ(
 		retried.Text,
-		why + "\"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" ends it where it "
+		why + ". 3 of 6 files are in Каміння. \"Retry\" in the Asset problems panel goes on with what is there now, \"Abandon\" ends it where it "
 			"stands and puts back files that got lost on the way");
 	std::vector<SProblemEntry> lines = ListUnfinishedOperations(*world.Registry->GetRepairs());
 	ASSERT_EQ(lines.size(), 1u);
 	EXPECT_EQ(
 		lines[0].Problem.Message,
 		FString::Format(
-			"A move could not go on. The move of /Project/Зброя to /Project/Каміння (6 files) is not finished: {}\"Retry\" "
+			"A move could not go on. The move of /Project/Зброя to /Project/Каміння (6 files) is not finished: {}. \"Retry\" "
 			"goes on with what is there now, \"Abandon\" ends it where it stands and puts back files that got lost on the "
 			"way",
 			why));
@@ -1027,8 +1091,8 @@ TEST(OpMessagesTest, AStartNamesTheStashThatTookTheFiles)
 	EXPECT_EQ(
 		lines[0].Problem.Message,
 		"Files of a move are gone. The move of /Project/Зброя to /Project/Каміння (6 files) is not finished: files that it "
-		"had moved are gone. 0 of 6 files are in Каміння, 3 are in Recording's stash. Take the files out of the stash first "
-		"(git stash pop). \"Retry\" goes on with what is there now, \"Abandon\" ends it where it stands and puts back files "
-		"that got lost on the way");
+		"had moved are gone. When it was looked at last, files of it were in Recording's stash. Take the files out of the "
+		"stash first (git stash pop). \"Retry\" looks again and goes on with what is there now, \"Abandon\" ends it where it "
+		"stands and puts back files that got lost on the way");
 }
 #endif
