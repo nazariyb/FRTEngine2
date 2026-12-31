@@ -3554,7 +3554,11 @@ a crash the next start finishes the operation; each step can run twice without h
 - **A deletion that was interrupted.** A file that it had not come to, and that somebody has taken away since (`git clean`),
   is put back from what is kept for the undo, with its folder, and goes to the Recycle Bin like the others, at the next start
   too. "Abandon" puts it back and leaves it there. When the Recycle Bin does not take it, it stays at its place and is named.
-  While a stash has such a file, the operation waits for `git stash pop` like any other.
+  While a stash has such a file, the operation waits for `git stash pop` like any other. When any file is again where the
+  deletion had taken one away, whatever it holds (`git reset --hard`), nothing is deleted a second time: the operation waits
+  for a person. A file that is at its place with other bytes stays there, and what was kept of the deleted one goes to the
+  Recycle Bin: "3 files that had changed are in the Recycle Bin as they were before". A start that finished an operation and
+  left files as they were says so as a warning, whose "Details" name them.
 - **What a step expects.** A write or a copy says what its target holds (nothing, or bytes of a hash), a move or a
   deletion which bytes the file has. What is different is left as it is. When that shows before the first write, the
   whole operation is planned again. At the very moment when a file is replaced it still has to be the one whose

@@ -411,6 +411,8 @@ public:
 	// What Start, and before it the claim of the owner roots (TakeOwnership), finished for a process that had been interrupted:
 	// "Rename Bulk to BulkA (400 files)". For the host to tell somebody, who has no other way to see that his files moved.
 	[[nodiscard]] const std::vector<FString>& GetFinishedAtStart () const noexcept;
+	// What of that is not as it was meant to be: a warning for each file that was left as it is, by its mount path.
+	[[nodiscard]] const std::vector<SDiagnostic>& GetLeftAtStart () const noexcept;
 	// Why nobody may write Mount now: its VCS is changing the files. Empty: it is not. nullopt: it is not known yet, and that
 	// refuses nothing: ask again with the next frame. Asked again right before an op starts, which waits for the answer.
 	[[nodiscard]] std::optional<FString> GetRewriteRefusal (MountId Mount) const;

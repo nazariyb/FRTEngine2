@@ -862,6 +862,7 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 		{
 			Status.Text = FString::Format("Finished what was interrupted: {}.", finished);
 			Status.bOfStart = true;
+			Status.bWarns = !Desc.Repairs->GetLeftAtStart().empty();
 		}
 	}
 
@@ -3937,6 +3938,10 @@ AssetCommandOutcome_D AssetCommands_T::GetOutcome (uint64 Ticket) const
 	if (ticket == nullptr)
 	{
 		outcome.State = AssetCommandState_E::Forgotten;
+		if (Ticket == 0u && Impl->Desc.Repairs != nullptr)
+		{
+			outcome.Problems = Impl->Desc.Repairs->GetLeftAtStart();   // of the start's line, which has no command
+		}
 		return outcome;
 	}
 	outcome = ticket->Outcome;

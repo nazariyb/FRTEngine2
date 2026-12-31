@@ -256,13 +256,14 @@ FString DescribeWaitingOpInPanel (const SAssetOp& Op, FStringView Why)
 	const FStringView what = kind == OpSummaryKind_E::Move ? "a move"
 		: kind == OpSummaryKind_E::Delete ? "a deletion"
 		: "an operation";
-	// The two with "that it had" are CAssetWriter::DescribeUndone's.
+	// Those behind the first two are CAssetWriter::DescribeUndone's.
 	const FString row = Why.Contains(kChangedFiles)
 			? FString::Format("{} changed files of {}", Why.SplitFirst(kChangedFiles).Left, what)
 		: Why.Contains(kStillChanging)
 			? FString::Format("{} got in the way of {}", Why.SplitFirst(kStillChanging).Left, what)
 		: Why.StartsWith("files that it had ") ? FString::Format("Files of {} are gone", what)
-		: Why.StartsWith("the files that it had ") ? FString::Format("Files of {} are back", what)
+		: Why.StartsWith("the files that it had ") || Why.StartsWith("there are files again ")
+			? FString::Format("Files of {} are back", what)
 		: FString::Format("A{} could not go on", what.RightChop(1u));
 	return FString::Format(
 		"{}. {} is not finished: {}. {}\"Retry\" goes on with what is there now, \"Abandon\" ends it where it stands and puts back "

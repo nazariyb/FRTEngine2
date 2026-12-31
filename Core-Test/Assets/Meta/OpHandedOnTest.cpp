@@ -558,6 +558,55 @@ TEST_F(OpHandedOnTest_T, ADeletionWaitsForTheStashThatHasItsFiles)
 	EXPECT_EQ(CountAsBefore("Rock"), 3u);
 }
 
+// `git reset --hard` writes the committed files, also those that are in the Bin already, in place of the changed ones: of a file
+// that the deletion had not come to, the changed bytes are in its undo folder alone.
+TEST_F(OpHandedOnTest_T, FilesThatAreBackAsTheyWereCommittedAreNotDeletedAndTheChangesGoToTheBin)
+{
+	for (const Way_E way : { Way_E::Retry, Way_E::Abandon })
+	{
+		SCOPED_TRACE(static_cast<int>(way));
+		SetBack();
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			Tree->Write(GetFile("Rock", asset), GetOldPicture(asset));
+			Tree->Write(GetMeta("Rock", asset), GetOldSettings(asset));
+		}
+		Git.Commit();
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			platform::RemoveFile(Tree->Abs(GetFile("Rock", asset)));
+			platform::RemoveFile(Tree->Abs(GetMeta("Rock", asset)));
+			Tree->Write(GetFile("Rock", asset), GetPicture(asset));
+			Tree->Write(GetMeta("Rock", asset), GetSettings(asset));
+		}
+		EndBefore(MakeDeletion(), 1u);
+		Git.Reset();
+		EXPECT_FALSE(Start()) << "one of them is back that it had deleted";
+		EXPECT_EQ(CountInBin(), 1u);
+		EXPECT_TRUE(way == Way_E::Retry ? Retry() : Abandon()) << Error.CStr();
+		EXPECT_EQ(CountInBin(), 2u * kAssets) << "a person's changes, which nobody has committed";
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			EXPECT_EQ(Tree->Read(GetFile("Rock", asset)), GetOldPicture(asset));
+			EXPECT_EQ(Tree->Read(GetMeta("Rock", asset)), GetOldSettings(asset));
+		}
+		CloseEditor();
+		EXPECT_TRUE(ReadAll(Tree->Tree.ProjectDir() / "Local/Assets/Undo").empty());
+	}
+}
+
+// The files were committed as they are: `git reset --hard` brings those back that are in the Bin already.
+TEST_F(OpHandedOnTest_T, FilesThatSomebodyBroughtBackAreNotDeletedASecondTimeUnasked)
+{
+	Git.Commit();
+	EndBefore(MakeDeletion(), 2u);
+	Git.Reset();
+	EXPECT_FALSE(Start());
+	EXPECT_EQ(CountAsBefore("Rock"), 2u * kAssets);
+	EXPECT_TRUE(Abandon()) << Error.CStr();
+	EXPECT_EQ(CountAsBefore("Rock"), 2u * kAssets);
+}
+
 // ---- The rule ----
 
 // Somebody has written another text over the file before the operation could: it is left as it is, and what the file held when
@@ -616,3 +665,57 @@ TEST_F(OpHandedOnTest_T, TheUndoFolderOfAnOperationThatEndedGoesWithTheEditor)
 		}
 	}
 }
+
+// ---- What a person reads of it ----
+
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+using frt::test::files::FileWorld_T;
+using frt::test::files::MakeCommand;
+using frt::test::files::OfPath;
+
+constexpr FStringView kWeapons = "/Project/Зброя";   // three assets and their metas
+
+// The deletion of the folder, as the editor plans it, whose process ended before the step Step.
+void LeaveADeletionUnfinished (FileWorld_T& World, uint32 Step)
+{
+	std::vector<SAssetOpStep> steps;
+	for (const auto& [path, bytes] : World.Capture())
+	{
+		if (path.View().StartsWith(kWeapons) && !path.View().EndsWith('/'))
+		{
+			steps.push_back(FileStep(EAssetOpStep::Trash, path, bytes));
+		}
+	}
+	steps.push_back(PathStep(EAssetOpStep::RemoveEmptyFolder, kWeapons));
+	const SAssetOp op = MakeOp(std::move(steps));
+	const std::unique_ptr<CAssetWriter> writer = World.Tree.MakeWriter(true, &World.Tree.Vcs);
+	FString why;
+	ASSERT_TRUE(KeepForUndo(op, World.Tree.Mounts, GetUndoFolder(writer->GetOwnerRoot(), op.Id), why)) << why.CStr();
+	writer->SetStopAfterStepForTest(Step);
+	SAssetWriteReport report;
+	EXPECT_NE(writer->Run(op, report).Error, EVcsError::None);
+	EXPECT_TRUE(report.bLeftUnfinished);
+}
+}
+
+
+// A start that leaves a file as it is says so as a warning, and which ones when somebody asks.
+TEST(OpHandedOnMessagesTest, AStartThatLeftFilesWarnsAndNamesThem)
+{
+	FileWorld_T world("Старт з попередженням");
+	world.WriteProject();
+	LeaveADeletionUnfinished(world, 1u);
+	world.Tree.Write("/Project/Зброя/Rifle.frt", "$type: FilesTest.Weapon\nDamage: 7\n");
+	world.Open();
+	const AssetCommandStatus_D status = world.Commands->GetStatus();
+	EXPECT_TRUE(status.Text.StartsWith("Finished what was interrupted: ")) << status.Text.CStr();
+	EXPECT_TRUE(status.bOfStart);
+	EXPECT_TRUE(status.bWarns) << status.Text.CStr();
+	const AssetCommandOutcome_D& outcome = world.Commands->GetOutcome(status.Ticket);
+	ASSERT_EQ(outcome.Problems.size(), 2u) << FileWorld_T::Describe(outcome).CStr() << ", the file and its meta";
+	EXPECT_EQ(outcome.Problems[0].Subject, "/Project/Зброя/Rifle.frt");
+	EXPECT_EQ(world.Tree.Read("/Project/Зброя/Rifle.frt"), "$type: FilesTest.Weapon\nDamage: 7\n");
+}
+#endif

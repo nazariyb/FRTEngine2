@@ -2341,8 +2341,9 @@ constexpr FStringView kBothBringBack = ", and \"Retry\" and \"Abandon\" both bri
  * Of the steps of Op that were done, by Done, one that is undone now, in words: what it took away is back, or what it made is
  * gone. Before all others one whose file is nowhere but in the undo folder, also where nothing was noted: whoever ends the op
  * has to know that; an older state of it may be at its old place. Empty for none. A file that somebody has written into since,
- * or made under a name that the op has left, is neither: the op's work is still there. Nor is anything of an op of new metas
- * alone: nobody has to decide about those, and what is gone is made again where its file is still there.
+ * or made under a name that a move has left, is neither: the op's work is still there. But any file where the op had deleted
+ * one is: most often a command has brought it back in another state, and nobody deletes that one unasked. Nor is anything of an
+ * op of new metas alone: nobody has to decide about those, and what is gone is made again where its file is still there.
  * bOutCompared: files had to be compared by their bytes to find that out. For one that is gone none is read.
  */
 FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool>& Done, bool* bOutCompared) const
@@ -2454,10 +2455,12 @@ FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool
 				break;
 			}
 			case EAssetOpStep::Trash:
-				if (Exists(path) && (!step.Hash.IsValid() || holds(path, step.Hash)))
+				if (Exists(path))
 				{
 					bCompared = bCompared || step.Hash.IsValid();
-					return "the files that it had deleted are back";
+					return !step.Hash.IsValid() || holds(path, step.Hash)
+						? "the files that it had deleted are back"
+						: "there are files again where it had deleted some";
 				}
 				break;
 			case EAssetOpStep::MakeFolder:
