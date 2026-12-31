@@ -1490,11 +1490,19 @@ public:
 		Out.LeftBehind.erase(left.begin(), left.end());
 	}
 
-	// Where a file at To looks for what the one at From looks for at Wanted; nullopt: in no mount.
-	[[nodiscard]] static std::optional<FString> FindPlace (FStringView From, FStringView To, FStringView Wanted)
+	// Where a file at To looks for what the one at From looks for at Wanted, as the disk spells what is there; nullopt: in no
+	// mount.
+	[[nodiscard]] std::optional<FString> FindPlace (FStringView From, FStringView To, FStringView Wanted)
 	{
-		return importers::ResolveFolderReference(
+		const std::optional<FString> asked = importers::ResolveFolderReference(
 			GetMountPathParent(To), GetRelativeName(GetMountPathParent(From), Wanted));
+		if (!asked.has_value())
+		{
+			return std::nullopt;
+		}
+		FString place = SpellFolders(*asked);
+		std::optional<FString> there = FindFile(place);
+		return there.has_value() ? std::move(there) : std::optional(std::move(place));
 	}
 
 	// Path stays behind, and Place is where it is looked for then: a file that is there already is used in its place.
@@ -2394,7 +2402,7 @@ private:
 			ForEachLink(path, [&] (const FString& Other, bool bUser, FStringView, SRecordId, FStringView Wanted)
 			{
 				const FString& file = bUser ? path : Other;
-				if (Wanted != file && !OldLink.has_value())
+				if (!EqualPortable(Wanted, file) && !OldLink.has_value())
 				{
 					OldLink = OldLink_D { bUser ? Other : path, file, FString(Wanted) };
 				}
@@ -2421,15 +2429,15 @@ private:
 		return found != Moves.end() ? found->second : Path;
 	}
 
-	// Whether User finds File after the move by the name by which it looks for it, the path from its own folder to Wanted; or
-	// as it does now, where neither goes to another folder.
+	// Whether User finds File after the move by the name by which it looks for it, the path from its own folder to Wanted, which
+	// may be in other letters than the disk's; or as it does now, where neither goes to another folder.
 	[[nodiscard]] bool IsStillFound (const FString& User, const FString& File, FStringView Wanted) const
 	{
 		const FStringView folder = GetMountPathParent(User);
 		const FStringView newFolder = GetMountPathParent(GetNewPath(User));
 		const FString& newFile = GetNewPath(File);
-		return (folder == newFolder && newFile == File)
-			|| GetRelativeName(folder, Wanted) == GetRelativeName(newFolder, newFile);
+		return (folder == newFolder && (newFile == File || EqualPortable(newFile, Wanted)))
+			|| EqualPortable(GetRelativeName(folder, Wanted), GetRelativeName(newFolder, newFile));
 	}
 
 	void FindUses ()
@@ -3561,7 +3569,7 @@ private:
 			Waiting.pop_back();
 			ForEachLink(path, [&] (const FString& Other, bool bUser, FStringView, SRecordId, FStringView Wanted)
 			{
-				if (!bUser && Wanted != Other && !OldLink.has_value()
+				if (!bUser && !EqualPortable(Wanted, Other) && !OldLink.has_value()
 					&& std::ranges::none_of(Roots, [&] (const auto& Root)
 					{
 						return Root.first.bFolder && KeepsOldPath(Root.first.Path, Other, Wanted);
@@ -3968,14 +3976,26 @@ private:
 		FStringView Wanted,
 		const Copied_D& Copied) const
 	{
+		if (!Place.has_value())
+		{
+			return false;
+		}
 		const auto isKept = [&] (const auto& Folder)
 		{
 			return KeepsOldPath(Folder.first, Original, Wanted)
-				&& *Place == Rebase(Wanted, Folder.first, Folder.second);
+				&& EqualPortable(*Place, Rebase(Wanted, Folder.first, Folder.second));
 		};
-		return Place.has_value()
-			&& (*Place == Original || *Place == Wanted || Copied.Files.contains({ Original, *Place })
-				|| std::ranges::any_of(Copied.Folders, isKept) || HasSameBytes(*Place, Original));
+		// The place of a copy that is not there yet is in the letters of the link.
+		for (auto copy = Copied.Files.lower_bound({ Original, FString() });
+			copy != Copied.Files.end() && copy->first == Original; ++copy)
+		{
+			if (EqualPortable(copy->second, *Place))
+			{
+				return true;
+			}
+		}
+		return *Place == Original || EqualPortable(*Place, Wanted) || std::ranges::any_of(Copied.Folders, isKept)
+			|| HasSameBytes(*Place, Original);
 	}
 
 	// What an original finds by a path from its own folder, and its copy does not.

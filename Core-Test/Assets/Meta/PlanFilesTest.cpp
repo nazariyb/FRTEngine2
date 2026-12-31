@@ -540,6 +540,48 @@ TEST(PlanFilesTest, AnImageThatGoesBackBesideItsModelIsSimplyMoved)
 	EXPECT_EQ(DescribeDifference(before, world.Capture()), "changed: /Project/Модель/Текстури/Кора.png.meta\n");
 }
 
+// A model may spell the path of its image otherwise than the disk does, which finds it all the same. So the image goes back, and
+// what lies where a copy looks serves it. (Fails when the paths are compared byte for byte: the model was asked about, and
+// "together" was refused with "move it back there first" to whoever did just that.)
+TEST(PlanFilesTest, ALinkInOtherLettersLeadsToTheSameFile)
+{
+	FileWorld_T world("Малими літерами");
+	world.WriteProject();
+	world.WriteAsset("/Project/Модель/Ящик.gltf", MakeGltfText("Ящик.bin", "текстури/кора.png"), 5u);
+	world.Open();
+	const Files_D before = world.Capture();
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Move, { OfAsset(6u, "/Project/Нове/Текстури/Кора.png") }));
+	const Files_D away = world.Capture();
+	SAssetCommand back = MakeCommand(AssetCommandKind_E::Move, { OfAsset(6u, "/Project/Модель/Текстури/Кора.png") });
+	for (const bool bTogether : { false, true })
+	{
+		SCOPED_TRACE(bTogether);
+		back.Options.bMoveTogether = bTogether;
+		const AssetCommandPlan_D plan = world.Plan(back);
+		EXPECT_TRUE(plan.Refusals.empty()) << world.Describe(plan).CStr();
+		EXPECT_EQ(GetUses(plan), std::vector<FString> {});
+		EXPECT_EQ(plan.GoAlong, std::vector<FString> {});
+		EXPECT_EQ(world.Run(back).State, AssetCommandState_E::Applied);
+		EXPECT_EQ(
+			DescribeDifference(before, world.Capture()),
+			"changed: /Project/Модель/Текстури/Кора.png.meta\nnew: /Project/Нове/\nnew: /Project/Нове/Текстури/\n");
+		world.Undo();
+		EXPECT_EQ(DescribeDifference(away, world.Capture()), "");
+	}
+
+	// The model into the folder where it finds the image now, and a copy of it there.
+	const AssetCommandItem_D there = OfAsset(5u, "/Project/Нове/Ящик.gltf");
+	for (const AssetCommandKind_E kind : { AssetCommandKind_E::Move, AssetCommandKind_E::Duplicate })
+	{
+		SCOPED_TRACE(kind == AssetCommandKind_E::Move ? "move" : "copy");
+		EXPECT_EQ(world.Plan(MakeCommand(kind, { there })).LeftBehind, std::vector<FString> {});
+		const AssetCommandPlan_D both = world.Plan(MakeCommand(
+			kind, { OfAsset(5u, "/Project/Інше/Ящик.gltf"), OfAsset(6u, "/Project/Інше/Текстури/Кора.png") }));
+		EXPECT_EQ(both.LeftBehind, std::vector<FString> {});
+		EXPECT_EQ(GetUses(both), std::vector<FString> {});
+	}
+}
+
 // Where one of those that would come along lies already, or below it, "together" would build that folder into itself: it is
 // refused, and names the file. (Fails when only the folder that holds all of them is no target.)
 TEST(PlanFilesTest, NothingComesAlongIntoTheFolderWhereItsPartnerLies)
