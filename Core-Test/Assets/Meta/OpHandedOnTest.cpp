@@ -1629,6 +1629,35 @@ TEST_F(OpHandedOnTest_T, AMetaWhoseAssetIsNowhereGoesToTheBin)
 	}
 }
 
+// A process that ends between a step and the note of it leaves a journal that knows one step less.
+TEST_F(OpHandedOnTest_T, AMetaGoesWithItsAssetWhenTheNoteOfTheLastStepIsLost)
+{
+	const auto endUnnoted = [&] (const SAssetOp& Op, uint32 Step)
+	{
+		EndBefore(Op, Step);
+		ASSERT_TRUE(COpJournal(Tree->Writer->GetJournalPath()).Note(Op.Id, Step - 1u, false));
+	};
+	{
+		SCOPED_TRACE("an asset that was deleted");
+		endUnnoted(MakeDeletion(), 1u);
+		ASSERT_TRUE(!Tree->Exists(GetFile("Rock", 0u)) && Tree->Exists(GetMeta("Rock", 0u)));
+		EXPECT_TRUE(Abandon()) << Error.CStr();
+		EXPECT_FALSE(Tree->Exists(GetMeta("Rock", 0u)));
+		EXPECT_TRUE(IsInBin(GetPicture(0u)) && IsInBin(GetSettings(0u)));
+		EXPECT_EQ(Report.LoneMetas, std::vector<FString> { GetMeta("Rock", 0u) });
+		EXPECT_TRUE(Tree->Exists(GetFile("Rock", 1u)) && Tree->Exists(GetMeta("Rock", 1u)));
+	}
+	{
+		SCOPED_TRACE("a meta that was written before its file");
+		SetBack();
+		endUnnoted(MakeDuplicates(), 2u);
+		ASSERT_TRUE(Tree->Exists(GetMeta("RockX", 0u)) && !Tree->Exists(GetFile("RockX", 0u)));
+		EXPECT_TRUE(Abandon()) << Error.CStr();
+		EXPECT_FALSE(Tree->Exists(GetMeta("RockX", 0u)));
+		EXPECT_EQ(Report.LoneMetas, std::vector<FString> { GetMeta("RockX", 0u) });
+	}
+}
+
 // Of a meta that somebody has saved since, and of one whose file the stash has, nobody can say that it is left over.
 TEST_F(OpHandedOnTest_T, AMetaThatSomebodyNeedsYetStaysWhereItIs)
 {

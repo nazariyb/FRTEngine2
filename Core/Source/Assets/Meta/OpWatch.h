@@ -428,6 +428,8 @@ private:
 	bool bDisturbed = false;
 	mutable bool bCompared = false;   // the search for a last name compares files as well
 	mutable bool bCutShort = false;
+	// The operation is abandoned, and whatever it was to trash and had not is at its place again, or the VCS has it.
+	bool bUntrashedBack = false;
 	std::vector<size_t> PutBack;
 	std::vector<size_t> PutAway;
 	std::vector<size_t> Gone;

@@ -1784,6 +1784,7 @@ FString OpWatch_T::PutBackUntrashed (const std::vector<bool>& Done, bool bEnds)
 		toBin.push_back(std::move(file));
 	}
 	TrashKept(toBin);
+	bUntrashedBack = bEnds;
 	return {};
 }
 
@@ -1825,6 +1826,7 @@ void OpWatch_T::MatchMetas (const std::vector<bool>& Done, bool bEnds)
 		bool bTarget = false;        // a move of it comes here
 		bool bPut = false;           // a step has put the meta here
 		bool bMade = false;          // a step has made the asset
+		bool bUnnoted = false;       // a step is to make the meta where none was, and the journal does not have it as done
 		bool bOthers = false;        // a file that the operation wanted to make here it has not made: whatever is here is another
 	};
 
@@ -1894,7 +1896,8 @@ void OpWatch_T::MatchMetas (const std::vector<bool>& Done, bool bEnds)
 		{
 			places[to != kNoStep ? to : from].bOthers = true;
 		}
-		if (bDone && !bMeta && (bMove || kind == EAssetOpStep::Trash))
+		// One that is gone nevertheless was trashed, and only the note of that is missing.
+		if (!bMeta && ((bDone && bMove) || (kind == EAssetOpStep::Trash && (bDone || bUntrashedBack))))
 		{
 			places[from].bTaken = true;
 		}
@@ -1906,6 +1909,11 @@ void OpWatch_T::MatchMetas (const std::vector<bool>& Done, bool bEnds)
 		{
 			Place_D& place = places[to != kNoStep ? to : from];
 			place.bPut = true;
+		}
+		if (!bDone && bMeta && step.Step->Prior == EAssetOpPrior::Absent
+			&& (kind == EAssetOpStep::WriteFile || kind == EAssetOpStep::CopyFile))
+		{
+			places[to != kNoStep ? to : from].bUnnoted = bUntrashedBack;
 		}
 		if (bMeta && bMove && States[index].bBack)
 		{
@@ -1974,7 +1982,7 @@ void OpWatch_T::MatchMetas (const std::vector<bool>& Done, bool bEnds)
 		const bool bOwn = !place.bOthers && (!bOtherAsset || (place.bTarget ? other->bTaken : !place.bTaken));
 		if (bAsset ? !bOtherMeta && bOwn && (bEnds || place.bAsset || place.bPut)
 			: bOtherAsset ? bOtherMeta && isSameAsset(place, *other)
-			: !bAlone && (place.bPut || place.bTaken) && isKnownMeta(place))
+			: !bAlone && (place.bPut || place.bTaken || place.bUnnoted) && isKnownMeta(place))
 		{
 			work.push_back({ index, bMeta });
 		}
