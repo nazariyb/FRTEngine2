@@ -11,6 +11,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -70,10 +71,21 @@ public:
 		const std::filesystem::path& Path,
 		std::optional<FStringView> Text = std::nullopt,
 		DWORD Share = FILE_SHARE_READ)
-		: Handle(CreateFileW(
-			Path.c_str(), Text.has_value() ? GENERIC_WRITE : GENERIC_READ, Share, nullptr,
-			Text.has_value() ? TRUNCATE_EXISTING : OPEN_EXISTING, 0u, nullptr))
 	{
+		// A virus scanner can have a file that was just written open for a moment, and refuses whoever shares less than that.
+		const auto last = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		while (true)
+		{
+			Handle = CreateFileW(
+				Path.c_str(), Text.has_value() ? GENERIC_WRITE : GENERIC_READ, Share, nullptr,
+				Text.has_value() ? TRUNCATE_EXISTING : OPEN_EXISTING, 0u, nullptr);
+			if (Handle != INVALID_HANDLE_VALUE || GetLastError() != ERROR_SHARING_VIOLATION
+				|| std::chrono::steady_clock::now() >= last)
+			{
+				break;
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		}
 		EXPECT_NE(Handle, INVALID_HANDLE_VALUE);
 		DWORD written = 0u;
 		if (Text.has_value())
@@ -88,7 +100,7 @@ public:
 	HeldFile_T& operator= (const HeldFile_T&) = delete;
 
 private:
-	HANDLE Handle;
+	HANDLE Handle = INVALID_HANDLE_VALUE;
 };
 
 
