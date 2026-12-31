@@ -304,10 +304,11 @@ constexpr FStringLiteral kPersonText = "збережено людиною, но�
 	return FString(Meta.View().LeftChop(5u));
 }
 
-// What a failure can be about, without the folder that all of it is in: more names than bits are no table's.
+// What a failure can be about, without the folder that all of it is in. A row of the table has a bit for each, so they are 64 at
+// most.
 [[nodiscard]] const std::vector<FString>& GetFileNames ()
 {
-	static const std::vector<FString> names = []
+	static const std::vector<FString> kNames = []
 	{
 		std::vector<FString> all { FString(kNoFile) };
 		const auto add = [&all] (FStringView Folder, FStringView Name)
@@ -341,7 +342,7 @@ constexpr FStringLiteral kPersonText = "збережено людиною, но�
 		all.emplace_back("Решта.txt");
 		return all;
 	}();
-	return names;
+	return kNames;
 }
 
 // Which of GetFileNames File is.
@@ -2127,7 +2128,7 @@ using CellSet_T = std::array<uint64, kWords>;
 // The words that Word can be; none: it is a number.
 [[nodiscard]] const std::vector<FStringView>& GetNames (size_t Word)
 {
-	static const std::array<std::vector<FStringView>, kWords> names = []
+	static const std::array<std::vector<FStringView>, kWords> kNames = []
 	{
 		std::array<std::vector<FStringView>, kWords> all;
 		all[0].assign(std::begin(kOperationNames), std::end(kOperationNames));
@@ -2139,7 +2140,7 @@ using CellSet_T = std::array<uint64, kWords>;
 		all[kFileWord].assign(GetFileNames().begin(), GetFileNames().end());
 		return all;
 	}();
-	return names[Word];
+	return kNames[Word];
 }
 
 // Of a cell alone, whatever the failure is about: with Count 8.
@@ -2257,6 +2258,7 @@ struct KnownRow_T
 
 [[nodiscard]] std::vector<KnownRow_T> ReadKnown ()
 {
+	EXPECT_LE(GetFileNames().size(), size_t(64u));
 	std::vector<KnownRow_T> rows;
 	for (const Known_D& known : kKnown)
 	{
