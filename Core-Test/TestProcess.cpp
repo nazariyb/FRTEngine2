@@ -1,6 +1,7 @@
 #include "TestProcess.h"
 
 #include <atomic>
+#include <mutex>
 #include <optional>
 #include <system_error>
 
@@ -15,6 +16,7 @@ namespace frt::test
 namespace
 {
 std::atomic<uint32> gProcessCounter = 0u;
+std::mutex gOutputDirMutex;   // held while files are made in the folder below, and while the last one takes it away
 
 // One argument as CommandLineToArgvW reads it back: quoted, a quote inside escaped, the backslashes
 // before a quote - the closing one too - doubled.
@@ -74,6 +76,7 @@ CTestProcess::~CTestProcess ()
 	std::error_code ec;
 	if (!OutputFile.empty())
 	{
+		const std::lock_guard lock(gOutputDirMutex);
 		std::filesystem::remove(OutputFile, ec);
 		std::filesystem::remove(ErrorFile, ec);
 		std::filesystem::remove(OutputFile.parent_path(), ec);   // only once it is empty
@@ -98,13 +101,18 @@ bool CTestProcess::Start (
 
 	const std::filesystem::path dir = GetOutputDir();
 	std::error_code ec;
-	std::filesystem::create_directories(dir, ec);
 	const uint32 number = ++gProcessCounter;
 	OutputFile = dir / FString::Format("{}.out", number).ToPath();
 	ErrorFile = dir / FString::Format("{}.err", number).ToPath();
 
-	const HANDLE output = CreateInheritableFile(OutputFile);
-	const HANDLE errors = CreateInheritableFile(ErrorFile);
+	HANDLE output = INVALID_HANDLE_VALUE;
+	HANDLE errors = INVALID_HANDLE_VALUE;
+	{
+		const std::lock_guard lock(gOutputDirMutex);
+		std::filesystem::create_directories(dir, ec);
+		output = CreateInheritableFile(OutputFile);
+		errors = CreateInheritableFile(ErrorFile);
+	}
 	SECURITY_ATTRIBUTES security = {};
 	security.nLength = sizeof(security);
 	security.bInheritHandle = TRUE;

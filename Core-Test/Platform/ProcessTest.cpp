@@ -13,6 +13,7 @@
 #include "TestCommon.h"
 #include "TestProcess.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -334,6 +335,30 @@ TEST(ProcessTest, AProcessThatExitsOnCrashNeverStopsAtADialog)
 		test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(20));
 	EXPECT_EQ(unattended.ExitCode, 0) << unattended.Errors.CStr();
 	EXPECT_TRUE(unattended.Errors.Contains("FRTEngine: CreateWindow failed.")) << unattended.Errors.CStr();
+}
+
+// CTestProcess's own: the last one to go takes the folder of the output files with it, and another thread's start needs it.
+TEST(TestProcessTest, StartsOfSeveralThreadsKeepTheFolderOfTheirOutput)
+{
+	wchar_t system[MAX_PATH] = {};
+	ASSERT_NE(GetSystemDirectoryW(system, MAX_PATH), 0u);
+	const std::filesystem::path program = std::filesystem::path(system) / "hostname.exe";
+	std::atomic<uint32> heard = 0u;
+	{
+		std::vector<std::jthread> threads;
+		for (uint32 thread = 0u; thread < 2u; ++thread)   // with more of them the folder is hardly ever empty
+		{
+			threads.emplace_back([&]
+			{
+				for (uint32 run = 0u; run < 100u; ++run)
+				{
+					const test::SProcessResult result = test::RunProcess(program, {});
+					heard += result.ExitCode == 0 && !result.Output.IsEmpty() ? 1u : 0u;
+				}
+			});
+		}
+	}
+	EXPECT_EQ(heard.load(), 200u);
 }
 
 TEST_F(ToolProcessTest, ArgumentsArriveAsGivenAndTheResultComesBack)
