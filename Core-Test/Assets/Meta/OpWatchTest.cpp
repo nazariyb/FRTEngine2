@@ -1729,6 +1729,37 @@ TEST_F(OpWatchTest_T, AnOperationThatStopsSaysThatTheStashHasWhatIsBackAsItWas)
 	EXPECT_EQ(Report.PutAway, std::vector<FString> { FString("/Project/Склад/a.txt") });
 }
 
+// A copy has no second name on a disk that gives none. Then the last one of it is what somebody ends the operation without.
+TEST_F(OpWatchTest_T, NobodyIsPromisedACopyThatHasNoSecondName)
+{
+	for (const bool bNames : { true, false })
+	{
+		SCOPED_TRACE(bNames);
+		PrepareImport();
+		Tree->Writer->SetStopAfterStepForTest(kImported);
+		const SAssetOp op = MakeImport();
+		EXPECT_NE(Run(op).Error, EVcsError::None);
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+		if (!bNames)
+		{
+			EXPECT_TRUE(platform::RemoveFile(GetFolder(op) / "second-3"));
+		}
+		EXPECT_TRUE(platform::RemoveTree(Tree->Abs("/Project/Склад")));
+		SAssetWriteReport started;
+		FString error;
+		EXPECT_FALSE(Tree->Writer->FinishByItself(started, &error));
+		EXPECT_EQ(
+			error,
+			bNames
+				? "files that it had written are gone, and \"Retry\" and \"Abandon\" both bring back those that are nowhere "
+					"else"
+				: "files that it had written are gone");
+		SOpJournalEntry left;
+		EXPECT_TRUE(Tree->Writer->Abandon(left, started, &error)) << error.CStr();
+		EXPECT_EQ(Tree->Exists(GetPath("Склад", 1u)), bNames);
+	}
+}
+
 // Of what the operation has made where nothing was, any state that the stash has is a later one: its name is enough. Of what it
 // has replaced the stash may have the file from before, so its last bytes are written for the VCS to compare. Never into a file
 // that has that name already.
