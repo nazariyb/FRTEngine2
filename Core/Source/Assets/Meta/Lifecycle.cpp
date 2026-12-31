@@ -613,8 +613,12 @@ private:
 				}
 				else if (source.Content.has_value() && tombstone->Hash.IsValid() && tombstone->Hash == *source.Content)
 				{
-					const bool bInWindow =
-						GetDistanceMs(arrivalMs, tombstone->RemovedMs) <= Facts.Times.OrphanPairWindowMs;
+					// Or the meta came with the file, long after both had gone (`git stash pop`).
+					const uint64 metaMs = Facts.Metas[Orphans[k].Meta].FirstSeenMs;
+					const bool bCameTogether = source.LastEventMs != 0u && metaMs != 0u
+						&& GetDistanceMs(arrivalMs, metaMs) <= Facts.Times.OrphanPairWindowMs;
+					const bool bInWindow = bCameTogether
+						|| GetDistanceMs(arrivalMs, tombstone->RemovedMs) <= Facts.Times.OrphanPairWindowMs;
 					(bInWindow ? file.ContentInWindow : file.ContentOutsideWindow).push_back(k);
 				}
 			}

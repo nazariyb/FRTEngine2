@@ -614,6 +614,33 @@ const std::vector<SCase>& GetCases ()
 		},
 
 		{
+			"a file and the meta that it had come back together, long after both had gone, but to two places",
+			[] (SWorld& W)
+			{
+				W.AddTombstone(G1, "/Project/Old/Rock.png", "rock", MakeIdentity(907u), LongAgo);
+				W.AddMeta("/Project/Old/Rock.png.meta", G1);
+				W.AddNewFile("/Project/New/Rock.png", "rock");
+			},
+			{
+				.Repairs = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" },
+				.States = { "/Project/New/Rock.png PendingMeta" }
+			},
+			{
+				{
+					ESwitch::OrphanPairing,
+					{
+						.FixIts = { "MoveMeta /Project/Old/Rock.png.meta -> /Project/New/Rock.png.meta" },
+						.Problems = {
+							"META008 /Project/New/Rock.png", "META009 /Project/Old/Rock.png.meta",
+							"META002 /Project/Old/Rock.png.meta"
+						},
+						.States = { "/Project/New/Rock.png MissingMeta", "/Project/Old/Rock.png.meta Orphan" }
+					}
+				}
+			}
+		},
+
+		{
 			"an older orphan with the same content is only a suggestion, and the file gets its own identity",
 			[] (SWorld& W)
 			{
