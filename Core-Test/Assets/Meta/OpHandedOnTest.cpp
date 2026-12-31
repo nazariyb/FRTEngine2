@@ -992,6 +992,39 @@ TEST_F(OpHandedOnTest_T, AnUndoFindsWhatIsGoneInTheFolderOfTheOperationThatItTak
 	}
 }
 
+// What the operation had replaced is in its folder alone, and the undo was to bring it back. A command has put another state of
+// the file there, which stays.
+TEST_F(OpHandedOnTest_T, WhatAnUndoCouldNotBringBackStaysInTheFolderThatItCopiesFrom)
+{
+	for (const bool bStash : { false, true })
+	{
+		for (const Way_E way : { Way_E::Start, Way_E::Retry, Way_E::Abandon })
+		{
+			SCOPED_TRACE(FString::Format("{}, way {}", bStash ? "stash" : "reset", static_cast<int>(way)).CStr());
+			SetBack();
+			CommitOlder();
+			std::vector<SAssetOpStep> steps;
+			for (uint32 asset = 0u; asset < kAssets; ++asset)
+			{
+				steps.push_back(
+					RewriteStep(GetFile("Rock", asset), FString::Format("привезена {}", asset), GetPicture(asset)));
+			}
+			const SAssetOp op = MakeOp(std::move(steps));
+			EndBefore(RunAndInvert(op), 0u);
+			bStash ? Git.StashAll() : Git.Reset();
+			(void)(way == Way_E::Start ? Start() : way == Way_E::Retry ? Retry() : Abandon());
+			CloseEditor();
+			EXPECT_TRUE(platform::Stat(GetFolder(op)).has_value());
+			const std::vector<FString> texts = FindTexts();
+			for (uint32 asset = 0u; asset < kAssets; ++asset)
+			{
+				EXPECT_EQ(Tree->Read(GetFile("Rock", asset)), GetOldPicture(asset));
+				EXPECT_TRUE(std::ranges::contains(texts, GetPicture(asset)));
+			}
+		}
+	}
+}
+
 // ---- An asset and its meta ----
 
 // The process ended between the two. Nothing is missing, and one half is at each place.

@@ -2215,6 +2215,11 @@ std::vector<std::pair<std::filesystem::path, std::vector<OnlyCopy_D>>> OpWatch_T
 {
 	std::unordered_map<hash::SContentHash, std::vector<size_t>, hash::SContentHashHasher> byBytes;
 	std::unordered_map<platform::SFileIdentity, size_t, KeptNames_T::IdentityHash_T> byFile;   // of those that are there
+	// An undo copies from a folder like these, and what is there is nowhere else by that.
+	const auto isPlace = [this] (size_t Step, const std::filesystem::path& Place)
+	{
+		return !Place.empty() && (&Place != &Steps[Step].From || !IsKeptFile(Steps[Step].Step->Path));
+	};
 	for (size_t index = 0u; index < Steps.size(); ++index)
 	{
 		const SAssetOpStep& step = *Steps[index].Step;
@@ -2230,7 +2235,7 @@ std::vector<std::pair<std::filesystem::path, std::vector<OnlyCopy_D>>> OpWatch_T
 		for (const std::filesystem::path* const place : { &Steps[index].From, &Steps[index].To })
 		{
 			if (const std::optional<platform::SFileStat> stat =
-				bMayGo && !place->empty() ? StatFile(*place) : std::optional<platform::SFileStat>();
+				bMayGo && isPlace(index, *place) ? StatFile(*place) : std::optional<platform::SFileStat>();
 				stat.has_value() && stat->Identity.IsValid())
 			{
 				byFile.emplace(stat->Identity, index);
@@ -2305,7 +2310,7 @@ std::vector<std::pair<std::filesystem::path, std::vector<OnlyCopy_D>>> OpWatch_T
 			{
 				for (const std::filesystem::path* const place : { &Steps[step].From, &Steps[step].To })
 				{
-					if (!place->empty() && !std::ranges::contains(only.Places, *place))
+					if (isPlace(step, *place) && !std::ranges::contains(only.Places, *place))
 					{
 						only.Places.push_back(*place);
 					}
