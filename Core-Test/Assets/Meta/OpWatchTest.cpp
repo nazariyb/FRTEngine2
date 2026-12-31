@@ -1805,6 +1805,8 @@ TEST_F(OpWatchTest_T, OnlyWhatWasReplacedIsAskedForByWhatWasWritten)
 	EXPECT_EQ(Tree->Read("/Project/Склад/n.txt"), "новий");
 	EXPECT_EQ(Tree->Read("/Project/чужий.txt"), "чужий");
 	EXPECT_FALSE(platform::Stat(name).has_value());
+	EXPECT_FALSE(Tree->Exists(GetPath("Склад", 1u))) << "nobody has the second copy any more";
+	EXPECT_FALSE(Tree->Exists(GetPath("Склад", 1u) + ".meta")) << "and its meta does not come back alone";
 }
 
 // No process ended: nobody waited any longer for the command, which had listed the files before they came. Or it has them, and

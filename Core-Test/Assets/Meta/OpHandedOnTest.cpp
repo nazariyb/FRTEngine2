@@ -1144,6 +1144,33 @@ TEST_F(OpHandedOnTest_T, NobodyPromisesAMetaThatDoesNotComeBack)
 		seen.insert(bLone);
 	}
 	EXPECT_EQ(seen.size(), 2u) << "one of the two never came about";
+
+	// Metas that were written over, as "Use its settings" does it, whose files a command has taken with them.
+	for (const bool bFilesStay : { false, true })
+	{
+		SCOPED_TRACE(bFilesStay);
+		SetBack();
+		std::vector<SAssetOpStep> steps;
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			steps.push_back(RewriteStep(
+				GetMeta("Rock", asset), FString::Format("{}{}", GetSettings(asset), FStringView(kAlias)),
+				GetSettings(asset)));
+		}
+		EndBefore(MakeOp(std::move(steps)), 1u);
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			platform::RemoveFile(Tree->Abs(GetMeta("Rock", asset)));
+			if (!bFilesStay)
+			{
+				platform::RemoveFile(Tree->Abs(GetFile("Rock", asset)));
+			}
+		}
+		EXPECT_FALSE(Start());
+		EXPECT_EQ(Error == "files that it had written are gone", !bFilesStay) << Error.CStr();
+		EXPECT_TRUE(Abandon()) << Error.CStr();
+		EXPECT_EQ(Tree->Exists(GetMeta("Rock", 0u)), bFilesStay);
+	}
 }
 
 TEST_F(OpHandedOnTest_T, MetasOfADeletionThatIsTakenBackComeBackOnlyWithTheirAssets)
