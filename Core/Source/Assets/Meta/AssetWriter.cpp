@@ -1462,6 +1462,8 @@ FString CAssetWriter::PutBackAtEnd (const SOpJournalContents& Contents, SAssetWr
 		why = std::move(error);
 	}
 	OutReport.Binned = ListFiles(op, watch, watch.GetBinned());
+	OutReport.Apart = watch.GetApart();
+	OutReport.Joined = ListFiles(op, watch, watch.GetJoined());
 	OutReport.WaitedMs = watch.GetWaitedMs();
 	OutReport.PutBack = ListFiles(op, watch, watch.GetPutBack());
 	OutReport.PutAway = ListFiles(op, watch, watch.GetPutAway());

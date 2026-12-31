@@ -714,11 +714,78 @@ TEST_F(OpHandedOnTest_T, AnUndoFindsWhatIsGoneInTheFolderOfTheOperationThatItTak
 	}
 }
 
+// ---- An asset and its meta ----
+
+// The process ended between the two. Nothing is missing, and one half is at each place.
+TEST_F(OpHandedOnTest_T, WhoAbandonsAMoveFindsEachAssetBesideItsMeta)
+{
+	for (const uint32 step : { 1u, 2u, 3u, 4u, 5u })
+	{
+		SCOPED_TRACE(step);
+		SetBack();
+		EndBefore(MakeRename(), step);
+		const uint32 moved = CountAsBefore("RockX");
+		EXPECT_TRUE(Abandon()) << Error.CStr();
+		EXPECT_EQ(CountAsBefore("RockX"), moved + moved % 2u);
+		EXPECT_EQ(CountAsBefore("Rock"), 2u * kAssets - moved - moved % 2u);
+		EXPECT_EQ(Report.PutBack.size(), moved % 2u);
+	}
+	// The other way round: somebody has put the picture back, and not the meta.
+	SetBack();
+	EndBefore(MakeRename(), 3u);
+	ASSERT_TRUE(platform::MoveFileNoReplace(Tree->Abs(GetFile("RockX", 0u)), Tree->Abs(GetFile("Rock", 0u))));
+	EXPECT_TRUE(Abandon()) << Error.CStr();
+	EXPECT_EQ(CountAsBefore("Rock"), 2u * kAssets);
+	EXPECT_EQ(Report.PutBack, std::vector<FString> { GetMeta("Rock", 0u) });
+}
+
+// What a stash has comes back where it stood, so the halves cannot be joined before. How many that will be is said, for whoever
+// can take the files out first.
+TEST_F(OpHandedOnTest_T, WhoAbandonsAMoveBesideAStashIsToldHowManyAssetsWillStandApart)
+{
+	for (const uint32 step : { 1u, 2u, 3u, 4u, 5u })
+	{
+		SCOPED_TRACE(step);
+		SetBack();
+		EndBefore(MakeRename(), step);
+		const uint32 moved = CountAsBefore("RockX");
+		Git.StashAll();
+		EXPECT_FALSE(Start()) << "the files are neither moved nor lost";
+		EXPECT_NE(Error.Find("in Git's stash"), FStringView::NotFound) << Error.CStr();
+		EXPECT_FALSE(Retry());
+		EXPECT_TRUE(Abandon()) << Error.CStr();
+		EXPECT_EQ(Report.Apart, moved % 2u);
+		EXPECT_TRUE(Git.Pop()) << "a file is in the way of the stash";
+		EXPECT_EQ(CountAsBefore("RockX"), moved);
+
+		SetBack();
+		EndBefore(MakeRename(), step);
+		Git.StashAll();
+		EXPECT_TRUE(Git.Pop());
+		EXPECT_TRUE(Abandon()) << Error.CStr();
+		EXPECT_EQ(Report.Apart, 0u);
+		EXPECT_EQ(CountAsBefore("RockX"), moved + moved % 2u);
+	}
+}
+
+// Another file is where the meta would go: nobody writes over it.
+TEST_F(OpHandedOnTest_T, AMetaDoesNotFollowItsAssetOverAnotherFile)
+{
+	SetBack();
+	EndBefore(MakeRename(), 2u);
+	ASSERT_TRUE(Tree->Exists(GetFile("RockX", 0u)) && Tree->Exists(GetMeta("Rock", 0u)));
+	Tree->Write(GetMeta("RockX", 0u), "guid: чужа");
+	EXPECT_TRUE(Abandon()) << Error.CStr();
+	EXPECT_EQ(Tree->Read(GetMeta("RockX", 0u)), "guid: чужа");
+	EXPECT_EQ(Tree->Read(GetMeta("Rock", 0u)), GetSettings(0u));
+}
+
 // ---- What a person reads of it ----
 
 #if FRT_WITH_DEV_TOOLS
 namespace
 {
+using frt::test::files::Files_D;
 using frt::test::files::FileWorld_T;
 using frt::test::files::MakeCommand;
 using frt::test::files::OfPath;
@@ -748,6 +815,74 @@ void LeaveADeletionUnfinished (FileWorld_T& World, uint32 Step)
 }
 }
 
+
+// `git stash` in the middle of a move, "Abandon", `git stash pop`: one asset is at the new place then and its meta at the old one.
+// Whoever abandons is told so before. After the pop the settings are still there and the list of problems names both halves, but
+// the file has a meta of its own by then.
+TEST(OpHandedOnMessagesTest, WhoAbandonsBesideAStashIsToldThatAnAssetWillStandApart)
+{
+	FileWorld_T world("Половинки");
+	world.WriteProject();
+	world.Open();
+	const Files_D before = world.Capture();
+	Files_D stashed;
+	world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 1u, 60000u });
+	world.Tree.Vcs.SetBetweenMoves([&] (size_t File)
+	{
+		if (File != 3u)
+		{
+			return;
+		}
+		std::vector<FString> places;
+		for (const auto& [path, bytes] : world.Capture())
+		{
+			if ((path.View().StartsWith(kWeapons) || path.View().StartsWith("/Project/Каміння"))
+				&& !path.View().EndsWith('/'))
+			{
+				stashed.emplace(path, bytes);
+				places.push_back(FString::FromPath(world.Tree.Abs(path)));
+				platform::RemoveFile(world.Tree.Abs(path));
+			}
+		}
+		world.Tree.Vcs.SetPutAway(places);
+		world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 2u, 60000u });
+	});
+	(void)world.Run(MakeCommand(AssetCommandKind_E::Move, { OfPath(kWeapons, "/Project/Каміння") }));
+	world.Tree.Vcs.SetBetweenMoves(nullptr);
+	ASSERT_EQ(stashed.size(), 6u);
+	const AssetCommandOutcome_D ended =
+		world.Run(MakeCommand(AssetCommandKind_E::AbandonOperation, { OfPath("/Project") }));
+	EXPECT_EQ(ended.State, AssetCommandState_E::Applied) << FileWorld_T::Describe(ended).CStr();
+	EXPECT_TRUE(ended.Text.EndsWith(
+		" After \"git stash pop\", 1 asset will stand apart from its .meta: taking the files out first and then "
+		"abandoning would have joined them."))
+		<< ended.Text.CStr();
+	EXPECT_TRUE(world.Commands->GetStatus().bWarns);
+
+	for (const auto& [path, bytes] : stashed)
+	{
+		const std::filesystem::path file = world.Tree.Abs(path);
+		ASSERT_TRUE(platform::MakeFolder(file.parent_path()) && platform::WriteFileText(file, bytes));
+	}
+	world.Tree.Vcs.SetPutAway({});
+	world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 3u, 60000u });
+	const FString all[] = { FString("/Project") };
+	ASSERT_TRUE(world.Registry->ScanPathsSynchronous(all, 60.0));
+	world.Settle();
+	world.Settle();
+	const FString oldMeta = FString(kWeapons) + "/Rifle.frt.meta";
+	EXPECT_EQ(world.Tree.Read(oldMeta), before.at(oldMeta));
+	EXPECT_TRUE(world.Tree.Exists("/Project/Каміння/Rifle.frt.meta"));
+	const std::vector<FString> problems = world.GetProblems(ESeverity::Info);
+	for (const FStringView part : {
+		FStringView("The meta is kept, never deleted automatically"),
+		FStringView("did it become '/Project/Каміння/Rifle.frt'?")
+	})
+	{
+		EXPECT_TRUE(std::ranges::any_of(problems, [part] (const FString& Problem) { return Problem.Contains(part); }))
+			<< FString(part).CStr();
+	}
+}
 
 // A start that leaves a file as it is says so as a warning, and which ones when somebody asks.
 TEST(OpHandedOnMessagesTest, AStartThatLeftFilesWarnsAndNamesThem)

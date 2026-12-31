@@ -3608,7 +3608,8 @@ a crash the next start finishes the operation; each step can run twice without h
 - **While the stash holds files of an operation**, "Retry" is refused, since it would finish without them: "150 of 400
   files are in Git's stash: take them out first (git stash pop), then retry". Also where nothing seems to be missing: of
   files that you had committed, git has put the committed ones back at their old place, or where the operation had written,
-  and to do that work anew would keep `git stash pop` from giving back what it has. Once the stash was popped or dropped,
+  and to do that work anew would keep `git stash pop` from giving back what it has. And of files that a move had not come to
+  yet: once it was finished without them, a half of an asset would come back alone. Once the stash was popped or dropped,
   "Retry" goes on with what is there. When nobody was there to see it, because the editor had been closed beside that
   command or had crashed, the next start looks once, and the row in the Asset problems panel says how many files the stash
   has. "Abandon" waits until git has come to rest, too, and says "Git is still changing files: try again when it is done"
@@ -3625,7 +3626,10 @@ a crash the next start finishes the operation; each step can run twice without h
   then on, with the numbers of now. A file that is gone, or that somebody has changed, is left as it is and named. "Abandon"
   ends the operation where it stands: it puts back files that got lost on the way, writes nothing else and lists the steps
   that were not done. A file that has no place to go back to is named with the reason and with its second name, and the
-  operation goes on waiting. Afterwards the line of the commands names the operation, and says in numbers what is not as it
+  operation goes on waiting. An asset at the one place whose `.meta` is at the other one gets it back beside it, unless another
+  file is there. What is in a stash cannot be joined: "After "git stash pop", 2 assets will stand apart from their .meta"
+  says how many that will be, and whoever takes the files out first and abandons then has none.
+  Afterwards the line of the commands names the operation, and says in numbers what is not as it
   wanted it: "Finished: Import 200 files into Bulk. 3 files are missing.", "Ended: Rename Rock to RockX (400 files). 2 files
   are both at their old place and at their new one, 251 were not moved." The verb `assets fix --retry` says "Finished the move
   of /Project/Rock to /Project/RockX (400 files): 3 files were left as they are".

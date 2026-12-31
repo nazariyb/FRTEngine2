@@ -347,7 +347,13 @@ FString OpWatch_T::PutBackAtEnd (const std::vector<bool>& Done, bool bLookedThen
 	{
 		States[step].bStays = bLookedThen && !bPutsAway;
 	}
-	return BringBackAtRest(true);
+	FString why = BringBackAtRest(true);
+	if (why.IsEmpty())
+	{
+		JoinHalves();
+		CountApart();
+	}
+	return why;
 }
 
 void OpWatch_T::FindLost (const std::vector<bool>& Done, uint32 LongestMs)
@@ -370,6 +376,7 @@ void OpWatch_T::FindLost (const std::vector<bool>& Done, uint32 LongestMs)
 	{
 		std::vector<Untrashed_D> untrashed = FindUntrashed(Done);
 		AskForUntrashed(untrashed);
+		AskForSources(Done);
 	}
 }
 
@@ -1071,6 +1078,88 @@ void OpWatch_T::JoinPair (size_t Step)
 	state.bBack = !state.bDone;
 }
 
+void OpWatch_T::JoinHalves ()
+{
+	for (size_t index = 0u; index < Steps.size(); ++index)
+	{
+		const size_t asset = Pairs[index];
+		const WatchedStep_D& meta = Steps[index];
+		if (asset == kNoStep || meta.bCaseOnly || !GetMetaSource(meta.Step->ToPath).has_value())
+		{
+			continue;
+		}
+		const bool bNew = StatFile(Steps[asset].To).has_value();
+		const bool bMetaNew = StatFile(meta.To).has_value();
+		if (bNew == StatFile(Steps[asset].From).has_value() || bMetaNew == StatFile(meta.From).has_value()
+			|| bNew == bMetaNew)
+		{
+			continue;
+		}
+		if (FString error; !platform::MoveFileNoReplace(bNew ? meta.From : meta.To, bNew ? meta.To : meta.From, &error))
+		{
+			log::Warning(
+				log::Assets, "'{}' stands apart from its file, and could not be moved to it: {}",
+				unicode::ToDisplayText(bNew ? meta.Step->Path : meta.Step->ToPath), unicode::ToDisplayText(error));
+			continue;
+		}
+		States[index].bDone = bNew;
+		States[index].bBack = !bNew;
+		if (!std::ranges::contains(PutBack, index))
+		{
+			PutBack.push_back(index);
+			Joined.push_back(index);
+		}
+	}
+	std::ranges::sort(PutBack);
+}
+
+/**
+ * Asked by names alone: a stash has the whole tree as it was when it was made, with each half where it stood then. Of a half that
+ * it does not have, the place where it is now counts.
+ */
+void OpWatch_T::CountApart ()
+{
+	for (const Seen_D& seen : Providers)
+	{
+		std::vector<std::pair<size_t, size_t>> pairs;   // an asset and its meta
+		std::vector<VcsMissing_D> files;                // four for each: both places of both
+		for (size_t index = 0u; index < Steps.size(); ++index)
+		{
+			const size_t asset = Pairs[index];
+			if (asset == kNoStep || Steps[index].Provider != seen.Provider || !IsWatched(index)
+				|| Steps[index].bCaseOnly || !GetMetaSource(Steps[index].Step->ToPath).has_value())
+			{
+				continue;
+			}
+			pairs.emplace_back(asset, index);
+			for (const size_t half : { asset, index })
+			{
+				files.push_back({ FString::FromPath(Steps[half].To) });
+				files.push_back({ FString::FromPath(Steps[half].From) });
+			}
+		}
+		std::vector<bool> held;
+		if (pairs.empty() || AskPutAway(*seen.Provider, files, held).Error != EVcsError::None)
+		{
+			continue;
+		}
+		for (size_t at = 0u; at < pairs.size(); ++at)
+		{
+			const auto isAt = [&] (size_t Half, size_t Place)
+			{
+				const WatchedStep_D& step = Steps[Half == 0u ? pairs[at].first : pairs[at].second];
+				const size_t first = 4u * at + 2u * Half;
+				return held[first + Place]
+					|| (!held[first + 1u - Place] && StatFile(Place == 0u ? step.To : step.From).has_value());
+			};
+			const bool bStashed = held[4u * at] || held[4u * at + 1u] || held[4u * at + 2u] || held[4u * at + 3u];
+			const bool bTogether = (isAt(0u, 0u) && isAt(1u, 0u)) || (isAt(0u, 1u) && isAt(1u, 1u));
+			const bool bBoth = (isAt(0u, 0u) || isAt(0u, 1u)) && (isAt(1u, 0u) || isAt(1u, 1u));
+			Apart += bStashed && bBoth && !bTogether ? 1u : 0u;
+		}
+	}
+}
+
 /**
  * Of the files that the operation has moved or made: those that are gone, and are not at their old place either, are asked for
  * at the VCS, and get their place back where it does not have them. Then once more, unless it was quiet for so long that no
@@ -1484,11 +1573,52 @@ void OpWatch_T::AskForUntrashed (std::vector<Untrashed_D>& InOutFiles)
 	InOutFiles = std::move(left);
 }
 
+/**
+ * The process ended between two halves, or before its first file, and a stash has the rest. Somebody who goes on finds the files
+ * gone, or as they were committed at the place that they were to go to, and calls the operation finished; and with the next pop
+ * the halves are apart.
+ */
+void OpWatch_T::AskForSources (const std::vector<bool>& Done)
+{
+	for (const Seen_D& seen : Providers)
+	{
+		std::vector<size_t> asked;
+		std::vector<VcsMissing_D> files;
+		for (size_t index = 0u; index < Steps.size(); ++index)
+		{
+			if (Steps[index].Provider == seen.Provider && Steps[index].Step->Kind == EAssetOpStep::Move
+				&& !Steps[index].bCaseOnly && !(index < Done.size() && Done[index])
+				&& !std::ranges::binary_search(PutAway, index) && !StatFile(Steps[index].From).has_value())
+			{
+				asked.push_back(index);
+				files.push_back({ FString::FromPath(Steps[index].From) });
+			}
+		}
+		std::vector<bool> held;
+		if (!asked.empty() && !bCutShort)
+		{
+			(void)AskPutAway(*seen.Provider, files, held);   // nothing is lost where it does not say
+		}
+		for (size_t at = 0u; at < held.size() && !bCutShort; ++at)
+		{
+			if (held[at])
+			{
+				PutAway.push_back(asked[at]);
+			}
+		}
+		std::ranges::sort(PutAway);
+	}
+}
+
 FString OpWatch_T::PutBackUntrashed (const std::vector<bool>& Done, bool bEnds)
 {
 	std::vector<Untrashed_D> files = FindUntrashed(Done);
 	AnswerUntilMs = LongestWaitMs != ~0u ? GetClockMs() + LongestWaitMs : AnswerUntilMs;
 	AskForUntrashed(files);
+	if (!bEnds)
+	{
+		AskForSources(Done);
+	}
 	if (bCutShort)
 	{
 		return IsEnding()

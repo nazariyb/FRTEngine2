@@ -691,8 +691,10 @@ TEST(OpMessagesTest, AnEndedOperationSaysWhatBecameOfItsFiles)
 		EXPECT_EQ(
 			ended.Text,
 			bLooked
-				? "Ended: Rename Зброя to Каміння (6 files). 1 file is missing, 3 were not moved, 1 was not written."
-				: "Ended: Rename Зброя to Каміння (6 files). 3 files were not moved. 1 file that was gone was put back.");
+				? "Ended: Rename Зброя to Каміння (6 files). 1 file is missing, 2 were not moved, 2 were not written. 1 file "
+					"was put back."
+				: "Ended: Rename Зброя to Каміння (6 files). 2 files were not moved. 2 files were put back.")
+			<< "one that was gone, and a meta that is beside its file again";
 		EXPECT_EQ(platform::Stat(taken).has_value(), !bLooked);
 		const FString gone = FString::Format("'{}/{}' is gone", kTo, name);
 		EXPECT_EQ(std::ranges::count(ended.Problems, gone, &SDiagnostic::Message), bLooked ? 1 : 0)
@@ -732,7 +734,8 @@ TEST(OpMessagesTest, WhoeverEndsAnOperationReadsWhichOneItWasAndWhatIsNotAsItWan
 		},
 		{
 			Kind_E::Rename,
-			"Ended: Rename Зброя to Каміння (6 files). 1 file is both at its old place and at its new one, 3 were not moved.",
+			"Ended: Rename Зброя to Каміння (6 files). 1 file is both at its old place and at its new one, 2 were not moved. "
+			"1 file was put back.",
 			"Finished: Rename Зброя to Каміння (6 files). 1 file is both at its old place and at its new one.", true
 		},
 		{

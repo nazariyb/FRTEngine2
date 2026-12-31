@@ -191,11 +191,15 @@ struct SAssetWriteReport
 	// Of an op that stopped because of its VCS, the mount paths of the files that the VCS had taken away meanwhile: those that
 	// were put back, those that it has, and those that are gone.
 	std::vector<FString> PutBack;
+	std::vector<FString> Joined;   // of PutBack: Abandon has put them beside their assets, and they were not gone
 	std::vector<FString> PutAway;
 	std::vector<FString> Gone;
 	// Of RollForward, FinishByItself and Abandon: the files that the op was to trash and at whose place another one was by then.
 	// That one stays, and what the op had found there is in the Recycle Bin.
 	std::vector<FString> Binned;
+	// Of Abandon: the assets that will stand apart from their metas once the VCS gives back what it has put away. Whoever takes
+	// that out first has none: Abandon joins the two halves where the asset is.
+	size_t Apart = 0u;
 	AssetOpRest_D Rest;   // of RollForward and Abandon, once the op is over
 	// Why the op that the log holds is not finished: this one (bLeftUnfinished), or, where Run was given another, the earlier
 	// one that it was to finish first. In its own words, without the name of either.
@@ -259,12 +263,13 @@ public:
 	 * file of a copy that was not finished goes. For an op that nothing can finish (a refused provider, a file that somebody
 	 * keeps open), when a person says so. Its undo folder may go afterwards, so a file that the op had moved or made, or was to
 	 * trash, and that is nowhere any more, is put back first where the op had it, once the VCS is at rest: not one that is gone
-	 * since the op had looked for all of them, and never over another file. OutReport names those that came back (PutBack), and those that are
-	 * missing and stay so (PutAway, Gone). OutLeft is that op, and OutReport.Results say of each step whether the disk is as it
-	 * leaves it (AlreadySo) or not (NotRun). A log that is damaged in the middle (SOpJournalContents) is emptied too: OutLeft
-	 * has no Id then, and nobody can say what was left. False without the writer lock, when the log cannot be read or emptied,
-	 * when it holds nothing unfinished, while a command of the VCS goes on putting files away, and when a file could not be put
-	 * back.
+	 * since the op had looked for all of them, and never over another file. A meta that is at the one end of its move while its
+	 * asset is at the other one goes to its asset, and counts as put back. OutReport names those that came back (PutBack), and
+	 * those that are missing and stay so (PutAway, Gone). OutLeft is that op, and OutReport.Results say of each step whether the
+	 * disk is as it leaves it (AlreadySo) or not (NotRun). A log that is damaged in the middle (SOpJournalContents) is emptied
+	 * too: OutLeft has no Id then, and nobody can say what was left. False without the writer lock, when the log cannot be read
+	 * or emptied, when it holds nothing unfinished, while a command of the VCS goes on putting files away, and when a file could
+	 * not be put back.
 	 */
 	bool Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutReport, FString* OutError = nullptr);
 

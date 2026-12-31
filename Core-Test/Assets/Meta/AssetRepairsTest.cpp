@@ -3933,11 +3933,9 @@ TEST(AssetRepairs, AnOpLeftUnfinishedIsToldOfAgainWhenItEnds)
 		{
 			EXPECT_EQ(told.Outcomes[1].State, AssetOpState_E::Abandoned);
 			EXPECT_EQ(told.Outcomes[2].State, AssetOpState_E::Abandoned);
-			ASSERT_EQ(told.Outcomes[2].Problems.size(), 1u) << told.Describe().CStr();
-			EXPECT_EQ(
-				told.Outcomes[2].Problems[0].Message, "'/Project/a.png.meta' was not moved to '/Project/b.png.meta'");
-			EXPECT_TRUE(tree.Exists("a.png.meta"));
-			EXPECT_FALSE(tree.Exists("b.png.meta"));
+			EXPECT_TRUE(told.Outcomes[2].Problems.empty()) << told.Describe().CStr();
+			EXPECT_FALSE(tree.Exists("a.png.meta"));
+			EXPECT_EQ(tree.MetaGuid("b.png"), MakeGuid(GuidA)) << "beside its asset, which had moved";
 			(void)repairs.SubmitRetry(ProjectMountId, lines[0].Id, told.Listen());
 			ASSERT_TRUE(repairs.WaitForOps(30.0));
 			EXPECT_EQ(told.Outcomes.back().State, AssetOpState_E::Refused) << "nothing is unfinished any more";

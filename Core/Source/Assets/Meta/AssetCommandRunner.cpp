@@ -2448,7 +2448,13 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 					}
 					if (Outcome.State == AssetOpState_E::Abandoned && !Outcome.Report.PutBack.empty())
 					{
-						ticket->Remark += FString::Format(" {}.", DescribePutBack(Outcome.Report.PutBack.size()));
+						ticket->Remark += FString::Format(
+							" {}.", DescribePutBack(Outcome.Report.PutBack.size(), Outcome.Report.Joined.size()));
+					}
+					if (Outcome.Report.Apart != 0u)
+					{
+						ticket->bWarns = true;
+						ticket->Remark += FString::Format(" {}.", DescribeApart(Outcome.Report.Apart));
 					}
 					if (!Outcome.Report.Binned.empty())
 					{

@@ -387,11 +387,12 @@ FString DescribeRest (const AssetOpRest_D& Rest)
 	return text;
 }
 
-FString DescribePutBack (size_t Files)
+FString DescribePutBack (size_t Files, size_t Joined)
 {
+	const FStringView gone = Joined != 0u ? FStringView() : Files == 1u ? "that was gone " : "that were gone ";
 	return Files == 1u
-		? FString("1 file that was gone was put back")
-		: FString::Format("{} files that were gone were put back", Files);
+		? FString::Format("1 file {}was put back", gone)
+		: FString::Format("{} files {}were put back", Files, gone);
 }
 
 FString DescribeBinned (size_t Files)
@@ -399,6 +400,14 @@ FString DescribeBinned (size_t Files)
 	return Files == 1u
 		? FString("1 file that had changed is in the Recycle Bin as it was before")
 		: FString::Format("{} files that had changed are in the Recycle Bin as they were before", Files);
+}
+
+FString DescribeApart (size_t Assets)
+{
+	return FString::Format(
+		"After \"git stash pop\", {} will stand apart from {} .meta: taking the files out first and then abandoning "
+		"would have joined them",
+		Assets == 1u ? FString("1 asset") : FString::Format("{} assets", Assets), Assets == 1u ? "its" : "their");
 }
 
 std::vector<SDiagnostic> ListStoppedOp (const SAssetWriteReport& Report)

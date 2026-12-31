@@ -61,10 +61,12 @@ struct VcsStop_D
 [[nodiscard]] FRT_CORE_API FString DescribeLeftFiles (size_t Files);
 // "3 files are missing, 2 were not moved". Empty: every file is as the op wanted it.
 [[nodiscard]] FRT_CORE_API FString DescribeRest (const AssetOpRest_D& Rest);
-// "12 files that were gone were put back".
-[[nodiscard]] FRT_CORE_API FString DescribePutBack (size_t Files);
+// "12 files that were gone were put back". Joined: how many of them were not gone, but apart from their asset.
+[[nodiscard]] FRT_CORE_API FString DescribePutBack (size_t Files, size_t Joined = 0u);
 // "3 files that had changed are in the Recycle Bin as they were before": the others that are at their places now stay there.
 [[nodiscard]] FRT_CORE_API FString DescribeBinned (size_t Files);
+// "After "git stash pop", 2 assets will stand apart from their .meta: ...", of an op that was abandoned.
+[[nodiscard]] FRT_CORE_API FString DescribeApart (size_t Assets);
 // What to tell whoever gave the command of an op that waits for a person (bAsksPerson): why, what the two ways on are, and
 // each file that the VCS took away, by its mount path.
 [[nodiscard]] FRT_CORE_API std::vector<SDiagnostic> ListStoppedOp (const SAssetWriteReport& Report);

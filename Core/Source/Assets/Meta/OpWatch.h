@@ -152,8 +152,8 @@ public:
 	// Before the steps of an operation that goes on, and at the end of one that does not (bEnds): each file that it was to trash
 	// and that is nowhere but in the undo folder gets its place back, so that its step can delete it like the others. One whose
 	// place is taken goes to the Recycle Bin from here (GetBinned). One that the VCS has is left alone (GetPutAway), and an
-	// operation that goes on leaves them all alone then. What cannot be done with a file is said in the log, and the file stays
-	// where it is. Not empty: nothing was done, and why.
+	// operation that goes on leaves them all alone then; it is asked about the files that such an operation was to move as well.
+	// What cannot be done with a file is said in the log, and the file stays where it is. Not empty: nothing was done, and why.
 	[[nodiscard]] FString PutBackUntrashed (const std::vector<bool>& Done, bool bEnds);
 	// Removes the folders that PutBackUntrashed has made, where nothing is in them.
 	void RemoveMadeFolders ();
@@ -212,8 +212,12 @@ public:
 
 	// Steps by what became of their files, as the last look found them.
 	[[nodiscard]] const std::vector<size_t>& GetPutBack () const noexcept { return PutBack; }
+	// Behind PutBackAtEnd, of those: the metas that were not gone, but apart from their asset.
+	[[nodiscard]] const std::vector<size_t>& GetJoined () const noexcept { return Joined; }
 	[[nodiscard]] const std::vector<size_t>& GetPutAway () const noexcept { return PutAway; }
 	[[nodiscard]] const std::vector<size_t>& GetGone () const noexcept { return Gone; }
+	// Behind PutBackAtEnd: how many assets will stand apart from their meta once the VCS gives back what it has put away.
+	[[nodiscard]] size_t GetApart () const noexcept { return Apart; }
 	// Trash steps whose file went to the Recycle Bin out of the undo folder, and those whose file has its place back.
 	[[nodiscard]] const std::vector<size_t>& GetBinned () const noexcept { return Binned; }
 	[[nodiscard]] const std::vector<size_t>& GetUntrashed () const noexcept { return Untrashed; }
@@ -291,6 +295,9 @@ private:
 	[[nodiscard]] bool WaitsBesideMoved (size_t Step) const;
 	// The file of the Move Step, which is gone, is to come back to where the other one of its asset is, or comes back to.
 	void JoinPair (size_t Step);
+	// Of an operation that ends: a meta that is at the one place while its asset is at the other one goes to it.
+	void JoinHalves ();
+	void CountApart ();
 	void MarkWrittenOver (size_t Step);
 	void TakeNotes (const std::vector<bool>& Done);
 	[[nodiscard]] FString BringBackAtRest (bool bEnds);
@@ -316,6 +323,8 @@ private:
 	[[nodiscard]] std::vector<Untrashed_D> FindUntrashed (const std::vector<bool>& Done) const;
 	// Takes those out of InOutFiles that the VCS has put away, into PutAway.
 	void AskForUntrashed (std::vector<Untrashed_D>& InOutFiles);
+	// The same of the Moves that nobody has noted and whose file is not at its old place.
+	void AskForSources (const std::vector<bool>& Done);
 	// To the Recycle Bin, each under its own name.
 	void TrashKept (std::span<const Untrashed_D> Files);
 	[[nodiscard]] bool MakeFolderFor (const std::filesystem::path& File, FString* OutError);
@@ -376,6 +385,8 @@ private:
 	std::vector<size_t> Gone;
 	std::vector<size_t> Binned;
 	std::vector<size_t> Untrashed;
+	std::vector<size_t> Joined;
+	size_t Apart = 0u;
 	std::vector<std::filesystem::path> MadeFolders;   // each after those above it
 };
 }

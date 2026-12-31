@@ -3298,7 +3298,8 @@ TEST_F(OpWatchPairTest_T, AMetaThatACommandTakesFromBesideItsFileComesBackToo)
 		SAssetWriteReport ended;
 		Finish(bRetry, ended);
 		EXPECT_EQ(Tree->Read(kNewFile), kPicture);
-		EXPECT_EQ(Tree->Read(bRetry ? kNewMeta : kMeta), bRetry ? kNewText : kOldText);
+		EXPECT_EQ(Tree->Read(kNewMeta), bRetry ? kNewText : kOldText) << "beside its file, whichever way it ends";
+		EXPECT_FALSE(Tree->Exists(kMeta));
 	}
 }
 

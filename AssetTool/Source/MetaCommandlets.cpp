@@ -455,9 +455,16 @@ int32 EndUnfinishedOperation (CCommandletContext& Context, bool bRetry)
 		{
 			for (const FString& file : files)
 			{
-				Context.Print(FString::Format("  '{}' {}", unicode::ToDisplayText(file), state));
+				const bool bJoined = &files == &report.PutBack && std::ranges::contains(report.Joined, file);
+				Context.Print(FString::Format(
+					"  '{}' {}", unicode::ToDisplayText(file),
+					bJoined ? FStringView("was apart from its file, and was put beside it") : state));
 			}
 		}
+	}
+	if (report.Apart != 0u)
+	{
+		Context.Print(FString::Format("  {}", assets::DescribeApart(report.Apart)));
 	}
 	if (!report.Binned.empty())
 	{
@@ -473,7 +480,7 @@ int32 EndUnfinishedOperation (CCommandletContext& Context, bool bRetry)
 				"Abandoned {}: {}", what,
 				report.PutBack.empty()
 					? FString("every file stays as it is")
-					: assets::DescribePutBack(report.PutBack.size())));
+					: assets::DescribePutBack(report.PutBack.size(), report.Joined.size())));
 	Context.PrintJson(CJsonObject()
 		.AddString("kind", "operation")
 		.AddString("outcome", outcome)
