@@ -172,7 +172,7 @@ public:
 	// other one goes to it (GetJoined). Where the asset of a meta that the operation is about is there and
 	// the meta is nowhere, the meta comes back; where the asset is nowhere, or whole at its other place, a meta that the operation
 	// had put there, or whose asset it has taken away, goes to the Recycle Bin. Neither where the VCS has the other half put away.
-	// bEnds: of an operation that is abandoned. Done: as the journal has it.
+	// bEnds: of an operation that is abandoned, or that gives up with nothing done. Done: as the journal has it.
 	void MatchMetas (const std::vector<bool>& Done, bool bEnds);
 	// Of an operation that is over: counts GetApart().
 	void CountApart ();

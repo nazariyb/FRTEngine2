@@ -1559,6 +1559,29 @@ TEST_F(OpHandedOnTest_T, AnAssetGetsItsMetaThatWasDeletedBesideTheOperation)
 	}
 }
 
+// An undo that was to make a file and its meta again has not come to them, and a command has brought back the file alone. Whoever
+// abandons the undo gets nothing written, and one that gives itself up writes nothing either.
+TEST_F(OpHandedOnTest_T, AMetaThatWasNotMadeYetIsNotMadeForSomebodysFile)
+{
+	for (const bool bMade : { false, true })
+	{
+		SCOPED_TRACE(bMade);
+		SetBack();
+		EndBefore(RunAndInvert(MakeDeletion()), bMade ? 1u + 2u * kAssets : 1u);   // the folder comes first
+		if (bMade)
+		{
+			ASSERT_TRUE(platform::RemoveFile(Tree->Abs(GetMeta("Rock", 0u))));
+		}
+		else
+		{
+			Tree->Write(GetFile("Rock", 0u), GetPicture(0u));
+		}
+		EXPECT_TRUE(Abandon()) << Error.CStr();
+		EXPECT_EQ(Tree->Read(GetFile("Rock", 0u)), GetPicture(0u));
+		EXPECT_EQ(Tree->Exists(GetMeta("Rock", 0u)), bMade);
+	}
+}
+
 // Somebody has made a file where a moved one had been, and the moved one lost its meta. That is not the meta of both.
 TEST_F(OpHandedOnTest_T, AFileAtTheOldPlaceOfAMovedAssetDoesNotGetItsMeta)
 {

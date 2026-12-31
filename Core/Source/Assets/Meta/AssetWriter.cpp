@@ -1221,9 +1221,9 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 			}
 		}
 	};
-	const auto matchMetas = [&]
+	const auto matchMetas = [&] (bool bGivesUp)
 	{
-		watch.MatchMetas(Plan.Done, false);
+		watch.MatchMetas(Plan.Done, bGivesUp);
 		Plan.Done.resize(count, false);   // a first run has none
 		for (const size_t step : watch.GetJoined())
 		{
@@ -1343,7 +1343,7 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 			}
 			if (watch.WasDisturbed() && !Report.bChangedDisk && !Report.bLeftUnfinished)
 			{
-				matchMetas();   // what had moved is at its old place again, but for what a command has taken
+				matchMetas(true);   // what had moved is at its old place again, but for what a command has taken
 			}
 			return result;
 		}
@@ -1409,7 +1409,7 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 					"it is there again after it was deleted");
 			}
 		}
-		matchMetas();
+		matchMetas(false);
 	}
 	// Where nobody has come between, what the op kept is where its steps have brought it.
 	if ((bDisturbed || Report.bStale) && !NoteWhatIsLeft(watch, Plan.Done, false, Report, &error))

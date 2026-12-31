@@ -1824,6 +1824,7 @@ void OpWatch_T::MatchMetas (const std::vector<bool>& Done, bool bEnds)
 		bool bTaken = false;         // a step has taken the asset away
 		bool bTarget = false;        // a move of it comes here
 		bool bPut = false;           // a step has put the meta here
+		bool bMade = false;          // a step has made the asset
 		bool bOthers = false;        // a file that the operation wanted to make here it has not made: whatever is here is another
 	};
 
@@ -1854,6 +1855,11 @@ void OpWatch_T::MatchMetas (const std::vector<bool>& Done, bool bEnds)
 		places[found->second].bAsset = places[found->second].bAsset || !source.has_value();
 		return found->second;
 	};
+	// The log may have a move as done that was taken back since.
+	const auto isDone = [&] (size_t Step)
+	{
+		return States[Step].bDone || (Step < Done.size() && Done[Step] && !States[Step].bBack);
+	};
 	for (size_t index = 0u; index < Steps.size(); ++index)
 	{
 		const WatchedStep_D& step = Steps[index];
@@ -1866,8 +1872,7 @@ void OpWatch_T::MatchMetas (const std::vector<bool>& Done, bool bEnds)
 		{
 			continue;
 		}
-		// The log may have a move as done that was taken back since.
-		const bool bDone = States[index].bDone || (index < Done.size() && Done[index] && !States[index].bBack);
+		const bool bDone = isDone(index);
 		const bool bMeta =
 			GetMetaSource(bMove || kind != EAssetOpStep::CopyFile ? step.Step->Path : step.Step->ToPath).has_value();
 		const size_t to =
@@ -1892,6 +1897,10 @@ void OpWatch_T::MatchMetas (const std::vector<bool>& Done, bool bEnds)
 		if (bDone && !bMeta && (bMove || kind == EAssetOpStep::Trash))
 		{
 			places[from].bTaken = true;
+		}
+		if (bDone && !bMeta && (kind == EAssetOpStep::WriteFile || kind == EAssetOpStep::CopyFile))
+		{
+			places[to != kNoStep ? to : from].bMade = true;
 		}
 		if (bDone && bMeta && kind != EAssetOpStep::Trash)
 		{
@@ -2012,6 +2021,14 @@ void OpWatch_T::MatchMetas (const std::vector<bool>& Done, bool bEnds)
 			// The last step that has written it knows it as it was to be; then whoever has another name of it.
 			for (size_t step = place.Metas.size(); step-- > 0u;)
 			{
+				// Who gives up makes no new meta for a file that somebody else has put there.
+				const SAssetOpStep& one = *Steps[place.Metas[step]].Step;
+				const bool bNew = one.Prior == EAssetOpPrior::Absent
+					&& (one.Kind == EAssetOpStep::WriteFile || one.Kind == EAssetOpStep::CopyFile);
+				if (bEnds && bNew && !place.bMade && !isDone(place.Metas[step]))
+				{
+					continue;
+				}
 				if (MakeMeta(place.Metas[step], meta, Done, bEnds))
 				{
 					Matched.push_back({ place.Metas[step], GetMetaPath(place.Asset), false });
