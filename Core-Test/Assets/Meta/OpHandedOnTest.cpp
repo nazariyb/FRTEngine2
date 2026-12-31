@@ -1540,7 +1540,9 @@ TEST_F(OpHandedOnTest_T, AnAssetGetsItsMetaThatWasDeletedBesideTheOperation)
 				if (Tree->Writer->Run(op, Report).Error != EVcsError::None && !Report.bChangedDisk
 					&& !Tree->Writer->GetUnfinished().has_value())
 				{
-					EXPECT_EQ(CountAsBefore("Rock"), 2u * kAssets - 1u) << "it has written nothing";
+					// It has written nothing, but for the meta of a file that it had moved there and back.
+					const bool bBack = std::ranges::contains(Report.PutBack, GetMeta("Rock", asset));
+					EXPECT_EQ(CountAsBefore("Rock"), 2u * kAssets - (bBack ? 0u : 1u));
 					continue;
 				}
 			}
@@ -1580,6 +1582,39 @@ TEST_F(OpHandedOnTest_T, AMetaThatWasNotMadeYetIsNotMadeForSomebodysFile)
 		EXPECT_EQ(Tree->Read(GetFile("Rock", 0u)), GetPicture(0u));
 		EXPECT_EQ(Tree->Exists(GetMeta("Rock", 0u)), bMade);
 	}
+}
+
+// The undo of a move has brought the first file back to where git knows it, and a command takes its meta from the other place. The
+// file goes back to that one, and the meta with it.
+TEST_F(OpHandedOnTest_T, WhoGivesUpWithTheFirstFileBringsBackItsMetaToo)
+{
+	uint32 came = 0u;
+	uint32 whole = 0u;
+	for (uint32 look = 1u; came + 1u == look; ++look)
+	{
+		SCOPED_TRACE(look);
+		SetBack();
+		Git.Commit();
+		const SAssetOp undo = RunAndInvert(MakeRename());
+		FString why;
+		ASSERT_TRUE(KeepForUndo(undo, Tree->Mounts, GetFolder(undo), why)) << why.CStr();
+		Git.Command = [&]
+		{
+			++came;
+			Git.Clean();
+		};
+		Git.LooksBefore = look;
+		const SAssetCommandResult result = RunAssetOp(*Tree->Writer, undo, true);
+		Git.LooksBefore = 0u;
+		if (Tree->Writer->GetUnfinished().has_value() || !Tree->Exists(GetFile("RockX", 0u)))
+		{
+			continue;
+		}
+		whole += std::ranges::contains(result.Report.PutBack, GetMeta("RockX", 0u)) ? 1u : 0u;
+		EXPECT_TRUE(Tree->Exists(GetMeta("RockX", 0u))) << result.Vcs.Message.CStr();
+		EXPECT_FALSE(std::ranges::contains(result.Report.Gone, GetMeta("RockX", 0u)));
+	}
+	EXPECT_GE(whole, 1u);
 }
 
 // Somebody has made a file where a moved one had been, and the moved one lost its meta. That is not the meta of both.

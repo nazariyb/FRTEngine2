@@ -1474,6 +1474,10 @@ SVcsResult CAssetWriter::StopForVcs (SPlan& Plan, bool bReplay, bool bMayWait, S
 		std::vector<size_t> putAway = watch.GetPutAway();
 		std::vector<size_t> gone = watch.GetGone();
 		watch.AddTakenSources(putAway, gone);
+		if (!bReplay && !Report.bChangedDisk && !watch.WasCutShort())
+		{
+			watch.MatchMetas(Plan.Done, true);   // the first file may have gone back to its place without its meta
+		}
 		if (watch.WasCutShort())
 		{
 			return Failure("this process ends");
@@ -1481,6 +1485,11 @@ SVcsResult CAssetWriter::StopForVcs (SPlan& Plan, bool bReplay, bool bMayWait, S
 		Report.PutBack = ListFiles(Plan.Entry.Op, watch, watch.GetPutBack());
 		Report.PutAway = ListFiles(Plan.Entry.Op, watch, putAway);
 		Report.Gone = ListFiles(Plan.Entry.Op, watch, gone);
+		for (const MatchedMeta_D& meta : watch.GetMatched())
+		{
+			(meta.bBinned ? Report.LoneMetas : Report.PutBack).push_back(meta.Path);
+			std::erase(Report.Gone, meta.Path);
+		}
 		stop.PutBack = Report.PutBack.size();
 		stop.PutAway = Report.PutAway.size();
 		stop.Gone = Report.Gone.size();

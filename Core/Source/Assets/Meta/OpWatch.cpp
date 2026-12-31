@@ -1826,6 +1826,7 @@ void OpWatch_T::MatchMetas (const std::vector<bool>& Done, bool bEnds)
 		bool bTarget = false;        // a move of it comes here
 		bool bPut = false;           // a step has put the meta here
 		bool bMade = false;          // a step has made the asset
+		bool bReturned = false;      // a move had taken the asset away, and it is here again
 		bool bUnnoted = false;       // a step is to make the meta where none was, and the journal does not have it as done
 		bool bOthers = false;        // a file that the operation wanted to make here it has not made: whatever is here is another
 	};
@@ -1915,9 +1916,9 @@ void OpWatch_T::MatchMetas (const std::vector<bool>& Done, bool bEnds)
 		{
 			places[to != kNoStep ? to : from].bUnnoted = bUntrashedBack;
 		}
-		if (bMeta && bMove && States[index].bBack)
+		if (bMove && States[index].bBack)
 		{
-			places[from].bPut = true;
+			(bMeta ? places[from].bPut : places[from].bReturned) = true;
 		}
 		if (bMeta && std::ranges::contains(PutBack, index))
 		{
@@ -1959,6 +1960,8 @@ void OpWatch_T::MatchMetas (const std::vector<bool>& Done, bool bEnds)
 		const SGuid guid = getGuid(One);
 		return guid.IsValid() ? guid == getGuid(Other) : isKnownMeta(One) && isKnownMeta(Other);
 	};
+	// Who gives up has written nothing: only what it has moved there and back is its to look after.
+	const bool bGivesUp = bEnds && !bUntrashedBack;
 	std::vector<Work_D> work;
 	for (size_t index = 0u; index < places.size(); ++index)
 	{
@@ -1980,7 +1983,7 @@ void OpWatch_T::MatchMetas (const std::vector<bool>& Done, bool bEnds)
 		const bool bAlone = other != nullptr && !place.bAsset && !other->bAsset;
 		// Files at both places: one of them is the asset, and the other one is somebody's.
 		const bool bOwn = !place.bOthers && (!bOtherAsset || (place.bTarget ? other->bTaken : !place.bTaken));
-		if (bAsset ? !bOtherMeta && bOwn && (bEnds || place.bAsset || place.bPut)
+		if (bAsset ? !bOtherMeta && bOwn && (bGivesUp ? place.bReturned : bEnds || place.bAsset || place.bPut)
 			: bOtherAsset ? bOtherMeta && isSameAsset(place, *other)
 			: !bAlone && (place.bPut || place.bTaken || place.bUnnoted) && isKnownMeta(place))
 		{
