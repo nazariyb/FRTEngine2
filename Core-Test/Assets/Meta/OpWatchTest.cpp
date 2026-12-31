@@ -1590,6 +1590,40 @@ TEST_F(OpWatchTest_T, ACopyThatWasSavedSinceKeepsItsMeta)
 	}
 }
 
+// `git reset --hard` puts the file back that a copy had replaced. The copy is nowhere but under its second name when its source is
+// gone.
+TEST_F(OpWatchTest_T, ACopyThatHadReplacedAFileIsMadeAgainFromItsSecondName)
+{
+	for (const bool bSource : { true, false })
+	{
+		SCOPED_TRACE(bSource);
+		PrepareImport();
+		Tree->Writer->SetStopAfterStepForTest(1u);
+		EXPECT_NE(
+			Run(MakeOp({
+				CopyStep(GetPath("Bulk", 0u), "/Project/Склад/a.txt", GetText(0u), "старе"),
+				WriteStep("/Project/z.txt", "останній")
+			})).Error,
+			EVcsError::None);
+		ASSERT_EQ(Tree->Read("/Project/Склад/a.txt"), GetText(0u));
+		EXPECT_TRUE(platform::RemoveFile(Tree->Abs("/Project/Склад/a.txt")));
+		Tree->Write("/Project/Склад/a.txt", "старе");
+		if (!bSource)
+		{
+			EXPECT_TRUE(platform::RemoveFile(Tree->Abs(GetPath("Bulk", 0u))));
+		}
+		Tree->Writer = Tree->MakeWriter(true, &Provider);
+		SAssetWriteReport finished;
+		FString error;
+		EXPECT_FALSE(Tree->Writer->FinishByItself(finished, &error));
+		EXPECT_EQ(error, "the files that it had written are as they were before");
+		EXPECT_TRUE(Tree->Writer->RollForward(finished, &error)) << error.CStr();
+		EXPECT_EQ(Tree->Read("/Project/Склад/a.txt"), GetText(0u));
+		EXPECT_TRUE(Tree->Exists("/Project/z.txt"));
+		EXPECT_TRUE(finished.Whys.empty()) << finished.Whys.front().CStr();
+	}
+}
+
 // Of files that git knows, `git stash` puts the committed ones where the operation had changed or moved them. Whoever did the
 // steps anew would stand in the way of `git stash pop`.
 TEST_F(OpWatchTest_T, ARetryIsRefusedWhileTheStashHasWhatIsBackAsItWas)

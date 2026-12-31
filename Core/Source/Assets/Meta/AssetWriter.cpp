@@ -1955,8 +1955,19 @@ SVcsResult CAssetWriter::ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, S
 			return StopForTest(Report);
 		}
 		FString error;
-		switch (
-			platform::CopyFileNew(planned.From, planned.To, temp, step.Hash, bReplace ? &replaced : nullptr, &error))
+		platform::CopyFileResult_E copied =
+			platform::CopyFileNew(planned.From, planned.To, temp, step.Hash, bReplace ? &replaced : nullptr, &error);
+		if (bReplay && bReplace && copied == platform::CopyFileResult_E::SourceChanged)
+		{
+			// An earlier run had made it, and a command has put back what it had replaced: the copy has its second name yet.
+			const std::filesystem::path name =
+				GetSecondNamePath(GetUndoFolder(Desc.OwnerRoot, Plan.Entry.Op.Id), Index);
+			if (const std::optional<hash::SContentHash> made = HashFileStable(name); made.has_value())
+			{
+				copied = platform::CopyFileNew(name, planned.To, temp, *made, &replaced, &error);
+			}
+		}
+		switch (copied)
 		{
 			case platform::CopyFileResult_E::Copied: SetRanIfThere(Plan, Index, true, planned.To, Report); return {};
 			case platform::CopyFileResult_E::SourceChanged:
