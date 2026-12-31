@@ -319,8 +319,20 @@ FString DescribeStillChanging (FStringView Vcs, const FString& LockFile)
 FString DescribeStashedOp (const SAssetOp& Op, FStringView Vcs, const std::vector<size_t>& Steps)
 {
 	const OpSummary_D summary = Summarize(Op);
-	const auto counted = static_cast<size_t>(std::ranges::count_if(
-		Steps, [&Op, &summary] (size_t Step) { return IsCounted(summary.Kind, Op.Steps[Step].Kind); }));
+	FStringSetIgnoreCase moved;   // one that was written afterwards is the same file
+	for (const SAssetOpStep& step : Op.Steps)
+	{
+		if (step.Kind == EAssetOpStep::Move)
+		{
+			moved.insert(step.ToPath);
+		}
+	}
+	const auto counted = static_cast<size_t>(std::ranges::count_if(Steps, [&] (size_t Step)
+	{
+		const SAssetOpStep& step = Op.Steps[Step];
+		return IsCounted(summary.Kind, step.Kind)
+			|| moved.contains(step.Kind == EAssetOpStep::CopyFile ? step.ToPath : step.Path);
+	}));
 	// Of a move only what it has written may be there: files that its number does not count.
 	const FString files =
 		counted != 0u ? FString::Format("{} of {}", counted, CountFiles(summary.Files)) : CountFiles(Steps.size());

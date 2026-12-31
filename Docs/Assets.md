@@ -444,7 +444,7 @@ mount path with an optional `#label`, an `Alias:Name`, an `Alias:Name#Row`, or a
 | `<root>/Local/Assets/ProjectId` | a random id, so a copied snapshot is never taken for this root's | the root's writer, once |
 | `<root>/Local/Assets/Rules.cache` | the rule files as JSON lines | the root's writer |
 | `<root>/Local/Assets/OpJournal.log` | the planned steps of the operation in progress (checksummed frames, flushed before the first file is touched; emptied when it ends): files written, copied, moved and deleted, folders made and removed, each with what the file held when it was planned; rolled forward at the next start | the root's writer: the lifecycle's repairs, the asset commands and AssetTool's verbs |
-| `<root>/Local/Assets/Undo/<operation>/` | the files that a command of the editor replaced or deleted, for its undo, and under git a second name of every file that an operation moves ("An operation of the journal"); emptied when the process that owns the root starts or ends | the root's writer |
+| `<root>/Local/Assets/Undo/<operation>/` | the files that a command of the editor replaced or deleted, for its undo, and under git a second name of every file that an operation moves or copies ("An operation of the journal"); emptied when the process that owns the root starts or ends | the root's writer |
 | `<project>/Local/Editor/AssetEditor.yml` | what the asset panels remember of the user: the folder, the open folders, the size of the tiles, the order, the recent assets, which panels are open, the signs for CSV files | the editor, never in a scripted run |
 
 A snapshot is sections with their own layout versions and checksums; a bad section is dropped alone and only what it
@@ -3538,10 +3538,18 @@ a crash the next start finishes the operation; each step can run twice without h
   (a file that was moved is back at its old place, one that was deleted is there again, one that was written holds what it
   held before, or a new file is gone), somebody has put the tree back in the meantime, by `git reset --hard`,
   `git clean` or a switch of branches, and finishing the operation would undo that. So the operation waits for a person:
-  "Retry" and "Abandon" in the Asset problems panel, or `assets fix --retry` and `assets fix --abandon`. A moved file that is
-  gone may still have its second name in `Local/Assets/Undo/<operation>/` (below). No start and no later operation puts it
-  back from there, since you may have deleted it yourself; "Retry" and "Abandon" both do, unless git has it in a stash.
-  A file that was only saved since is no such sign. The notes are not flushed, so a power cut may lose the last ones: then
+  "Retry" and "Abandon" in the Asset problems panel, or `assets fix --retry` and `assets fix --abandon`. A moved or copied file
+  that is gone may still have its second name in `Local/Assets/Undo/<operation>/` (below), and what the operation has written
+  is in the journal. No start and no later operation puts such a file back, since you may have deleted it yourself; "Retry"
+  and "Abandon" both do, with the folder that it was in, unless git has it in a stash. A file that somebody else has put in
+  its place stays.
+  Whether a file is back at its old place may be seen only by its contents, and files are large. So a start compares them
+  once: the reason stays in the journal, and the operation waits for "Retry" or "Abandon" also when somebody has put the
+  files right since. One whose files are only gone, and in no stash, is finished by the first start that finds them all again.
+  An operation that only writes the metas of new files asks nobody: what is gone of it is made again where its file is still
+  there.
+  A file that was only saved since is no such sign: it stays as you have saved it, a copied or imported one with its `.meta`.
+  The notes are not flushed, so a power cut may lose the last ones: then
   the operation is finished, as is one of an engine that notes nothing.
 - **What a step expects.** A write or a copy says what its target holds (nothing, or bytes of a hash), a move or a
   deletion which bytes the file has. What is different is left as it is. When that shows before the first write, the
@@ -3569,21 +3577,29 @@ a crash the next start finishes the operation; each step can run twice without h
   changed files while they were being moved. 149 of 400 files are in RockX, 5 that Git had removed were put back"), "Details"
   has the names of the files that git took, and the row in the Asset problems panel begins with a sentence that fits a narrow
   panel ("Git changed files of a move"). No file is lost: one that git deleted without having it gets its place back from a
-  second name that every moved file has in `Local/Assets/Undo/<operation>/`, and what is in the stash comes back with
-  `git stash pop`. An asset and its `.meta` get their second names together, before the first of the two moves, and come back
+  second name that every moved or copied file has in `Local/Assets/Undo/<operation>/`, one that the operation has written is
+  written again, and what is in the stash comes back with `git stash pop`. An asset and its `.meta` get their second names
+  together, before the first of the two moves, and come back
   together: an asset without its `.meta` would be a new one to everything that refers to it. Where git has put the asset
   back at its old place, its `.meta` belongs there too, as it was before the move. Only a file whose very bytes the stash has
-  counts as being there: one that git stored before you changed it is put back. So is a file that git knows and
+  counts as being there, whether git took it with `-u` or after `git add`, as GitHub Desktop does: one that git stored before
+  you changed it is put back. So is a file that git knows and
   that you had changed since the last commit: git has put the committed one at the old place, where it stays, and yours comes
-  to the new one. What you delete while the operation waits stays deleted. If git was at work within the last second before
-  an operation, or during it, the operation waits for another second at its end, in which such a command would show itself,
-  however often a code editor asks for the status meanwhile, and in any case it looks at its files once more behind the last
-  one. Only the metas that new files get are not waited for: each is an operation of its own, and one that git takes is made
-  again. A file that another program saves during the operation, in place or anew, is no reason to stop.
+  to the new one. A file that the operation has written where none was counts by its name: whatever the stash has of it
+  is that file, or what you have made of it since. What you delete while the operation waits stays deleted. If git was
+  at work within the last second before an operation, or during it, the operation waits for another second at its end,
+  in which such a command would show itself, however often a code editor asks for the status meanwhile, and in any case
+  it looks at its files once more behind the last one. Only the metas that new files get are not waited for: each is an
+  operation of its own, and one that git takes is made again. A file that another program saves during the operation, in
+  place or anew, is no reason to stop.
   When a move fails and goes back, it is looked after in the same way. What this cannot cover: a disk without second names
-  (FAT, some network shares), and a tree so large that git needs longer than a second to list it.
+  (FAT, some network shares), and a tree so large that git needs longer than a second to list it. Nor `git clean -x` and
+  `git stash -a`: they take ignored files as well, and so the folder with the second names. And a git that runs in WSL on this
+  drive is seen only by its lock files, so the last files that it takes may go after the operation has ended.
 - **While the stash holds files of an operation**, "Retry" is refused, since it would finish without them: "150 of 400
-  files are in Git's stash: take them out first (git stash pop), then retry". Once the stash was popped or dropped,
+  files are in Git's stash: take them out first (git stash pop), then retry". Also where nothing seems to be missing: of
+  files that you had committed, git has put the committed ones back at their old place, or where the operation had written,
+  and to do that work anew would keep `git stash pop` from giving back what it has. Once the stash was popped or dropped,
   "Retry" goes on with what is there. When nobody was there to see it, because the editor had been closed beside that
   command or had crashed, the next start looks once, and the row in the Asset problems panel says how many files the stash
   has. "Abandon" waits until git has come to rest, too, and says "Git is still changing files: try again when it is done"
@@ -3594,8 +3610,9 @@ a crash the next start finishes the operation; each step can run twice without h
   what is left of it comes with the next one.
 - **A version control system that does not add the new files** does not stop the operation: it is done, and `VCS003` names
   the first file and the number of the others, with the system's own message.
-- **An operation that cannot be finished** is listed in the Asset problems panel with its reason. "Retry" runs the rest
-  of it. When something else keeps it from the end, a file that another program has open, the row gives that reason from
+- **An operation that cannot be finished** is listed in the Asset problems panel with its reason. "Retry" puts back what git
+  took of its files and runs the rest of it. When something else keeps it from the end, a file that another program has
+  open, the row gives that reason from
   then on, with the numbers of now. A file that is gone, or that somebody has changed, is left as it is and named. "Abandon"
   ends the operation where it stands: it puts back files that got lost on the way, writes nothing else and lists the steps
   that were not done. A file that has no place to go back to is named with the reason and with its second name, and the
@@ -4471,7 +4488,7 @@ lock (`SAssetOwnershipRequest::DetectProviders`): a refused second writer or a g
 | `Look` | tells nothing | for a running operation: quiet, locked or a stash, how long ago anything was written, and a stamp that changes with it, from the write time of the git dir. Stats, and a listing of the git dir when that time has changed. The nested repositories that are known are looked at too |
 | `PrepareLook` | nothing | finds the nested repositories of the files that an operation is about, so that the first `Look` includes them |
 | `FindLockFile` | none | `index.lock` or `HEAD.lock`, of this or of a nested repository, when there is one now |
-| `FindPutAway` | none | which files a stash made since a given time holds, by their bytes: `git log -g refs/stash`, then `git ls-tree` of the stash and of its untracked files, and the ids that `git hash-object` gives the last bytes of each file, as they are and as git would store them. Without an answer within 20 s no file counts as put away, and the operation puts it back from its second name. Closing the editor ends the question, and then nothing is put back: the next start looks again |
+| `FindPutAway` | none | which files a stash made since a given time holds, by their bytes, or by their names where whoever asks has none: `git log -g refs/stash`, then `git ls-tree` of the stash and of its untracked files, and the ids that `git hash-object` gives the last bytes of each file, as they are and as git would store them. Without an answer within 20 s no file counts as put away, and the operation puts it back from its second name. Closing the editor ends the question, and then nothing is put back: the next start looks again |
 | `CheckOut` | a read-only file fails with `ReadOnly`, naming every read-only file of the call; the attribute is never cleared | the same |
 | `Add` | nothing | nothing: new files are left for the user to stage |
 | `Move` | `platform::MoveFileNoReplace`, and one warning on a case-only rename | the same, with `git mv` for a case-only rename of a tracked file, which `core.ignorecase=true` would hide (a file below a submodule's gitlink by that submodule's git); refused over `index.lock` it returns `Busy` |

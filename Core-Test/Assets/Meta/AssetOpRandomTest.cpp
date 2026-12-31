@@ -122,7 +122,7 @@ struct Tree_D
 
 /**
  * What an operation does to a tree, step by step, as the design has it (§4.6): the same table for a first run and a replay but
- * for a copy whose target holds its bytes already. Texts by hash say what a copy brings: no two texts are alike.
+ * for a copy whose target holds its bytes already, or that the log has as done. Texts by hash say what a copy brings: no two texts are alike.
  */
 class Rules_T
 {
@@ -242,13 +242,14 @@ public:
 		return true;
 	}
 
-	// The steps [Begin, End) of a logged operation. bChanged: an earlier part of the same run changed the disk.
+	// The steps [Begin, End) of a logged operation. Noted: by their keys, those that the log has as done.
 	[[nodiscard]] Outcome_D Apply (
 		Tree_D& Tree,
 		const std::vector<SAssetOpStep>& Steps,
 		size_t Begin,
 		size_t End,
-		bool bReplay) const
+		bool bReplay,
+		const FNames& Noted = {}) const
 	{
 		const Tree_D before = Tree;
 		Outcome_D out;
@@ -266,7 +267,7 @@ public:
 				index = last;
 				continue;
 			}
-			One(Tree, Steps, index, bReplay, out);
+			One(Tree, Steps, index, bReplay, Noted, out);
 			++index;
 		}
 		if (out.bAborted)
@@ -319,7 +320,13 @@ private:
 		Out.bChanged = Out.bChanged || (!bAlready && Step.Kind != EAssetOpStep::MakeFolder);
 	}
 
-	void One (Tree_D& Tree, const std::vector<SAssetOpStep>& Steps, size_t Index, bool bReplay, Outcome_D& Out) const
+	void One (
+		Tree_D& Tree,
+		const std::vector<SAssetOpStep>& Steps,
+		size_t Index,
+		bool bReplay,
+		const FNames& Noted,
+		Outcome_D& Out) const
 	{
 		const SAssetOpStep& step = Steps[Index];
 		const FString& target = GetTarget(step);
@@ -360,6 +367,12 @@ private:
 		if (held != nullptr && *held == text && (bReplay || !bCopy))
 		{
 			Done(Out, step, true);
+			return;
+		}
+		if (bReplay && bCopy && held != nullptr && Noted.contains(GetKey(step))
+			&& !(step.Prior == EAssetOpPrior::Holds && HashOf(*held) == step.PriorHash))
+		{
+			Done(Out, step, true);   // somebody has saved the copy since
 			return;
 		}
 		bool bAsPlanned = step.Prior == EAssetOpPrior::Holds
@@ -1192,6 +1205,18 @@ private:
 		// Left in the journal, as a killed process leaves it.
 		++Killed;
 		Rules_T::Outcome_D first = Rules.Apply(Model, logged, 0u, stopAt, false);
+		FNames noted;
+		const auto note = [&noted] (const Rules_T::Outcome_D& Outcome)
+		{
+			for (const auto& [step, became] : Outcome.Results)
+			{
+				if (became == AssetStepResult_E::Ran || became == AssetStepResult_E::AlreadySo)
+				{
+					noted.insert(step);
+				}
+			}
+		};
+		note(first);
 		const std::optional<SOpJournalEntry> unfinished = Tree.Writer->GetUnfinished();
 		if (first.bLeft || result.Error == EVcsError::None || !report.bLeftUnfinished || !unfinished.has_value()
 			|| !std::ranges::equal(
@@ -1223,7 +1248,8 @@ private:
 			{
 				Fail("a roll-forward that was stopped has not left the operation in the journal");
 			}
-			const Rules_T::Outcome_D outcome = Rules.Apply(Model, logged, 0u, again, true);
+			const Rules_T::Outcome_D outcome = Rules.Apply(Model, logged, 0u, again, true, noted);
+			note(outcome);
 			TakeReport(half, outcome);
 			Tree.Writer = Tree.MakeWriter();
 			if (Pick(2u) == 0u)
@@ -1238,7 +1264,7 @@ private:
 			Fail(FString::Format("the operation cannot be finished: {}", error));
 			return;
 		}
-		const Rules_T::Outcome_D outcome = Rules.Apply(Model, logged, 0u, logged.size(), true);
+		const Rules_T::Outcome_D outcome = Rules.Apply(Model, logged, 0u, logged.size(), true, noted);
 		for (size_t index = 0u; index < logged.size(); ++index)
 		{
 			const auto expected = outcome.Results.find(GetKey(logged[index]));

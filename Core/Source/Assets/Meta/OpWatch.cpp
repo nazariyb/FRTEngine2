@@ -72,13 +72,6 @@ constexpr uint32 kQuietMs = 1000u;   // of rest: git shows nothing for some 30 m
 	return Step.Kind == EAssetOpStep::Move || Step.Kind == EAssetOpStep::CopyFile
 		|| Step.Kind == EAssetOpStep::WriteFile;
 }
-
-// Whether the step only writes a new meta: the lifecycle makes one that gets lost again, or its source went with it.
-[[nodiscard]] bool MakesMetaOnly (const SAssetOpStep& Step)
-{
-	return Step.Kind == EAssetOpStep::WriteFile && Step.Prior == EAssetOpPrior::Absent
-		&& GetMetaSource(Step.Path).has_value();
-}
 }
 
 
@@ -133,6 +126,12 @@ bool HaveSameBytes (const std::filesystem::path& One, const std::filesystem::pat
 	return hash.has_value() && hash == HashFileStable(Other);
 }
 
+bool MakesNewMeta (const SAssetOpStep& Step)
+{
+	return Step.Kind == EAssetOpStep::WriteFile && Step.Prior == EAssetOpPrior::Absent
+		&& GetMetaSource(Step.Path).has_value();
+}
+
 std::filesystem::path GetSecondNamePath (const std::filesystem::path& UndoFolder, size_t Step)
 {
 	return UndoFolder / FString::Format("second-{}", Step).ToPath();
@@ -142,6 +141,7 @@ std::filesystem::path GetSecondNamePath (const std::filesystem::path& UndoFolder
 OpWatch_T::OpWatch_T (
 	std::vector<WatchedStep_D> InSteps,
 	std::filesystem::path InUndoFolder,
+	const std::filesystem::path& Journal,
 	const std::atomic<bool>* bInEndsWaits,
 	uint32 InLongestWaitMs)
 	: Steps(std::move(InSteps))
@@ -153,16 +153,18 @@ OpWatch_T::OpWatch_T (
 	, bEndsWaits(bInEndsWaits)
 	, LongestWaitMs(InLongestWaitMs)
 {
-	// An earlier run of the operation made the folder at its beginning.
-	if (const std::optional<platform::SFileStat> folder = platform::Stat(UndoFolder); folder.has_value())
+	// An earlier run of the operation made the folder at its beginning; one that only writes new files, the journal alone.
+	std::optional<platform::SFileStat> made = platform::Stat(UndoFolder);
+	made = made.has_value() ? made : platform::Stat(Journal);
+	if (made.has_value())
 	{
 		Since = std::min(
 			Since,
 			std::chrono::system_clock::time_point(
-				std::chrono::milliseconds(FileTimeToLifecycleMs(folder->CreationTime))));
+				std::chrono::milliseconds(FileTimeToLifecycleMs(made->CreationTime))));
 	}
 	Since -= std::chrono::seconds(2);
-	bMetasOnly = std::ranges::all_of(Steps, [] (const WatchedStep_D& Step) { return MakesMetaOnly(*Step.Step); });
+	bMetasOnly = std::ranges::all_of(Steps, [] (const WatchedStep_D& Step) { return MakesNewMeta(*Step.Step); });
 	for (size_t index = 0u; index < Steps.size(); ++index)
 	{
 		WatchedStep_D& step = Steps[index];
@@ -296,14 +298,39 @@ void OpWatch_T::GiveSecondName (size_t Step)
 
 FString OpWatch_T::PutBackOfEarlierRun (const std::vector<bool>& Done)
 {
+	const auto isWrite = [this] (size_t Step)
+	{
+		return Steps[Step].Step->Kind != EAssetOpStep::Move && MakesFile(*Steps[Step].Step);
+	};
 	for (size_t index = 0u; index < std::min(Steps.size(), Done.size()); ++index)
 	{
 		States[index].bNoted = Done[index];
+		// Nothing is left of a copy without a second name: if a file had moved there before it, that one comes back.
+		if (Done[index] && !bMetasOnly && isWrite(index) && HasLastBytes(index))
+		{
+			States[index].bDone = true;
+			MarkWrittenOver(index);
+		}
 	}
 	const std::vector<size_t> missing = FindMissing();
-	return std::ranges::any_of(missing, [this] (size_t Step) { return HasLastBytes(Step); })
-		? BringBackAtRest(false)
+	FString why = bCutShort ? FString("this process ends")
+		: std::ranges::any_of(missing, [this] (size_t Step) { return HasLastBytes(Step); }) ? BringBackAtRest(false)
 		: FString();
+	// That was for the search. The steps run anew: a file that one moves again is watched until another one writes over it.
+	for (size_t index = 0u; index < Steps.size(); ++index)
+	{
+		State_D& state = States[index];
+		state.bDone = state.bDone && !isWrite(index);
+		state.bBack = false;
+		state.bWrittenOver = false;
+		state.bStays = false;
+	}
+	if (why.IsEmpty() && PutAway.empty() && LongestWaitMs == ~0u)   // a start goes on only where nothing is back as it was
+	{
+		AddTakenBack();
+		why = bCutShort ? FString("this process ends") : FString();
+	}
+	return why;
 }
 
 FString OpWatch_T::PutBackAtEnd (const std::vector<bool>& Done, bool bLookedThen)
@@ -328,11 +355,17 @@ void OpWatch_T::FindLost (const std::vector<bool>& Done, uint32 LongestMs)
 	AnswerUntilMs = LongestMs != ~0u ? GetClockMs() + LongestMs : AnswerUntilMs;
 	TakeNotes(Done);
 	Gone = FindMissing();
+	if (bCutShort)
+	{
+		Gone.clear();
+		return;
+	}
 	PutAway = FindPutAway(Gone);
 	std::erase_if(Gone, [this] (size_t Step)
 	{
 		return std::ranges::binary_search(PutAway, Step) || FindPlace(Step) == Place_E::Nowhere;
 	});
+	AddTakenBack();
 }
 
 // Of an earlier run, whose journal says which steps were done; it may have lost that, and then every Move may be done.
@@ -380,14 +413,10 @@ FString OpWatch_T::BringBackAtRest (bool bEnds)
 					"{} is still changing files: try again when it is done", seen.Provider->GetName());
 			}
 		}
-		std::vector<size_t> missing = FindMissing();
-		if (!bEnds)
-		{
-			std::erase_if(missing, [this] (size_t Step) { return !HasLastBytes(Step); });
-		}
+		const std::vector<size_t> missing = FindMissing();
 		for (const size_t step : missing)
 		{
-			States[step].bStays = States[step].bStays || !HasLastBytes(step);
+			States[step].bStays = States[step].bStays || !HasLastBytes(step) || (!bEnds && IsLeftToItsSteps(step));
 			if (bEnds)
 			{
 				JoinPair(step);
@@ -431,6 +460,7 @@ bool OpWatch_T::HasLastBytesAtOldPlace (size_t Step, const platform::SFileStat& 
 	}
 	// The second name first: the file may have been saved after the operation was planned.
 	const hash::SContentHash& planned = Steps[Step].Step->Hash;
+	bCompared = true;
 	const bool bSame = named.has_value()
 		? HaveSameBytes(Steps[Step].From, name)
 		: !planned.IsValid() || HashFileStable(Steps[Step].From) == planned;
@@ -441,6 +471,7 @@ bool OpWatch_T::HasLastBytesAtOldPlace (size_t Step, const platform::SFileStat& 
 /**
  * Of a Move that nobody has noted, a file at the old place that is another one than the second name's may be what somebody has
  * saved since. Then it is his, and the older one is no loss. Only one that is as the VCS has it was put there by the VCS.
+ * The files may be large: when nobody waits any longer, no other one is read (bCutShort).
  */
 void OpWatch_T::MarkReplaced (IVcsProvider& Provider)
 {
@@ -458,8 +489,16 @@ void OpWatch_T::MarkReplaced (IVcsProvider& Provider)
 		const std::optional<platform::SFileStat> from =
 			state.bWrittenOver || StatFile(step.To).has_value() ? std::nullopt : StatFile(step.From);
 		const bool bMoved = state.bDone || state.bNoted;
-		if (!from.has_value() || (!bMoved && !StatFile(GetSecondName(index)).has_value())
-			|| HasLastBytesAtOldPlace(index, *from))
+		if (!from.has_value() || (!bMoved && !StatFile(GetSecondName(index)).has_value()))
+		{
+			continue;
+		}
+		if (IsEnding() || GetClockMs() >= AnswerUntilMs)
+		{
+			bCutShort = true;
+			return;
+		}
+		if (HasLastBytesAtOldPlace(index, *from))
 		{
 			continue;
 		}
@@ -508,12 +547,26 @@ std::vector<size_t> OpWatch_T::FindMissing ()
 	return missing;
 }
 
-// Whether the file of Step can be made again. Where a VCS tells nothing of its commands, nobody but a person takes files away.
-bool OpWatch_T::HasLastBytes (size_t Step) const
+bool OpWatch_T::IsWatched (size_t Step) const
 {
 	const auto seen = std::ranges::find(Providers, Steps[Step].Provider, &Seen_D::Provider);
-	return seen != Providers.end() && seen->Stamp != 0u
-		&& (Steps[Step].Step->Kind == EAssetOpStep::WriteFile || !FindLastName(Step).empty());
+	return seen != Providers.end() && seen->Stamp != 0u;
+}
+
+// Whether the file of Step can be made again.
+bool OpWatch_T::HasLastBytes (size_t Step) const
+{
+	return IsWatched(Step) && (Steps[Step].Step->Kind == EAssetOpStep::WriteFile || !FindLastName(Step).empty());
+}
+
+// Of a file that is gone and was written over one that had moved: whether that one is at its old place as it was. An operation
+// that goes on moves it and writes it anew.
+bool OpWatch_T::IsLeftToItsSteps (size_t Step)
+{
+	const size_t moved = Steps[Step].Step->Kind != EAssetOpStep::Move ? FindMoveUnder(Step) : kNoStep;
+	const std::optional<platform::SFileStat> from =
+		moved != kNoStep ? StatFile(Steps[moved].From) : std::optional<platform::SFileStat>();
+	return from.has_value() && HasLastBytesAtOldPlace(moved, *from);
 }
 
 /**
@@ -576,7 +629,7 @@ std::filesystem::path OpWatch_T::FindKeptFile (const hash::SContentHash& Hash) c
 	return Hash.IsValid() && found != Kept->end() ? found->second : std::filesystem::path();
 }
 
-void OpWatch_T::Begin (bool bReplay)
+void OpWatch_T::Begin (bool bReplay, const std::vector<bool>& Done)
 {
 	for (size_t index = 0u; index < Steps.size(); ++index)
 	{
@@ -602,6 +655,19 @@ void OpWatch_T::Begin (bool bReplay)
 			if (state.bDone)
 			{
 				GiveSecondName(index);
+			}
+		}
+		else if (bReplay && MakesFile(*step.Step) && index < Done.size() && Done[index])
+		{
+			// Looked after from now on: a command may take it before the steps come to it.
+			if (std::optional<platform::SFileStat> target = StatFile(GetTarget(index)); target.has_value())
+			{
+				state = State_D { std::nullopt, std::move(target), true };
+				MarkWrittenOver(index);
+				if (step.Step->Kind == EAssetOpStep::CopyFile)
+				{
+					GiveSecondName(index);
+				}
 			}
 		}
 	}
@@ -1024,9 +1090,37 @@ SVcsResult OpWatch_T::AskPutAway (
 	return result;
 }
 
+// What the WriteFile Step has written, in a file for the VCS to compare. Never into one that is there: it may be another name of
+// somebody's file. Nobody reads it after a crash, so nobody waits for the disk. Empty: it could not be written.
+std::filesystem::path OpWatch_T::WriteForQuestion (size_t Step) const
+{
+	std::filesystem::path name = GetSecondName(Step);
+	platform::RemoveFile(name);
+	const bool bWritten =
+		!platform::Stat(name).has_value() && platform::WriteFileBytes(name, Steps[Step].Step->Bytes, false);
+	return bWritten ? name : std::filesystem::path();
+}
+
+/**
+ * A stash has a file in one of two trees: with what git did not know, or, when it was only told of it (`git add`), with all that
+ * it knows. The second one has files as they were before the operation, too. So what the operation has moved, copied or written
+ * over another file is looked for in both by its bytes, where those can be had. What it has written where nothing was, or over a
+ * file that it had moved there, is looked for by its name alone: whatever the stash has of that name is this file, also when
+ * somebody has saved it since.
+ */
 std::vector<size_t> OpWatch_T::FindPutAway (const std::vector<size_t>& Lost)
 {
 	std::vector<size_t> putAway;
+	std::vector<std::filesystem::path> written;
+	const bool bHasFolder = HasFolder(UndoFolder);
+	const auto forget = [&]
+	{
+		for (const std::filesystem::path& file : written)
+		{
+			platform::RemoveFile(file);
+		}
+		written.clear();
+	};
 	for (size_t begin = 0u; begin < Lost.size();)
 	{
 		IVcsProvider* const provider = Steps[Lost[begin]].Provider;
@@ -1036,17 +1130,41 @@ std::vector<size_t> OpWatch_T::FindPutAway (const std::vector<size_t>& Lost)
 		{
 			const WatchedStep_D& step = Steps[Lost[end]];
 			const bool bMove = step.Step->Kind == EAssetOpStep::Move;
-			VcsMissing_D file { FString::FromPath(GetTarget(Lost[end])), {}, !bMove };
-			if (step.Step->Kind != EAssetOpStep::WriteFile)
+			const bool bWritten = step.Step->Kind == EAssetOpStep::WriteFile;
+			// Without the undo folder nothing was kept of what it replaced, and none is made for a question: its creation says
+			// when the operation began.
+			const bool bByBytes = bWritten && bHasFolder && step.Step->Prior != EAssetOpPrior::Absent
+				&& FindMoveUnder(Lost[end]) == kNoStep;
+			if (bByBytes && (IsEnding() || GetClockMs() >= AnswerUntilMs))
 			{
-				file.LastName = FString::FromPath(FindLastName(Lost[end]));
+				bCutShort = true;
+				forget();
+				return {};
 			}
+			const std::filesystem::path name = bByBytes ? WriteForQuestion(Lost[end])
+				: bWritten ? std::filesystem::path()
+				: FindLastName(Lost[end]);
+			if (bByBytes && !name.empty())
+			{
+				written.push_back(name);
+			}
+			VcsMissing_D file { FString::FromPath(GetTarget(Lost[end])), FString::FromPath(name) };
 			files.push_back(file);
-			file.File = bMove ? FString::FromPath(step.From) : file.File;
+			if (bMove)
+			{
+				file.File = FString::FromPath(step.From);
+			}
+			else if (bByBytes && !name.empty())
+			{
+				// By its name as well, among what git did not know: it may have been stored before it was written last.
+				file.LastName = FString();
+				file.bNew = true;
+			}
 			files.push_back(std::move(file));
 		}
 		std::vector<bool> held;
 		const SVcsResult asked = AskPutAway(*provider, files, held);
+		forget();
 		if (bCutShort)
 		{
 			return {};
@@ -1126,12 +1244,76 @@ bool OpWatch_T::MayMissFiles () const
 	return false;
 }
 
+/**
+ * `git stash` puts the committed state of a file that git knows where the operation had changed it, or to where it had moved it
+ * from, and has what the operation had made. Nothing is missing then. But whoever does such a step anew stands in the way of
+ * `git stash pop`. A stash that was made since the operation began has another state than the committed one under that name: that
+ * is the operation's, or a later one.
+ */
+void OpWatch_T::AddTakenBack ()
+{
+	std::vector<size_t> found;
+	for (const Seen_D& seen : Providers)
+	{
+		std::vector<size_t> back;
+		std::vector<VcsMissing_D> files;
+		for (size_t index = 0u; index < Steps.size() && !bCutShort; ++index)
+		{
+			const SAssetOpStep& step = *Steps[index].Step;
+			const State_D& state = States[index];
+			if (Steps[index].Provider != seen.Provider || !IsWatched(index) || !(state.bDone || state.bNoted)
+				|| state.bWrittenOver || state.bReplaced || !MakesFile(step))
+			{
+				continue;
+			}
+			const bool bThere = StatFile(GetTarget(index)).has_value();
+			if (step.Kind == EAssetOpStep::Move
+				? !bThere && StatFile(Steps[index].From).has_value()
+				: bThere && step.Prior == EAssetOpPrior::Holds && FindMoveUnder(index) == kNoStep)
+			{
+				back.push_back(index);
+				files.push_back({ FString::FromPath(GetTarget(index)) });
+			}
+		}
+		if (back.empty())
+		{
+			continue;
+		}
+		std::vector<bool> held;
+		(void)AskPutAway(*seen.Provider, files, held);   // nothing is lost where it does not say
+		for (size_t at = 0u; at < back.size() && !bCutShort; ++at)
+		{
+			const SAssetOpStep& step = *Steps[back[at]].Step;
+			if (held[at] && step.Kind != EAssetOpStep::Move)
+			{
+				// Most often it is as the operation left it: popped, or never taken.
+				bCutShort = IsEnding() || GetClockMs() >= AnswerUntilMs;
+				bCompared = true;
+				held[at] = !bCutShort && HashFileStable(GetTarget(back[at])) == step.PriorHash;
+			}
+			if (held[at])
+			{
+				found.push_back(back[at]);
+			}
+		}
+	}
+	if (bCutShort)
+	{
+		PutAway.clear();
+		Gone.clear();
+		return;
+	}
+	PutAway.insert(PutAway.end(), found.begin(), found.end());
+	std::ranges::sort(PutAway);
+	PutAway.erase(std::ranges::unique(PutAway).begin(), PutAway.end());
+}
+
 std::vector<bool> OpWatch_T::FindDone () const
 {
 	std::vector<bool> done(Steps.size(), false);
 	for (size_t index = 0u; index < Steps.size(); ++index)
 	{
-		done[index] = States[index].bDone
+		done[index] = States[index].bDone && !std::ranges::binary_search(PutAway, index)
 			&& (!MakesFile(*Steps[index].Step) || Steps[index].Provider == nullptr
 				|| StatFile(GetTarget(index)).has_value());
 	}

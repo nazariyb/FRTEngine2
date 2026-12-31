@@ -229,9 +229,19 @@ TEST_F(OpLeftUnfinishedTest_T, WrittenFilesThatAreAsBeforeAreNotWrittenAgain)
 	ExpectWaits("the files that it had written are as they were before");
 	EXPECT_EQ(Tree.Read("/Project/a.txt"), "старе");
 	EXPECT_EQ(Tree.Read("/Project/b.txt"), "старе");
+	// The files were compared for that: the journal has the reason from then on.
 	Tree.Write("/Project/a.txt", "нове");
+	ExpectWaits("the files that it had written are as they were before");
+}
+
+TEST_F(OpLeftUnfinishedTest_T, WrittenFilesThatAreGoneStopAStartUntilTheyAreBack)
+{
+	LeaveUnfinished(MakeOp({ WriteStep("/Project/c.txt", "нове"), WriteStep("/Project/d.txt", "нове") }), 1u);
 	ASSERT_TRUE(platform::RemoveFile(Tree.Abs("/Project/c.txt")));
-	ExpectWaits("files that it had written are gone");
+	ExpectWaits("files that it had written are gone");   // and nothing beside this tree could bring them back
+	Tree.Write("/Project/c.txt", "нове");
+	ExpectFinishes();
+	EXPECT_EQ(Tree.Read("/Project/d.txt"), "нове");
 }
 
 // An engine that notes nothing has left it, or a power cut took the notes: it is finished, as ever.
