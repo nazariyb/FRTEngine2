@@ -1490,6 +1490,23 @@ public:
 		Out.LeftBehind.erase(left.begin(), left.end());
 	}
 
+	// Where a file at To looks for what the one at From looks for at Wanted; nullopt: in no mount.
+	[[nodiscard]] static std::optional<FString> FindPlace (FStringView From, FStringView To, FStringView Wanted)
+	{
+		return importers::ResolveFolderReference(
+			GetMountPathParent(To), GetRelativeName(GetMountPathParent(From), Wanted));
+	}
+
+	// Path stays behind, and Place is where it is looked for then: a file that is there already is used in its place.
+	void LeaveBehind (const FString& Path, const std::optional<FString>& Place)
+	{
+		Out.LeftBehind.push_back(Path);
+		if (std::optional<FString> there = Place.has_value() ? FindFile(*Place) : std::nullopt; there.has_value())
+		{
+			Out.Instead.emplace(Path, std::move(*there));
+		}
+	}
+
 	// Every record whose importer reads the file at MountPath beside its own.
 	[[nodiscard]] const std::vector<SRecordId>& FindCompanionUsers (FStringView MountPath)
 	{
@@ -2430,7 +2447,8 @@ private:
 				else if (!bUser && !Moves.contains(Other) && !IsStillFound(moved.From, Other, Wanted)
 					&& FindFile(Other))
 				{
-					Out.LeftBehind.push_back(Other);
+					const std::optional<FString> place = FindPlace(moved.From, moved.To, Wanted);
+					LeaveBehind(Other, place.has_value() && !Moves.contains(*place) ? place : std::nullopt);
 				}
 			});
 		}
@@ -3937,13 +3955,6 @@ private:
 		return found != CopyOf.end() ? found->second : nullptr;
 	}
 
-	// Where To, the copy of From, looks for what From looks for at Wanted; nullopt: in no mount.
-	[[nodiscard]] static std::optional<FString> FindPlace (FStringView From, FStringView To, FStringView Wanted)
-	{
-		return importers::ResolveFolderReference(
-			GetMountPathParent(To), GetRelativeName(GetMountPathParent(From), Wanted));
-	}
-
 	// Whether the copy of Original that a copy of Folder holds is found by the old path Wanted too (KeepFormerPaths).
 	[[nodiscard]] static bool KeepsOldPath (const FString& Folder, FStringView Original, FStringView Wanted)
 	{
@@ -3983,10 +3994,10 @@ private:
 		{
 			ForEachLink(copy.From, [&] (const FString& Other, bool bUser, FStringView, SRecordId, FStringView Wanted)
 			{
-				if (!bUser && FindFile(Other)
-					&& !IsServed(FindPlace(copy.From, copy.To, Wanted), Other, Wanted, copied))
+				const std::optional<FString> place = FindPlace(copy.From, copy.To, Wanted);
+				if (!bUser && FindFile(Other) && !IsServed(place, Other, Wanted, copied))
 				{
-					Out.LeftBehind.push_back(Other);
+					LeaveBehind(Other, place);
 				}
 			});
 		}
@@ -4978,6 +4989,15 @@ std::vector<FString> DescribeLedgerLeads (std::span<const AssetUse_D> Uses)
 				: "the id ledger says that it took the place of what goes"));
 	}
 	return sentences;
+}
+
+FString DescribeInstead (const AssetCommandPlan_D& Plan, const FString& Path)
+{
+	const auto there = Plan.Instead.find(Path);
+	return there != Plan.Instead.end()
+		? FString::Format(
+			"uses the '{}' that is there already", unicode::ToDisplayText(GetMountPathLeaf(there->second)))
+		: FString();
 }
 
 // What the lifecycle's actions would write, for somebody who asks first: the runner gives each group of them an operation of

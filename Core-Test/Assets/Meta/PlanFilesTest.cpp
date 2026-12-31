@@ -2161,15 +2161,20 @@ TEST(PlanFilesTest, WhatThePlanHadToSayIsSaidWhenItIsDone)
 	world.WriteAsset("/Project/Інше/Шабля.frt", "$type: FilesTest.Weapon\n", 7u, "FormerNames:\n  - Musket\n");
 	const FString table = world.WriteOutside("Стіл.gltf", MakeGltfText("Стіл.bin", "Немає.png"));
 	(void)world.WriteOutside("Стіл.bin", "abcd");
+	world.Tree.Write("/Project/Чуже/Ящик.bin", "9876");
 	world.Open();
-	const auto expect = [&world] (const AssetCommandOutcome_D& Outcome, FStringView Says)
+	const auto isTold = [&world] (const AssetCommandOutcome_D& Outcome, FStringView Says)
 	{
 		EXPECT_EQ(Outcome.State, AssetCommandState_E::Applied) << world.Describe(Outcome).CStr();
-		EXPECT_TRUE(Outcome.Text.Contains(Says)) << Outcome.Text.CStr();
 		EXPECT_TRUE(std::ranges::any_of(Outcome.Problems, [Says] (const SDiagnostic& Problem)
 		{
 			return Problem.Severity == ESeverity::Warning && Problem.Message.Contains(Says);
 		})) << world.Describe(Outcome).CStr();
+	};
+	const auto expect = [&isTold] (const AssetCommandOutcome_D& Outcome, FStringView Says)
+	{
+		EXPECT_TRUE(Outcome.Text.Contains(Says)) << Outcome.Text.CStr();
+		isTold(Outcome, Says);
 	};
 	expect(
 		world.Run(MakeCommand(AssetCommandKind_E::Import, { OfPath(table, "/Project/Меблі/Стіл.gltf") })),
@@ -2181,6 +2186,13 @@ TEST(PlanFilesTest, WhatThePlanHadToSayIsSaidWhenItIsDone)
 		world.Run(MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(5u, "/Project/Інше/Ящик.gltf") }));
 	expect(copy, "'/Project/Модель/Текстури/Кора.png' is not copied along");
 	EXPECT_EQ(copy.Problems.size(), 1u) << "its buffer is, as with a move";
+	// Two files stay behind, and the line has room for one: the other one's name is taken there by a file of somebody else.
+	const AssetCommandOutcome_D taken =
+		world.Run(MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(5u, "/Project/Чуже/Ящик.gltf") }));
+	expect(taken, "'/Project/Модель/Текстури/Кора.png' is not copied along, and the copy looks for it beside itself");
+	isTold(
+		taken,
+		"'/Project/Модель/Ящик.bin' is not copied along, and the copy uses the 'Ящик.bin' that is there already");
 }
 
 // A file that no importer takes is copied and is in no list of the assets: the line about the import says so, once for the

@@ -2352,15 +2352,18 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 	{
 		std::vector<FString> notes = Plan.Notes;
 		const AssetCommandKind_E kind = Ticket.Command.Kind;
-		const FStringView stays = kind == AssetCommandKind_E::Duplicate
-				? "is not copied along, and the copy looks for it beside itself"
-			: kind == AssetCommandKind_E::Consolidate ? "stays where it is"
-			: "";
-		if (!stays.IsEmpty())
+		if (kind == AssetCommandKind_E::Duplicate || kind == AssetCommandKind_E::Consolidate)
 		{
 			for (const FString& path : Plan.LeftBehind)
 			{
-				notes.push_back(FString::Format("'{}' {}", unicode::ToDisplayText(path), stays));
+				const FString instead = DescribeInstead(Plan, path);
+				notes.push_back(FString::Format(
+					"'{}' {}", unicode::ToDisplayText(path),
+					kind == AssetCommandKind_E::Consolidate
+						? FString("stays where it is")
+						: FString::Format(
+							"is not copied along, and the copy {}",
+							instead.IsEmpty() ? FStringView("looks for it beside itself") : instead.View())));
 			}
 		}
 		if (notes.empty())

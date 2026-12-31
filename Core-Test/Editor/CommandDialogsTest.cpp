@@ -1353,6 +1353,17 @@ TEST(CommandDialogsTest, ACopyThatLeavesFilesBehindAsksAsAMoveDoes)
 	EXPECT_TRUE(MakeAnsweredCommand(copy, dialog, 0u)->Options.bMoveTogether);
 	EXPECT_EQ(MakeAnsweredCommand(copy, dialog, 1u), copy);
 
+	// Another file has the name of one of them there already.
+	plan.Instead = { { "/Project/Models/Лак.png", "/Project/Data/Лак.png" } };
+	const Names_T paths = {
+		"/Project/Models/Кора.png", "/Project/Models/Лак.png | uses the 'Лак.png' that is there already"
+	};
+	EXPECT_EQ(LinesOf(world.Show(copy, plan).Lists.at(0u)), paths);
+	SAssetCommand taken = world.Make(Move, { "/Project/Models/Crate.gltf" });
+	taken.Items[0].To = copy.Items[0].To;
+	EXPECT_EQ(LinesOf(world.Show(taken, plan).Lists.at(0u)), paths);
+	plan.Instead.clear();
+
 	// What can only be refused is not offered.
 	AssetCommandPlan_D nowhere = plan;
 	nowhere.WhyNotTogether = "what it uses by its path lies in '/Project/Data' already";

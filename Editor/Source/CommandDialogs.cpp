@@ -305,6 +305,16 @@ constexpr auto kPathUse = [] (const AssetUse_D& Use) { return kFileUse(Use) || U
 	return list;
 }
 
+[[nodiscard]] DialogList_D ListLeftBehind (const AssetCommandPlan_D& Plan)
+{
+	DialogList_D list = ListPaths("These files are used by it and would stay behind:", Plan.LeftBehind);
+	for (size_t i = 0u; i < list.Lines.size(); ++i)
+	{
+		list.Lines[i].Where = assets::DescribeInstead(Plan, Plan.LeftBehind[i]);
+	}
+	return list;
+}
+
 void AddRefusals (const AssetCommandPlan_D& Plan, EditorDialog_D& Dialog)
 {
 	if (Plan.Refusals.size() > kMaxSingleRefusals)
@@ -640,7 +650,7 @@ void MakeMoveDialog (
 	}
 	if (!Plan.LeftBehind.empty())
 	{
-		Dialog.Lists.push_back(ListPaths("These files are used by it and would stay behind:", Plan.LeftBehind));
+		Dialog.Lists.push_back(ListLeftBehind(Plan));
 	}
 	if (Dialog.Lists.empty())
 	{
@@ -744,7 +754,7 @@ void MakeDuplicateDialog (
 	Dialog.Buttons = { { "Duplicate" }, { kCancel } };
 	if (!Plan.LeftBehind.empty())
 	{
-		Dialog.Lists.push_back(ListPaths("These files are used by it and would stay behind:", Plan.LeftBehind));
+		Dialog.Lists.push_back(ListLeftBehind(Plan));
 		AddTogether(Plan, kCopyTogether, "Copy anyway", Dialog);
 	}
 }
