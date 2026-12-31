@@ -613,6 +613,7 @@ private:
 			meta.Identity = file.Identity;
 			meta.FirstSeenMs = GetEventMs(file.MountPath);
 			meta.bWritable = bWritableMount && IsWritableFile(MountIdValue, file.MountPath);
+			meta.bReadOnly = !meta.bWritable && IsReadOnlyFile(file.MountPath);
 			metas.push_back(std::move(meta));
 		}
 
@@ -650,6 +651,7 @@ private:
 				entry.Identity = meta.Identity;
 				entry.FirstSeenMs = GetEventMs(meta.MountPath);
 				entry.bWritable = bWritableMount && IsWritableFile(MountIdValue, meta.MountPath);
+				entry.bReadOnly = !entry.bWritable && IsReadOnlyFile(meta.MountPath);
 				if (bBroken || !recordGuid.IsValid())
 				{
 					const SMetaRead* read = ReadMeta(meta);
@@ -691,7 +693,8 @@ private:
 			}
 			source.bWritable = bWritableMount && IsWritableFile(MountIdValue, file.MountPath)
 				&& (!bMetaOnDisk || IsWritableFile(MountIdValue, meta.MountPath));
-			source.bReadOnly = !source.bWritable && IsReadOnlyFile(file.MountPath);
+			source.bReadOnly = !source.bWritable
+				&& (IsReadOnlyFile(file.MountPath) || (bMetaOnDisk && IsReadOnlyFile(meta.MountPath)));
 			source.LastEventMs = GetEventMs(file.MountPath);
 			source.MetaGoneMs = !bMetaOnDisk && recordGuid.IsValid() ? GetEventMs(exactMeta) : 0u;
 			if (recordGuid.IsValid() && file.MetaHash != 0u)
@@ -725,6 +728,7 @@ private:
 		facts.Salt = GetMountAssetSalt(*mount, In.Lifecycle->ProjectSalt);
 		facts.bCommand = In.bCommand;
 		facts.bVcsHold = In.bHold;
+		facts.bWritesMount = bWritableMount;
 		facts.Tombstones = tombstones;
 		facts.LiveGuids = LiveGuids;
 		facts.VerifiedCopies = verified;
