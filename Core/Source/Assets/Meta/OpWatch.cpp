@@ -697,38 +697,48 @@ std::filesystem::path OpWatch_T::FindLentName (size_t Step) const
 	if (!Lent.has_value())
 	{
 		Lent.emplace();
-		std::vector<std::pair<hash::SContentHash, std::filesystem::path>> files;
-		std::vector<platform::SFileIdentity> seen;   // one file may have two names there
+		std::map<hash::SContentHash, std::vector<size_t>> wanted;   // by the bytes, the last step first
 		const std::vector<std::filesystem::path> folders = FindKeepers();
-		const std::optional<KeptNames_T> names =
-			folders.empty() ? std::nullopt : std::make_optional<KeptNames_T>(UndoFolder.parent_path());
-		for (const std::filesystem::path& folder : folders)
-		{
-			for (std::filesystem::path& file : names->FindOnlyCopies(folder))
-			{
-				const std::optional<platform::SFileIdentity> identity = platform::GetFileIdentity(file);
-				const std::optional<hash::SContentHash> hash = HashFileStable(file);
-				if (hash.has_value() && !(identity.has_value() && std::ranges::contains(seen, *identity)))
-				{
-					seen.push_back(identity.value_or(platform::SFileIdentity()));
-					files.emplace_back(*hash, std::move(file));
-				}
-			}
-		}
-		for (size_t index = 0u; index < Steps.size() && !files.empty(); ++index)
+		for (size_t index = folders.empty() ? 0u : Steps.size(); index-- > 0u;)
 		{
 			const SAssetOpStep& step = *Steps[index].Step;
-			if (step.Kind != EAssetOpStep::Move || !step.Hash.IsValid() || StatFile(Steps[index].From).has_value()
-				|| StatFile(Steps[index].To).has_value() || StatFile(GetSecondName(index)).has_value())
+			if (step.Kind == EAssetOpStep::Move && step.Hash.IsValid() && !StatFile(Steps[index].From).has_value()
+				&& !StatFile(Steps[index].To).has_value() && !StatFile(GetSecondName(index)).has_value())
 			{
-				continue;
+				wanted[step.Hash].push_back(index);
 			}
-			if (const auto found =
-				std::ranges::find(files, step.Hash, &std::pair<hash::SContentHash, std::filesystem::path>::first);
-				found != files.end())
+		}
+		const std::optional<KeptNames_T> names =
+			wanted.empty() ? std::nullopt : std::make_optional<KeptNames_T>(UndoFolder.parent_path());
+		std::unordered_set<platform::SFileIdentity, KeptNames_T::IdentityHash_T> seen;   // one file may have two names there
+		for (size_t at = 0u; at < folders.size() && !wanted.empty(); ++at)
+		{
+			for (std::filesystem::path& file : names->FindOnlyCopies(folders[at]))
 			{
-				Lent->emplace(index, std::move(found->second));
-				files.erase(found);
+				if (wanted.empty() || bCutShort)
+				{
+					break;
+				}
+				const std::optional<platform::SFileIdentity> identity = platform::GetFileIdentity(file);
+				if (identity.has_value() && !seen.insert(*identity).second)
+				{
+					continue;
+				}
+				// The files may be large, and nobody waits any longer.
+				bCutShort = IsEnding() || GetClockMs() >= AnswerUntilMs;
+				bCompared = true;
+				const std::optional<hash::SContentHash> hash = bCutShort ? std::nullopt : HashFileStable(file);
+				const auto found = hash.has_value() ? wanted.find(*hash) : wanted.end();
+				if (found == wanted.end())
+				{
+					continue;
+				}
+				Lent->emplace(found->second.back(), std::move(file));
+				found->second.pop_back();
+				if (found->second.empty())
+				{
+					wanted.erase(found);
+				}
 			}
 		}
 	}
