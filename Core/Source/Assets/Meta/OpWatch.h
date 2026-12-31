@@ -99,7 +99,7 @@ struct Untrashed_D
 {
 	size_t Step = 0u;
 	std::filesystem::path Name;   // of the kept file
-	bool bTaken = false;          // another file is at its place; else none
+	bool bTaken = false;          // its place is not free
 };
 
 
@@ -155,6 +155,9 @@ public:
 	// operation that goes on leaves them all alone then; it is asked about the files that such an operation was to move as well.
 	// What cannot be done with a file is said in the log, and the file stays where it is. Not empty: nothing was done, and why.
 	[[nodiscard]] FString PutBackUntrashed (const std::vector<bool>& Done, bool bEnds);
+	// Behind the last step: the same for each file that was gone or was another one when its step wanted to delete it. All of
+	// them go to the Recycle Bin. Left, by step: true for one that is not asked for.
+	void TrashUntaken (std::vector<bool> Left);
 	// Removes the folders that PutBackUntrashed has made, where nothing is in them.
 	void RemoveMadeFolders ();
 	// The files of the undo folder that are nowhere else, now that the operation is over: neither at a place that a step gives or
@@ -218,9 +221,8 @@ public:
 	[[nodiscard]] const std::vector<size_t>& GetGone () const noexcept { return Gone; }
 	// Behind PutBackAtEnd: how many assets will stand apart from their meta once the VCS gives back what it has put away.
 	[[nodiscard]] size_t GetApart () const noexcept { return Apart; }
-	// Trash steps whose file went to the Recycle Bin out of the undo folder, and those whose file has its place back.
+	// Trash steps whose file went to the Recycle Bin out of the undo folder, since its place was not free.
 	[[nodiscard]] const std::vector<size_t>& GetBinned () const noexcept { return Binned; }
-	[[nodiscard]] const std::vector<size_t>& GetUntrashed () const noexcept { return Untrashed; }
 	// Adds to GetPutAway() the steps that were done and whose file is as it was before them, or at its old place again, because
 	// the VCS has put away what they had made.
 	void AddTakenBack ();
@@ -249,6 +251,7 @@ private:
 		bool bReplaced = false;      // of a Move: MarkReplaced
 		bool bWrittenOver = false;   // the file that a Move brought is by now what a later step made of it
 		bool bStays = false;         // a missing file that nobody puts back
+		bool bOther = false;         // of a Trash: when its turn came the file was gone, or was not the one of the beginning
 		uint32 Retries = 0u;         // after a failure beside a command
 		std::optional<Compared_D> Compared;
 	};
@@ -387,7 +390,6 @@ private:
 	std::vector<size_t> PutAway;
 	std::vector<size_t> Gone;
 	std::vector<size_t> Binned;
-	std::vector<size_t> Untrashed;
 	std::vector<size_t> Joined;
 	size_t Apart = 0u;
 	std::vector<std::filesystem::path> MadeFolders;   // each after those above it

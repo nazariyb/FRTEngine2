@@ -1186,14 +1186,19 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 				ToDisplayText(FString::FromPath(Journal.GetPath())), Plan.Entry.Op.Verb, ToDisplayText(error));
 		}
 	};
-	FString why = bReplay && !Plan.bLooked ? watch.PutBackOfEarlierRun(Plan.Done) : FString();
-	if (bReplay && why.IsEmpty() && watch.GetPutAway().empty())
+	const auto listBinned = [&]
 	{
-		why = watch.PutBackUntrashed(Plan.Done, false);
+		Report.Binned.clear();
 		for (const size_t step : watch.GetBinned())
 		{
 			Report.Binned.push_back(steps[step].Path);
 		}
+	};
+	FString why = bReplay && !Plan.bLooked ? watch.PutBackOfEarlierRun(Plan.Done) : FString();
+	if (bReplay && why.IsEmpty() && watch.GetPutAway().empty())
+	{
+		why = watch.PutBackUntrashed(Plan.Done, false);
+		listBinned();
 	}
 	if (const std::vector<size_t>& stashed = watch.GetPutAway(); why.IsEmpty() && !stashed.empty())
 	{
@@ -1294,6 +1299,14 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 	}
 	AddCreated(Plan, Report);
 
+	std::vector<bool> left = Plan.Done;
+	left.resize(count, false);
+	for (size_t step = 0u; step < count && !bReplay; ++step)
+	{
+		left[step] = Report.Results[Plan.Steps[step].Origin] == AssetStepResult_E::Skipped;   // it says why
+	}
+	watch.TrashUntaken(std::move(left));
+	listBinned();
 	FString error;
 	if (bReplay)
 	{

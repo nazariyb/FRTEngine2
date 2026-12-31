@@ -799,7 +799,15 @@ bool OpWatch_T::Before (size_t Step)
 		GiveSecondName(Step);
 	}
 	const VcsLook_D look = seen->Provider->Look();
-	return (look.Activity == VcsActivity_E::Quiet && look.Stamp == seen->Stamp) || Settle(*seen, false);
+	if (!(look.Activity == VcsActivity_E::Quiet && look.Stamp == seen->Stamp) && !Settle(*seen, false))
+	{
+		return false;
+	}
+	// A `git clean` writes nothing that a look could tell of, and a file that is gone counts as deleted.
+	States[Step].bOther = States[Step].bOther
+		|| (Steps[Step].Step->Kind == EAssetOpStep::Trash && seen->Stamp != 0u
+			&& !IsStill(Steps[Step].From, States[Step].Source));
+	return true;
 }
 
 size_t OpWatch_T::FindMoveUnder (size_t Step) const
@@ -823,7 +831,7 @@ void OpWatch_T::After (size_t Step)
 	const WatchedStep_D& step = Steps[Step];
 	State_D& state = States[Step];
 	state.bDone = true;
-	if (OnStep)
+	if (OnStep && !state.bOther)   // else the kept file is still to go: also when this process ends before TrashUntaken
 	{
 		OnStep(Step, true);
 	}
@@ -1051,6 +1059,7 @@ bool OpWatch_T::TakeAsSaved (size_t Step)
 		return false;
 	}
 	(state.bDone ? state.Target : state.Source) = now;
+	state.bOther = step.Kind == EAssetOpStep::Trash;
 	if (const std::filesystem::path name = GetSecondName(Step); platform::Stat(name).has_value())
 	{
 		platform::RemoveFile(name);
@@ -1680,14 +1689,13 @@ FString OpWatch_T::PutBackUntrashed (const std::vector<bool>& Done, bool bEnds)
 	{
 		return {};
 	}
-	std::vector<Untrashed_D> taken;
+	std::vector<Untrashed_D> toBin;
 	for (Untrashed_D& file : files)
 	{
 		const std::filesystem::path& place = Steps[file.Step].From;
 		FString error;
 		if (!file.bTaken && MakeFolderFor(place, &error) && platform::LinkOrCopyFile(file.Name, place, &error))
 		{
-			Untrashed.push_back(file.Step);
 			if (bEnds)
 			{
 				PutBack.push_back(file.Step);
@@ -1699,11 +1707,26 @@ FString OpWatch_T::PutBackUntrashed (const std::vector<bool>& Done, bool bEnds)
 			log::Warning(
 				log::Assets, "'{}' is gone, and could not be put back: {}",
 				unicode::ToDisplayText(Steps[file.Step].Step->Path), unicode::ToDisplayText(error));
+			file.bTaken = true;
 		}
-		taken.push_back(std::move(file));
+		toBin.push_back(std::move(file));
 	}
-	TrashKept(taken);
+	TrashKept(toBin);
 	return {};
+}
+
+void OpWatch_T::TrashUntaken (std::vector<bool> Left)
+{
+	Left.resize(Steps.size(), false);
+	for (size_t index = 0u; index < Steps.size(); ++index)
+	{
+		Left[index] =
+			Left[index] || (States[index].bDone && !States[index].bOther) || std::ranges::contains(Binned, index);
+	}
+	std::vector<Untrashed_D> files = FindUntrashed(Left);
+	AnswerUntilMs = LongestWaitMs != ~0u ? GetClockMs() + LongestWaitMs : AnswerUntilMs;
+	AskForUntrashed(files);
+	TrashKept(files);
 }
 
 bool OpWatch_T::MakeFolderFor (const std::filesystem::path& File, FString* OutError)
@@ -1732,8 +1755,9 @@ void OpWatch_T::RemoveMadeFolders ()
 }
 
 /**
- * Whoever takes such a file out of the Recycle Bin again finds it in Local/Assets/Deleted, under the path that it had in the
- * project: not in the undo folder, which goes one day with all that is in it, and not at its old place, where another one is.
+ * Whoever takes such a file out of the Recycle Bin again finds it at its place, or, where that was not free, in
+ * Local/Assets/Deleted under the path that it had in the project: not in the undo folder, which goes one day with all that is in
+ * it.
  */
 void OpWatch_T::TrashKept (std::span<const Untrashed_D> Files)
 {
@@ -1741,7 +1765,7 @@ void OpWatch_T::TrashKept (std::span<const Untrashed_D> Files)
 	const std::filesystem::path ownerRoot = local.parent_path().parent_path();
 	for (const Seen_D& seen : Providers)
 	{
-		std::vector<size_t> steps;
+		std::vector<Untrashed_D> gone;
 		std::vector<FString> places;
 		const size_t madeBefore = MadeFolders.size();
 		for (const Untrashed_D& file : Files)
@@ -1752,9 +1776,9 @@ void OpWatch_T::TrashKept (std::span<const Untrashed_D> Files)
 				continue;
 			}
 			const std::filesystem::path below = place.lexically_relative(ownerRoot);
-			std::filesystem::path name;
+			std::filesystem::path name = place;
 			// One that somebody has taken out of the Bin there stays as it is.
-			for (uint32 count = 1u; count == 1u || platform::Stat(name).has_value(); ++count)
+			for (uint32 count = 1u; file.bTaken && (count == 1u || platform::Stat(name).has_value()); ++count)
 			{
 				const std::filesystem::path root =
 					count == 1u ? local / "Deleted" : local / FString::Format("Deleted {}", count).ToPath();
@@ -1763,7 +1787,7 @@ void OpWatch_T::TrashKept (std::span<const Untrashed_D> Files)
 			FString error;
 			if (MakeFolderFor(name, &error) && platform::LinkOrCopyFile(file.Name, name, &error))
 			{
-				steps.push_back(file.Step);
+				gone.push_back(file);
 				places.push_back(FString::FromPath(name));
 				continue;
 			}
@@ -1778,14 +1802,20 @@ void OpWatch_T::TrashKept (std::span<const Untrashed_D> Files)
 				log::Assets, "Files that a deletion had not come to could not go to the Recycle Bin: {}",
 				result.Message);
 		}
-		for (size_t at = 0u; at < steps.size(); ++at)
+		for (size_t at = 0u; at < gone.size(); ++at)
 		{
 			if (platform::Stat(places[at].ToPath()).has_value())
 			{
 				platform::RemoveFile(places[at].ToPath());   // the undo folder has it still
 				continue;
 			}
-			Binned.push_back(steps[at]);
+			if (gone[at].bTaken)
+			{
+				Binned.push_back(gone[at].Step);
+				continue;
+			}
+			States[gone[at].Step].bDone = true;
+			States[gone[at].Step].bOther = false;
 		}
 		for (; MadeFolders.size() > madeBefore; MadeFolders.pop_back())
 		{
@@ -1820,7 +1850,7 @@ std::vector<std::filesystem::path> OpWatch_T::FindKeepers () const
 bool OpWatch_T::IsHandedOn (size_t Step, const std::filesystem::path& File, const std::vector<bool>& Done) const
 {
 	const WatchedStep_D& step = Steps[Step];
-	const bool bDone = States[Step].bDone || (Step < Done.size() && Done[Step]);
+	const bool bDone = (States[Step].bDone && !States[Step].bOther) || (Step < Done.size() && Done[Step]);
 	if (std::ranges::binary_search(PutAway, Step) || std::ranges::contains(Binned, Step))
 	{
 		return true;

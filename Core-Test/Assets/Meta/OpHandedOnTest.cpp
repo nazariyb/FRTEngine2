@@ -120,7 +120,31 @@ public:
 		return {};
 	}
 
-	virtual VcsLook_D Look () const override { return { VcsActivity_E::Quiet, Stamp, 3'600'000u }; }
+	virtual SVcsResult DeleteWatched (std::span<const FString> Files, VcsWatch_I& Watch) override
+	{
+		for (size_t file = 0u; file < Files.size(); ++file)
+		{
+			if (!Watch.BeforeFile(file))
+			{
+				return { EVcsError::Busy, FString() };
+			}
+			if (SVcsResult result = Delete(Files.subspan(file, 1u)); result.Error != EVcsError::None)
+			{
+				return result;
+			}
+			Watch.AfterFile(file);
+		}
+		return {};
+	}
+
+	virtual VcsLook_D Look () const override
+	{
+		if (LooksBefore != 0u && --LooksBefore == 0u)
+		{
+			Command();
+		}
+		return { VcsActivity_E::Quiet, Stamp, 3'600'000u };
+	}
 
 	virtual SVcsResult FindPutAway (
 		std::span<const VcsMissing_D> Files,
@@ -156,8 +180,7 @@ public:
 				EXPECT_TRUE(platform::RemoveFile(path));
 			}
 		}
-		RemoveEmptyFolders();
-		++Stamp;
+		RemoveEmptyFolders();   // and it writes nothing of its own
 	}
 
 	void Reset ()
@@ -230,6 +253,7 @@ public:
 		Stash.clear();
 		StashedDeletions.clear();
 		bBinRefuses = false;
+		LooksBefore = 0u;
 	}
 
 	[[nodiscard]] static FString ReadText (const std::filesystem::path& Path)
@@ -243,6 +267,8 @@ public:
 	std::map<std::filesystem::path, FString> Stash;
 	std::set<std::filesystem::path> StashedDeletions;
 	bool bBinRefuses = false;
+	std::function<void()> Command;     // beside a writer that is at work
+	mutable uint32 LooksBefore = 0u;   // the look at which it comes, counted from 1; 0: none does, or it has come
 
 private:
 	void RemoveEmptyFolders () const
@@ -367,6 +393,24 @@ protected:
 		return GetUndoFolder(Tree->Tree.ProjectDir(), Op.Id);
 	}
 
+	// An older state of each file is in the last commit, and what it holds now nobody has committed.
+	void CommitOlder ()
+	{
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			Tree->Write(GetFile("Rock", asset), GetOldPicture(asset));
+			Tree->Write(GetMeta("Rock", asset), GetOldSettings(asset));
+		}
+		Git.Commit();
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			platform::RemoveFile(Tree->Abs(GetFile("Rock", asset)));
+			platform::RemoveFile(Tree->Abs(GetMeta("Rock", asset)));
+			Tree->Write(GetFile("Rock", asset), GetPicture(asset));
+			Tree->Write(GetMeta("Rock", asset), GetSettings(asset));
+		}
+	}
+
 	// The process of Op ends before its step Step, counted as the journal has them.
 	void EndBefore (const SAssetOp& Op, uint32 Step)
 	{
@@ -465,6 +509,7 @@ protected:
 
 enum class Way_E : uint8
 {
+	Run,   // nothing has interrupted it before
 	Start,
 	Retry,
 	Abandon
@@ -493,6 +538,62 @@ TEST_F(OpHandedOnTest_T, WhatACleanTakesFromAnInterruptedDeletionGoesToTheBinToo
 			CloseEditor();
 			EXPECT_EQ(CountInBin(), 2u * kAssets);
 			EXPECT_TRUE(ReadAll(Tree->Tree.ProjectDir() / "Local/Assets/Undo").empty()) << "all of it was handed on";
+		}
+	}
+}
+
+// The same while the deletion is at its steps, or a start or "Retry" goes on with it: `git clean -fd`, or `git reset --hard` over
+// files that have changed since the last commit. Whoever counts a file as deleted has to have it in the Bin.
+TEST_F(OpHandedOnTest_T, WhatACommandTakesFromADeletionThatIsAtWorkGoesToTheBinToo)
+{
+	for (const bool bReset : { false, true })
+	{
+		for (const Way_E way : { Way_E::Run, Way_E::Start, Way_E::Retry })
+		{
+			uint32 came = 0u;
+			for (uint32 look = 1u; came + 1u == look; ++look)
+			{
+				SCOPED_TRACE(FString::Format("{} at look {}, way {}", bReset, look, static_cast<int>(way)).CStr());
+				SetBack();
+				if (bReset)
+				{
+					CommitOlder();
+				}
+				const SAssetOp op = MakeDeletion();
+				if (way != Way_E::Run)
+				{
+					EndBefore(op, 1u);
+				}
+				Git.Command = [&]
+				{
+					++came;
+					bReset ? Git.Reset() : Git.Clean();
+				};
+				Git.LooksBefore = look;
+				if (way == Way_E::Run)
+				{
+					FString why;
+					ASSERT_TRUE(KeepForUndo(op, Tree->Mounts, GetFolder(op), why)) << why.CStr();
+					if (Tree->Writer->Run(op, Report).Error != EVcsError::None
+						&& !Tree->Writer->GetUnfinished().has_value())
+					{
+						EXPECT_EQ(CountInBin(), 0u) << "it came first, and nothing was deleted";
+						continue;
+					}
+				}
+				else
+				{
+					(void)(way == Way_E::Start ? Start() : Retry());
+				}
+				Git.LooksBefore = 0u;
+				if (Tree->Writer->GetUnfinished().has_value())
+				{
+					EXPECT_TRUE(Retry()) << Error.CStr();
+				}
+				CloseEditor();
+				EXPECT_EQ(CountInBin(), 2u * kAssets);
+			}
+			EXPECT_GE(came, way == Way_E::Run ? 2u * kAssets : 2u * kAssets - 1u) << "it came before each of the files";
 		}
 	}
 }
@@ -566,19 +667,7 @@ TEST_F(OpHandedOnTest_T, FilesThatAreBackAsTheyWereCommittedAreNotDeletedAndTheC
 	{
 		SCOPED_TRACE(static_cast<int>(way));
 		SetBack();
-		for (uint32 asset = 0u; asset < kAssets; ++asset)
-		{
-			Tree->Write(GetFile("Rock", asset), GetOldPicture(asset));
-			Tree->Write(GetMeta("Rock", asset), GetOldSettings(asset));
-		}
-		Git.Commit();
-		for (uint32 asset = 0u; asset < kAssets; ++asset)
-		{
-			platform::RemoveFile(Tree->Abs(GetFile("Rock", asset)));
-			platform::RemoveFile(Tree->Abs(GetMeta("Rock", asset)));
-			Tree->Write(GetFile("Rock", asset), GetPicture(asset));
-			Tree->Write(GetMeta("Rock", asset), GetSettings(asset));
-		}
+		CommitOlder();
 		EndBefore(MakeDeletion(), 1u);
 		Git.Reset();
 		EXPECT_FALSE(Start()) << "one of them is back that it had deleted";
