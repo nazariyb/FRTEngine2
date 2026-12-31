@@ -1989,6 +1989,7 @@ SVcsResult CAssetWriter::ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, S
 		}
 		if (IsLeftByItsMove(Plan, step.ToPath, Report) && !Exists(planned.To))
 		{
+			platform::RemoveFile(temp);
 			Report.Results[planned.Origin] = AssetStepResult_E::Skipped;
 			++Report.StepsSkipped;
 			TrashMetaOfSkippedCopy(Plan, Index, Report);
