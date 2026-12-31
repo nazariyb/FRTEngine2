@@ -3585,11 +3585,13 @@ a crash the next start finishes the operation; each step can run twice without h
   counts as being there, whether git took it with `-u` or after `git add`, as GitHub Desktop does: one that git stored before
   you changed it is put back. So is a file that git knows and
   that you had changed since the last commit: git has put the committed one at the old place, where it stays, and yours comes
-  to the new one. What you delete while the operation waits stays deleted. If git was at work within the last second before
-  an operation, or during it, the operation waits for another second at its end, in which such a command would show itself,
-  however often a code editor asks for the status meanwhile, and in any case it looks at its files once more behind the last
-  one. Only the metas that new files get are not waited for: each is an operation of its own, and one that git takes is made
-  again. A file that another program saves during the operation, in place or anew, is no reason to stop.
+  to the new one. A file that the operation has written where none was counts by its name: whatever the stash has of it
+  is that file, or what you have made of it since. What you delete while the operation waits stays deleted. If git was
+  at work within the last second before an operation, or during it, the operation waits for another second at its end,
+  in which such a command would show itself, however often a code editor asks for the status meanwhile, and in any case
+  it looks at its files once more behind the last one. Only the metas that new files get are not waited for: each is an
+  operation of its own, and one that git takes is made again. A file that another program saves during the operation, in
+  place or anew, is no reason to stop.
   When a move fails and goes back, it is looked after in the same way. What this cannot cover: a disk without second names
   (FAT, some network shares), and a tree so large that git needs longer than a second to list it. Nor `git clean -x` and
   `git stash -a`: they take ignored files as well, and so the folder with the second names. And a git that runs in WSL on this
@@ -4486,7 +4488,7 @@ lock (`SAssetOwnershipRequest::DetectProviders`): a refused second writer or a g
 | `Look` | tells nothing | for a running operation: quiet, locked or a stash, how long ago anything was written, and a stamp that changes with it, from the write time of the git dir. Stats, and a listing of the git dir when that time has changed. The nested repositories that are known are looked at too |
 | `PrepareLook` | nothing | finds the nested repositories of the files that an operation is about, so that the first `Look` includes them |
 | `FindLockFile` | none | `index.lock` or `HEAD.lock`, of this or of a nested repository, when there is one now |
-| `FindPutAway` | none | which files a stash made since a given time holds, by their bytes: `git log -g refs/stash`, then `git ls-tree` of the stash and of its untracked files, and the ids that `git hash-object` gives the last bytes of each file, as they are and as git would store them. Without an answer within 20 s no file counts as put away, and the operation puts it back from its second name. Closing the editor ends the question, and then nothing is put back: the next start looks again |
+| `FindPutAway` | none | which files a stash made since a given time holds, by their bytes, or by their names where whoever asks has none: `git log -g refs/stash`, then `git ls-tree` of the stash and of its untracked files, and the ids that `git hash-object` gives the last bytes of each file, as they are and as git would store them. Without an answer within 20 s no file counts as put away, and the operation puts it back from its second name. Closing the editor ends the question, and then nothing is put back: the next start looks again |
 | `CheckOut` | a read-only file fails with `ReadOnly`, naming every read-only file of the call; the attribute is never cleared | the same |
 | `Add` | nothing | nothing: new files are left for the user to stage |
 | `Move` | `platform::MoveFileNoReplace`, and one warning on a case-only rename | the same, with `git mv` for a case-only rename of a tracked file, which `core.ignorecase=true` would hide (a file below a submodule's gitlink by that submodule's git); refused over `index.lock` it returns `Busy` |

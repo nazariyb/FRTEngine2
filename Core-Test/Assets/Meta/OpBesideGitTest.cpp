@@ -764,6 +764,58 @@ TEST_F(PairsBesideGitTest_T, AStashOfCommittedFilesIsTakenOutBeforeARetry)
 	}
 }
 
+// Somebody has worked on what an interrupted operation had written, and stashes it as GitHub Desktop does.
+TEST_F(PairsBesideGitTest_T, WhatWasSavedSinceStaysInAStashOfStagedFiles)
+{
+	for (const bool bRetry : { true, false })
+	{
+		SCOPED_TRACE(bRetry);
+		RepositoryTree_T repository(Git, FString::Format("Збережене {}", bRetry));
+		CWriterTree& tree = repository.Tree;
+		const FString files[] = {
+			"/Project/Нове.txt", "/Project/Нове.txt.meta", RepositoryTree_T::GetPath("Bulk", 0u)
+		};
+		tree.Writer->SetStopAfterStepForTest(3u);
+		SAssetWriteReport report;
+		(void)tree.Writer->Run(
+			MakeOp({
+				WriteStep(files[1], GetFirstText(0u)), WriteStep(files[0], "один"),
+				RewriteStep(files[2], "два", GetText(0u)), WriteStep("/Project/Останнє.txt", "три")
+			}),
+			report);
+		ASSERT_TRUE(report.bLeftUnfinished);
+		tree.Writer = tree.MakeWriter(true, &repository.Provider);
+		tree.Write(files[0], "один, і ще");
+		tree.Write(files[1], GetLastText(0u));
+		tree.Write(files[2], "два, і ще");
+		StashStaged(repository, {});
+		ASSERT_FALSE(tree.Exists(files[0]));
+
+		SOpJournalEntry left;
+		FString error;
+		if (bRetry)
+		{
+			EXPECT_FALSE(tree.Writer->RollForward(report, &error));
+			EXPECT_EQ(error, "3 of 4 files are in Git's stash: take them out first (git stash pop), then retry");
+		}
+		else
+		{
+			EXPECT_TRUE(tree.Writer->Abandon(left, report, &error)) << error.CStr();
+			EXPECT_EQ(report.PutAway.size(), 3u);
+		}
+		const test::SProcessResult popped = repository.Run({ "stash", "pop", "-q" });
+		EXPECT_EQ(popped.ExitCode, 0) << popped.Errors.CStr();
+		if (bRetry)
+		{
+			EXPECT_TRUE(tree.Writer->RollForward(report, &error)) << error.CStr();
+			EXPECT_TRUE(tree.Exists("/Project/Останнє.txt"));
+		}
+		EXPECT_EQ(tree.Read(files[0]), "один, і ще");
+		EXPECT_EQ(tree.Read(files[1]), GetLastText(0u));
+		EXPECT_EQ(tree.Read(files[2]), "два, і ще");
+	}
+}
+
 // Such an operation has no undo folder that would say when it began, and an older stash has nothing of it.
 TEST_F(OpBesideGitTest_T, AStashBehindAnInterruptedOperationThatOnlyWroteIsFound)
 {

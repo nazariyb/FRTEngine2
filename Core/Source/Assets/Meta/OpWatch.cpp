@@ -1095,7 +1095,6 @@ SVcsResult OpWatch_T::AskPutAway (
 std::filesystem::path OpWatch_T::WriteForQuestion (size_t Step) const
 {
 	std::filesystem::path name = GetSecondName(Step);
-	platform::MakeFolder(UndoFolder);
 	platform::RemoveFile(name);
 	const bool bWritten =
 		!platform::Stat(name).has_value() && platform::WriteFileBytes(name, Steps[Step].Step->Bytes, false);
@@ -1104,14 +1103,16 @@ std::filesystem::path OpWatch_T::WriteForQuestion (size_t Step) const
 
 /**
  * A stash has a file in one of two trees: with what git did not know, or, when it was only told of it (`git add`), with all that
- * it knows. The second one has files as they were before the operation, too. So a file is looked for in both by its bytes, where
- * those are known; by its name alone only where no older state of it can have that name.
+ * it knows. The second one has files as they were before the operation, too. So what the operation has moved, copied or written
+ * over another file is looked for in both by its bytes, where those can be had. What it has written where nothing was, or over a
+ * file that it had moved there, is looked for by its name alone: whatever the stash has of that name is this file, also when
+ * somebody has saved it since.
  */
 std::vector<size_t> OpWatch_T::FindPutAway (const std::vector<size_t>& Lost)
 {
 	std::vector<size_t> putAway;
 	std::vector<std::filesystem::path> written;
-	const bool bHadFolder = HasFolder(UndoFolder);
+	const bool bHasFolder = HasFolder(UndoFolder);
 	const auto forget = [&]
 	{
 		for (const std::filesystem::path& file : written)
@@ -1119,10 +1120,6 @@ std::vector<size_t> OpWatch_T::FindPutAway (const std::vector<size_t>& Lost)
 			platform::RemoveFile(file);
 		}
 		written.clear();
-		if (!bHadFolder)
-		{
-			platform::RemoveEmptyFolder(UndoFolder);
-		}
 	};
 	for (size_t begin = 0u; begin < Lost.size();)
 	{
@@ -1134,31 +1131,34 @@ std::vector<size_t> OpWatch_T::FindPutAway (const std::vector<size_t>& Lost)
 			const WatchedStep_D& step = Steps[Lost[end]];
 			const bool bMove = step.Step->Kind == EAssetOpStep::Move;
 			const bool bWritten = step.Step->Kind == EAssetOpStep::WriteFile;
-			if (bWritten && (IsEnding() || GetClockMs() >= AnswerUntilMs))
+			// Without the undo folder nothing was kept of what it replaced, and none is made for a question: its creation says
+			// when the operation began.
+			const bool bByBytes = bWritten && bHasFolder && step.Step->Prior != EAssetOpPrior::Absent
+				&& FindMoveUnder(Lost[end]) == kNoStep;
+			if (bByBytes && (IsEnding() || GetClockMs() >= AnswerUntilMs))
 			{
 				bCutShort = true;
 				forget();
 				return {};
 			}
-			const std::filesystem::path name = bWritten ? WriteForQuestion(Lost[end]) : FindLastName(Lost[end]);
-			if (bWritten && !name.empty())
+			const std::filesystem::path name = bByBytes ? WriteForQuestion(Lost[end])
+				: bWritten ? std::filesystem::path()
+				: FindLastName(Lost[end]);
+			if (bByBytes && !name.empty())
 			{
 				written.push_back(name);
 			}
-			VcsMissing_D file {
-				FString::FromPath(GetTarget(Lost[end])), FString::FromPath(name), !bMove && name.empty()
-			};
+			VcsMissing_D file { FString::FromPath(GetTarget(Lost[end])), FString::FromPath(name) };
 			files.push_back(file);
 			if (bMove)
 			{
 				file.File = FString::FromPath(step.From);
 			}
-			else if (bWritten)
+			else if (bByBytes && !name.empty())
 			{
-				// By its name as well: it may have been stored before it was written last. What a Move has brought there was nobody
-				// else's then, in whichever tree it is.
+				// By its name as well, among what git did not know: it may have been stored before it was written last.
 				file.LastName = FString();
-				file.bNew = FindMoveUnder(Lost[end]) == kNoStep;
+				file.bNew = true;
 			}
 			files.push_back(std::move(file));
 		}
