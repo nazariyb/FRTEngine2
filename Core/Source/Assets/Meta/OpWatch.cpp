@@ -1528,7 +1528,8 @@ std::vector<bool> OpWatch_T::FindDone () const
 	{
 		done[index] = States[index].bDone && !std::ranges::binary_search(PutAway, index)
 			&& (!MakesFile(*Steps[index].Step) || Steps[index].Provider == nullptr
-				|| StatFile(GetTarget(index)).has_value());
+				|| StatFile(GetTarget(index)).has_value())
+			&& !(Steps[index].Step->Kind == EAssetOpStep::Trash && StatFile(Steps[index].From).has_value());
 	}
 	return done;
 }

@@ -738,6 +738,20 @@ TEST_F(OpHandedOnTest_T, AMetaThatIsInTheStashIsNotPutBackBesideItsAsset)
 	EXPECT_EQ(Tree->Read(GetMeta("Rock", 0u)), GetSettings(0u));
 }
 
+// "Of 4 files 2 are deleted": not those that a command has brought back since.
+TEST_F(OpHandedOnTest_T, FilesThatAreBackAreNotCountedAsDeleted)
+{
+	Git.Commit();
+	for (const FString& file : { GetFile("Rock", 1u), GetMeta("Rock", 1u) })
+	{
+		Git.Committed.erase(Tree->Abs(file));
+	}
+	EndBefore(MakeDeletion(), 2u);
+	Git.StashAll();
+	EXPECT_FALSE(Start());
+	EXPECT_EQ(Error, "the files that it had deleted are back. 0 of 4 files are deleted, 2 are in Git's stash");
+}
+
 // ---- The rule ----
 
 // Somebody has written another text over the file before the operation could: it is left as it is, and what the file held when
