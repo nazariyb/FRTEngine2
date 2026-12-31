@@ -451,6 +451,8 @@ private:
 		bTold = false;
 		bPopFailed = false;
 		bFired = false;
+		bAtWork = false;
+		bWent = false;
 		Looks = 0u;
 		FString why;
 		EXPECT_TRUE(KeepForUndo(Op, Tree.Tree.Mounts, Tree.GetUndoFolder(Op), why)) << why.CStr();
@@ -657,9 +659,10 @@ private:
 		Tree.Provider.OnLook = [this, When, At, fire, at]
 		{
 			++Looks;
-			if (When == When_E::Seen && bFired && Tree.Provider.Activity != VcsActivity_E::Quiet)
+			if (bAtWork)
 			{
 				Tree.Provider.Activity = VcsActivity_E::Quiet;
+				bAtWork = false;
 				DoGit();
 			}
 			if (Looks != At || bFired || When == When_E::Late)
@@ -682,7 +685,10 @@ private:
 					Tree.Provider.Activity = VcsActivity_E::Locked;
 					Tree.Provider.PatienceMs = 1u;
 					break;
-				case When_E::Seen: Tree.Provider.Activity = at; break;
+				case When_E::Seen:
+					Tree.Provider.Activity = at;
+					bAtWork = true;
+					break;
 				default: DoGit(); break;
 			}
 		};
@@ -706,6 +712,10 @@ private:
 		Tree.Provider.Activity = VcsActivity_E::Quiet;
 		Tree.Provider.PatienceMs = 30000u;
 		Tree.bEnding = false;
+		if (std::exchange(bAtWork, false))
+		{
+			DoGit();   // the writer has looked for the last time, and goes no more by what it saw then
+		}
 	}
 
 	// ---- the order of events ----
@@ -1100,6 +1110,13 @@ private:
 
 	void EmptyFolders () { EmptyUndoFolders(Tree.Tree.Tree.ProjectDir(), Tree.GetWriter().GetUnfinished()); }
 
+	// What a verb does with it once the operation is over, as MetaCommandlets.cpp has it.
+	void EmptyFolderOfVerb ()
+	{
+		platform::RemoveTree(Tree.GetUndoFolder(Op));
+		Tell([] { return FString("the verb empties the undo folder"); });
+	}
+
 	void EndProcess ()
 	{
 		EmptyFolders();
@@ -1119,7 +1136,7 @@ private:
 		});
 		if (result.Error == EVcsError::None)
 		{
-			CheckFinished(report.Whys.empty(), "the operation is done");
+			CheckFinished(report, report.Whys.empty(), "the operation is done");
 		}
 		else if (report.bLeftUnfinished && report.bAsksPerson)
 		{
@@ -1158,7 +1175,7 @@ private:
 			}
 			if (bDone)
 			{
-				CheckFinished(report.Whys.empty(), "a start says that it has finished it");
+				CheckFinished(report, report.Whys.empty(), "a start says that it has finished it");
 				break;
 			}
 			if (turn == 0u && report.bAsksPerson)
@@ -1190,14 +1207,13 @@ private:
 		if (bDone)
 		{
 			CheckFinished(
-				report.Whys.empty() && (bVerb || report.Rest == AssetOpRest_D()),
+				report, report.Whys.empty() && (bVerb || report.Rest == AssetOpRest_D()),
 				bVerb ? "`fix --retry` says that it has finished it" : "Retry says that it has finished it");
 			CheckRest(report);
 			CheckPromise();
 			if (bVerb)
 			{
-				platform::RemoveTree(Tree.GetUndoFolder(Op));
-				Tell([] { return FString("the verb empties the undo folder"); });
+				EmptyFolderOfVerb();
 			}
 			return true;
 		}
@@ -1256,8 +1272,7 @@ private:
 		CheckPromise();
 		if (bVerb)
 		{
-			platform::RemoveTree(Tree.GetUndoFolder(Op));
-			Tell([] { return FString("the verb empties the undo folder"); });
+			EmptyFolderOfVerb();
 		}
 	}
 
@@ -1283,12 +1298,12 @@ private:
 		return Step.Kind != EAssetOpStep::Move && IsMeta(target) && !IsThere(GetSource(target));
 	}
 
-	void CheckFinished (bool bNoWord, FStringView Who)
+	void CheckFinished (const SAssetWriteReport& Report, bool bNoWord, FStringView Who)
 	{
 		Promised.clear();
-		if (!bNoWord || Cell.Operation == Operation_E::NewMetas)
+		if (!bNoWord || Report.bStale)
 		{
-			return;   // new metas that a command takes are made again, and nobody is told of them
+			return;   // new metas that a command took are planned again, and nobody is told of them
 		}
 		for (const SAssetOpStep& step : Case->Steps)
 		{
@@ -1729,7 +1744,7 @@ private:
 		const bool bAbandoned = bGivenUp || Cell.Follow == Follow_E::Abandon || Cell.Follow == Follow_E::VerbAbandon;
 		for (const Owed_T& owed : Owed)
 		{
-			const bool bAsWanted = Touched.contains(owed.ReplacedAt) || HasNewFile(owed.ReplacedAt)
+			const bool bAsWanted = HasNewFile(owed.ReplacedAt)
 				|| (bAbandoned && !owed.ComesTo.IsEmpty() && !Touched.contains(owed.ComesTo));
 			if (owed.bMissing && !owed.bLetGo && !bAsWanted)
 			{
@@ -1800,8 +1815,9 @@ private:
 	size_t StepsDone = 0u;   // the most that a run has done
 	uint32 Looks = 0u;
 	bool bFired = false;
-	bool bWent = false;   // git took something, or went to the other branch
-	bool bTold = false;   // to take files out of the stash
+	bool bAtWork = false;   // git was seen, and has not changed a file yet
+	bool bWent = false;     // git took something, or went to the other branch
+	bool bTold = false;     // to take files out of the stash
 	bool bPopFailed = false;
 	bool bGivenUp = false;   // the operation has ended before it changed anything
 	bool bTells = false;
