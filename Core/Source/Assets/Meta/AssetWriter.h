@@ -364,9 +364,15 @@ private:
 	// Of an unfinished op that is not gone on with: puts back what it had moved and the VCS took away without having it. Done:
 	// as the log has it, by step. Not empty: why a file of it is still gone.
 	[[nodiscard]] FString PutBackAtEnd (const SOpJournalContents& Contents, SAssetWriteReport& OutReport) const;
-	// Before the log forgets an op that a crash had interrupted: says in the undo folders that it needed which files are nowhere
-	// else, so that whoever empties them leaves those (NoteOnlyCopies). Done: as the log has it.
-	[[nodiscard]] bool NoteWhatIsLeft (OpWatch_T& Watch, const std::vector<bool>& Done, FString* OutError) const;
+	// Before the log forgets an op: says in the undo folders that it needed which files are nowhere else, so that whoever empties
+	// them leaves those (NoteOnlyCopies). Done: as the log has it. bMayGo: OpWatch_T::FindOnlyCopies.
+	[[nodiscard]] bool NoteWhatIsLeft (
+		OpWatch_T& Watch,
+		const std::vector<bool>& Done,
+		bool bMayGo,
+		FString* OutError) const;
+	// The same for Op, which does not begin or has changed nothing: a command may have taken files away since they were kept.
+	void NoteOfGivenUp (const SAssetOp& Op) const;
 	[[nodiscard]] SVcsResult ExecuteMovesOrTrashes (
 		SPlan& Plan,
 		size_t Begin,

@@ -518,6 +518,20 @@ protected:
 			GetFolder(Op) / "only-here.txt", FString::Format("Ці файли є тільки тут.\n77\t{}\n", place)));
 	}
 
+	// What each file held before the operation is somewhere yet, a meta also with what a rename has added to it.
+	void ExpectAllHeld () const
+	{
+		const std::vector<FString> texts = FindTexts();
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			for (const FString& text : { GetPicture(asset), GetSettings(asset) })
+			{
+				EXPECT_TRUE(std::ranges::any_of(texts, [&] (const FString& Text) { return Text.StartsWith(text); }))
+					<< "lost: " << text.CStr();
+			}
+		}
+	}
+
 	std::unique_ptr<CWriterTree> Tree;
 	Repository_T Git;
 	SAssetWriteReport Report;
@@ -596,6 +610,9 @@ TEST_F(OpHandedOnTest_T, WhatACommandTakesFromADeletionThatIsAtWorkGoesToTheBinT
 						&& !Tree->Writer->GetUnfinished().has_value())
 					{
 						EXPECT_EQ(CountInBin(), 0u) << "it came first, and nothing was deleted";
+						Git.LooksBefore = 0u;
+						CloseEditor();
+						ExpectAllHeld();
 						continue;
 					}
 				}
@@ -793,6 +810,60 @@ TEST_F(OpHandedOnTest_T, AnUndoFolderWithTheOnlyCopyOfAFileStays)
 		Tree->Write(GetMeta("Rock", 0u), GetSettings(0u));
 		CloseEditor();
 		EXPECT_FALSE(platform::Stat(GetFolder(op)).has_value());
+	}
+}
+
+// Nobody is asked of an operation that gave up before its first file, nor of one that came to its end beside a command: what
+// was taken meanwhile is in its folder alone. Also without an undo, where the folder has only the second names.
+TEST_F(OpHandedOnTest_T, WhatACommandTakesFromAnOperationThatEndsByItselfStaysInItsFolder)
+{
+	for (const bool bReset : { false, true })
+	{
+		for (const bool bKeeps : { true, false })
+		{
+			uint32 came = 0u;
+			uint32 ended = 0u;
+			for (uint32 look = 1u; came + 1u == look; ++look)
+			{
+				SCOPED_TRACE(FString::Format("{} at look {}, {}", bReset, look, bKeeps).CStr());
+				SetBack();
+				if (bReset)
+				{
+					CommitOlder();
+				}
+				const SAssetOp op = MakeRename();
+				FString why;
+				ASSERT_TRUE(!bKeeps || KeepForUndo(op, Tree->Mounts, GetFolder(op), why)) << why.CStr();
+				std::set<FString> held;   // what the command has thrown away before the operation kept it is git's to answer for
+				Git.Command = [&]
+				{
+					++came;
+					bReset ? Git.Reset() : Git.Clean();
+					const std::vector<FString> texts = FindTexts();
+					held.insert(texts.begin(), texts.end());
+				};
+				Git.LooksBefore = look;
+				const SAssetCommandResult result = RunAssetOp(*Tree->Writer, op, bKeeps);
+				Git.LooksBefore = 0u;
+				if (Tree->Writer->GetUnfinished().has_value())
+				{
+					continue;
+				}
+				++ended;
+				CloseEditor();
+				const std::vector<FString> texts = FindTexts();
+				for (uint32 asset = 0u; asset < kAssets; ++asset)
+				{
+					for (const FString& text : { GetPicture(asset), GetSettings(asset) })
+					{
+						const auto has = [&text] (const FString& Text) { return Text.StartsWith(text); };
+						EXPECT_TRUE(!std::ranges::any_of(held, has) || std::ranges::any_of(texts, has))
+							<< "lost: " << text.CStr() << "; " << result.Vcs.Message.CStr();
+					}
+				}
+			}
+			EXPECT_GE(ended, 1u);
+		}
 	}
 }
 

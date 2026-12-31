@@ -165,7 +165,8 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op, bool bKeepsUn
 	SAssetCommandResult result;
 	result.Op = std::move(Op);
 	result.Vcs = Writer.Run(result.Op, result.Report);
-	if (!bKeepsUndo && !result.Report.bLeftUnfinished)
+	// While a command is at work, nobody can say which files it leaves: whoever empties the folder at the end looks then.
+	if (!bKeepsUndo && !result.Report.bLeftUnfinished && !result.Report.bStoppedByVcs)
 	{
 		(void)RemoveUndoFolder(Writer.GetOwnerRoot(), GetUndoFolder(Writer.GetOwnerRoot(), result.Op.Id));
 	}

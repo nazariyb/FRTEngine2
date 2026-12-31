@@ -8,6 +8,7 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -162,9 +163,13 @@ public:
 	void RemoveMadeFolders ();
 	// The files of the undo folder that are nowhere else, now that the operation is over: neither at a place that a step gives or
 	// has given them, nor with the VCS, and no step has replaced or deleted them. The same of those files in the folders that the
-	// operation copies from which its steps are about. By folder, each of which has an entry.
+	// operation copies from which its steps are about. By folder, each of which has an entry. bMayGo: also those that are at
+	// such a place (OnlyCopy_D::bThere), since a command is at work.
 	[[nodiscard]] std::vector<std::pair<std::filesystem::path, std::vector<OnlyCopy_D>>> FindOnlyCopies (
-		const std::vector<bool>& Done);
+		const std::vector<bool>& Done,
+		bool bMayGo);
+	// Whether a VCS of the operation's files is at work at this moment, or has a lock.
+	[[nodiscard]] bool IsVcsAtWork () const;
 	// Looks at the files as they are, and gives a second name to those that an earlier run has moved or, by Done, has copied.
 	// Before the first step. Done: of a replay, by step, what the journal has.
 	void Begin (bool bReplay, const std::vector<bool>& Done);
@@ -176,6 +181,9 @@ public:
 	// The file of the Move Step is at its old place again.
 	void AfterBack (size_t Step);
 	[[nodiscard]] const std::filesystem::path& GetUndoFolder () const noexcept { return UndoFolder; }
+	// Whether anything was another way than the operation had left it, or the VCS has written something, at any look. If not, no
+	// file of the operation's is anywhere but where its steps have brought it.
+	[[nodiscard]] bool WasDisturbed () const noexcept { return bDisturbed; }
 	// Whether a Move is at its old place again: then Finish() is asked behind the last one that went back, too.
 	[[nodiscard]] bool HasGoneBack () const { return std::ranges::any_of(States, &State_D::bBack); }
 	// Step's file could not be moved or deleted.
@@ -338,8 +346,10 @@ private:
 	[[nodiscard]] bool MakeFolderFor (const std::filesystem::path& File, FString* OutError);
 	// The folders of other operations that this one copies from.
 	[[nodiscard]] std::vector<std::filesystem::path> FindKeepers () const;
-	// Whether what the kept file File holds is where the step Step has it, or was replaced or deleted by it.
-	[[nodiscard]] bool IsHandedOn (size_t Step, const std::filesystem::path& File, const std::vector<bool>& Done) const;
+	// Whether what a kept file with the bytes Hash holds is where the step Step has it, or was replaced or deleted by it.
+	[[nodiscard]] bool IsHandedOn (size_t Step, const hash::SContentHash& Hash, const std::vector<bool>& Done) const;
+	// Behind the Trash Step: whether a command has taken the file away after the last look, so that it never came to the Bin.
+	[[nodiscard]] bool WasTakenFirst (size_t Step);
 	// Those of Lost, which are in order, whose file the VCS has put away.
 	[[nodiscard]] std::vector<size_t> FindPutAway (const std::vector<size_t>& Lost);
 	// Sets bCutShort when this process ends meanwhile, or the time is up.
@@ -352,6 +362,8 @@ private:
 	// Place: where to, when it is neither of its own places.
 	[[nodiscard]] bool GiveBack (size_t Step, const std::filesystem::path* Place = nullptr);
 	void GiveSecondName (size_t Step);
+	// False: it stays, and the file of now gets no second name.
+	[[nodiscard]] bool PutSecondNameAside (size_t Step) const;
 	[[nodiscard]] bool CanGiveSecondNames ();
 	[[nodiscard]] const std::filesystem::path& GetTarget (size_t Step) const;
 
@@ -370,6 +382,10 @@ private:
 	// order. Not read yet: none.
 	mutable std::optional<std::vector<std::pair<hash::SContentHash, std::filesystem::path>>> Kept;
 	mutable std::optional<std::map<size_t, std::filesystem::path>> Lent;   // FindLentName's, by step. Not looked for yet: none
+	// The kept files by the files that they are other names of, and all names. Not asked for yet: none.
+	std::optional<std::unordered_map<platform::SFileIdentity, std::filesystem::path, KeptNames_T::IdentityHash_T>>
+		KeptLinks;
+	std::optional<KeptNames_T> KeptNames;
 	std::vector<Seen_D> Providers;
 	TStringMapIgnoreCase<size_t> MovedBy;   // by a Move's ToPath: its step
 	std::filesystem::path UndoFolder;
@@ -387,8 +403,9 @@ private:
 	FString WhyNotBack;         // of the first file that BringBack could not give its place
 	bool bCameToRest = false;   // when what was lost was put back: nothing takes it again
 	bool bLooked = false;
-	bool bCompared = false;
-	bool bCutShort = false;
+	bool bDisturbed = false;
+	mutable bool bCompared = false;   // the search for a last name compares files as well
+	mutable bool bCutShort = false;
 	std::vector<size_t> PutBack;
 	std::vector<size_t> PutAway;
 	std::vector<size_t> Gone;

@@ -1362,7 +1362,7 @@ void AddTouched (const SAssetOp& Op, const SAssetWriteReport& Report, TouchedFil
 		{
 			ended.Inverse = MakeInverseOp(ended.Op, ended.Report, folder, ended.WhyNoInverse);
 		}
-		if (!ended.Inverse.has_value())
+		if (!ended.Inverse.has_value() && !ended.Report.bStoppedByVcs)   // else a command may be at work yet
 		{
 			(void)RemoveUndoFolder(Writer.GetOwnerRoot(), folder);   // nothing will copy from it
 		}
