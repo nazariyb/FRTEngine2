@@ -228,6 +228,38 @@ TEST_F(AssetCommandletsTest_T, DuplicateTakesAlongWhatAModelNamesByItsPath)
 	EXPECT_EQ(ReadContent().size(), after.size());
 }
 
+// Whoever put the picture somewhere else puts it back, with --together or without: it goes where the model looks for it, and
+// nothing else moves. (Fails when the model comes along: its folder was built into itself, and the model had lost its picture.)
+TEST_F(AssetCommandletsTest_T, APictureGoesBackBesideItsModel)
+{
+	Tree->WriteProjectContent("Дані/Качка.gltf", R"({"asset":{"version":"2.0"},"images":[{"uri":"Барви/Перо.png"}]})");
+	Tree->WriteProjectContent("Дані/Качка.gltf.meta", "FormatVersion: 1\nGuid: 7e2a3f4b5c6d4e7f8a0b1c2d3e4f5061\n");
+	Tree->WriteProjectContent("Дані/Барви/Перо.png", "перо");
+	Tree->WriteProjectContent("Дані/Барви/Перо.png.meta", "FormatVersion: 1\nGuid: 8f3b405c6d7e4f809b1c2d3e4f506172\n");
+	const std::map<FString, FString> before = ReadContent();
+	for (const bool bTogether : { false, true })
+	{
+		SCOPED_TRACE(bTogether);
+		const test::SProcessResult away = Run({ "move", "/Project/Дані/Барви/Перо.png", "/Project/Склад/" });
+		ASSERT_EQ(away.ExitCode, 0) << away.Output.CStr() << away.Errors.CStr();
+		std::vector<FString> back = { "move", "/Project/Склад/Перо.png", "/Project/Дані/Барви/" };
+		if (bTogether)
+		{
+			back.push_back("--together");
+		}
+		const test::SProcessResult moved = Run(back);
+		EXPECT_EQ(moved.ExitCode, 0) << moved.Output.CStr() << moved.Errors.CStr();
+		EXPECT_FALSE(moved.Output.Contains("used by")) << moved.Output.CStr();
+		const std::map<FString, FString> after = ReadContent();
+		EXPECT_EQ(after.size(), before.size());
+		for (const auto& [path, text] : before)
+		{
+			ASSERT_TRUE(after.contains(path)) << path.CStr();
+			EXPECT_TRUE(after.at(path) == text || path == "Дані/Барви/Перо.png.meta") << path.CStr();
+		}
+	}
+}
+
 // A picture is moved and that is not committed; then a commit comes in which somebody changed its meta, and git writes that meta
 // again at the old place. The picture keeps its GUID, and with it all that refers to it. (Fails when what is committed decides:
 // the picture gets another GUID, and the material points at nothing.)

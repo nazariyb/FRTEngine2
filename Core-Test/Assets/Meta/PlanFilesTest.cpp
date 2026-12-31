@@ -495,6 +495,197 @@ TEST(PlanFilesTest, ThePlanSaysWhyNothingCanComeAlong)
 		"");
 }
 
+// An image that comes back to where its model looks for it is a move like any other: nothing is asked, and nothing has to come
+// along. (Fails when the link is measured from where the image lies now, and when "together" gathers the model all the same: that
+// built the model's folder into itself, and the model had lost both its image and its buffer.)
+TEST(PlanFilesTest, AnImageThatGoesBackBesideItsModelIsSimplyMoved)
+{
+	FileWorld_T world("Назад до моделі");
+	world.WriteProject();
+	world.Open();
+	const Files_D before = world.Capture();
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Move, { OfAsset(6u, "/Project/Склад/Кора.png") }));
+	const Files_D away = world.Capture();
+	SAssetCommand back = MakeCommand(AssetCommandKind_E::Move, { OfAsset(6u, "/Project/Модель/Текстури/Кора.png") });
+	const std::vector<FString> steps = GetSteps(world.Plan(back));
+	for (const bool bTogether : { false, true })
+	{
+		SCOPED_TRACE(bTogether);
+		back.Options.bMoveTogether = bTogether;
+		const AssetCommandPlan_D plan = world.Plan(back);
+		EXPECT_TRUE(plan.Refusals.empty()) << world.Describe(plan).CStr();
+		EXPECT_EQ(GetUses(plan), std::vector<FString> {}) << "nothing breaks, so there is nothing to ask";
+		EXPECT_EQ(plan.LeftBehind, std::vector<FString> {});
+		EXPECT_EQ(plan.GoAlong, std::vector<FString> {});
+		EXPECT_EQ(plan.WhyNotTogether, "");
+		EXPECT_EQ(plan.Notes, std::vector<FString> {});
+		EXPECT_EQ(GetSteps(plan), steps);
+		(void)world.Do(back);
+		EXPECT_EQ(
+			DescribeDifference(before, world.Capture()),
+			"changed: /Project/Модель/Текстури/Кора.png.meta\nnew: /Project/Склад/\n");
+		EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
+		world.Undo();
+		EXPECT_EQ(DescribeDifference(away, world.Capture()), "");
+	}
+
+	// And so is the folder that it lies in.
+	world.Undo();
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Move, { OfPath("/Project/Модель/Текстури", "/Project/Склад") }));
+	SAssetCommand folder =
+		MakeCommand(AssetCommandKind_E::Move, { OfPath("/Project/Склад", "/Project/Модель/Текстури") });
+	EXPECT_EQ(GetUses(world.Plan(folder)), std::vector<FString> {});
+	folder.Options.bMoveTogether = true;
+	(void)world.Do(folder);
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "changed: /Project/Модель/Текстури/Кора.png.meta\n");
+}
+
+// Where one of those that would come along lies already, or below it, "together" would build that folder into itself: it is
+// refused, and names the file. (Fails when only the folder that holds all of them is no target.)
+TEST(PlanFilesTest, NothingComesAlongIntoTheFolderWhereItsPartnerLies)
+{
+	FileWorld_T world("Партнер уже там");
+	world.WriteProject();
+	world.WriteAsset("/Project/Меблі/Столи/Стіл.gltf", MakeGltfText("Стіл.bin", "../Спільне/Дуб.png"), 7u);
+	world.Tree.Write("/Project/Меблі/Столи/Стіл.bin", "abcd");
+	world.WriteAsset("/Project/Меблі/Спільне/Дуб.png", MakePngText(30u), 8u);
+	world.Open();
+	const Files_D before = world.Capture();
+
+
+	struct Target_D
+	{
+		const char* What;
+		AssetCommandItem_D Item;
+		const char* Why;
+	};
+
+
+	const Target_D cases[] = {
+		{
+			"the image beside its model, and not where that looks for it",
+			OfAsset(6u, "/Project/Модель/Кора.png"),
+			"'/Project/Модель/Ящик.gltf' lies in '/Project/Модель' already, and only another folder can take all of it"
+		},
+		{
+			"the model into the folder of its image", OfAsset(5u, "/Project/Модель/Текстури/Ящик.gltf"),
+			"'/Project/Модель/Текстури/Кора.png' lies in '/Project/Модель/Текстури' already, and only another folder can take "
+			"all of it"
+		},
+		{
+			"the image into the folder of its model", OfAsset(8u, "/Project/Меблі/Столи/Дуб.png"),
+			"'/Project/Меблі/Столи/Стіл.gltf' lies in '/Project/Меблі/Столи' already, and only another folder can take all of it"
+		},
+		{
+			"the folder of the image into that of the model",
+			OfPath("/Project/Меблі/Спільне", "/Project/Меблі/Столи/Спільне"),
+			"'/Project/Меблі/Столи/Стіл.gltf' lies in '/Project/Меблі/Столи' already, and only another folder can take all of it"
+		},
+		{
+			"the image deeper into its own folder", OfAsset(8u, "/Project/Меблі/Спільне/Дерево/Дуб.png"),
+			"'/Project/Меблі/Спільне' would go into itself, and only another folder can take all of it"
+		},
+	};
+	for (const Target_D& one : cases)
+	{
+		SCOPED_TRACE(one.What);
+		SAssetCommand command = MakeCommand(AssetCommandKind_E::Move, { one.Item });
+		const AssetCommandPlan_D plan = world.Plan(command);
+		EXPECT_TRUE(plan.Refusals.empty()) << world.Describe(plan).CStr();
+		EXPECT_EQ(plan.WhyNotTogether, one.Why);
+		command.Options.bMoveTogether = true;
+		const AssetCommandPlan_D together = world.Plan(command);
+		ASSERT_EQ(together.Refusals.size(), 1u) << world.Describe(together).CStr();
+		EXPECT_EQ(together.Refusals.front().Message, one.Why);
+		EXPECT_TRUE(FStringView(one.Why).Contains(together.Refusals.front().Subject))
+			<< together.Refusals.front().Subject.CStr();
+		EXPECT_EQ(world.Run(command).State, AssetCommandState_E::Refused);
+		EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+	}
+
+	// Up out of its folder, and down into a new one below it, all of it can go: nothing lies on the way.
+	SAssetCommand up = MakeCommand(AssetCommandKind_E::Move, { OfAsset(8u, "/Project/Дуб.png") });
+	up.Options.bMoveTogether = true;
+	(void)world.Do(up);
+	EXPECT_EQ(world.PathOf(MakeId(7u)), "/Project/Столи/Стіл.gltf");
+	EXPECT_EQ(world.PathOf(MakeId(8u)), "/Project/Спільне/Дуб.png");
+	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
+	world.Undo();
+	SAssetCommand down = MakeCommand(AssetCommandKind_E::Move, { OfAsset(8u, "/Project/Меблі/Старі/Дуб.png") });
+	down.Options.bMoveTogether = true;
+	(void)world.Do(down);
+	EXPECT_EQ(world.PathOf(MakeId(7u)), "/Project/Меблі/Старі/Столи/Стіл.gltf");
+	EXPECT_EQ(world.PathOf(MakeId(8u)), "/Project/Меблі/Старі/Спільне/Дуб.png");
+	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
+	world.Undo();
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+}
+
+// A model finds an image that was moved by the path that it had. In another folder it looks for it at another path, which the
+// image never had: the plan says that it would be lost, whether they go together or the model alone, or as a copy. (Fails when
+// the link is measured from where the image lies now.)
+TEST(PlanFilesTest, WhatIsFoundByItsOldPathIsLostInAnotherFolder)
+{
+	FileWorld_T world("Старим шляхом");
+	world.WriteProject();
+	world.Open();
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Move, { OfAsset(6u, "/Project/Склад/Кора.png") }));
+	const Files_D before = world.Capture();
+	constexpr FStringLiteral kWhy =
+		"'/Project/Модель/Ящик.gltf' finds '/Project/Склад/Кора.png' only by its old path, "
+		"'/Project/Модель/Текстури/Кора.png': move it back there first";
+	for (const AssetCommandKind_E kind : { AssetCommandKind_E::Move, AssetCommandKind_E::Duplicate })
+	{
+		SCOPED_TRACE(kind == AssetCommandKind_E::Move ? "move" : "copy");
+		SAssetCommand model = MakeCommand(kind, { OfAsset(5u, "/Project/Нове/Ящик.gltf") });
+		const AssetCommandPlan_D plan = world.Plan(model);
+		EXPECT_EQ(plan.LeftBehind, std::vector<FString> { "/Project/Склад/Кора.png" });
+		EXPECT_EQ(plan.WhyNotTogether, kWhy);
+		model.Options.bMoveTogether = true;
+		const AssetCommandPlan_D together = world.Plan(model);
+		ASSERT_EQ(together.Refusals.size(), 1u) << world.Describe(together).CStr();
+		EXPECT_EQ(together.Refusals.front().Message, kWhy);
+	}
+	// Both at once lose each other too, and a copy beside the original loses nothing.
+	EXPECT_EQ(
+		GetUses(world.Plan(MakeCommand(
+			AssetCommandKind_E::Move,
+			{ OfAsset(5u, "/Project/Нове/Модель/Ящик.gltf"), OfAsset(6u, "/Project/Нове/Склад/Кора.png") }))).size(),
+		1u);
+	EXPECT_EQ(
+		world.Plan(MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(5u) })).LeftBehind, std::vector<FString> {});
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+}
+
+// As a move does: a copy goes with its files to a folder that holds none of them.
+TEST(PlanFilesTest, NothingIsCopiedAlongIntoTheFolderWhereItLies)
+{
+	FileWorld_T world("Копія до партнера");
+	world.WriteProject();
+	world.WriteAsset("/Project/Меблі/Столи/Стіл.gltf", MakeGltfText("Стіл.bin", "../Спільне/Дуб.png"), 7u);
+	world.Tree.Write("/Project/Меблі/Столи/Стіл.bin", "abcd");
+	world.WriteAsset("/Project/Меблі/Спільне/Дуб.png", MakePngText(30u), 8u);
+	world.Open();
+	const Files_D before = world.Capture();
+	SAssetCommand copy =
+		MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(7u, "/Project/Меблі/Спільне/Глибше/Стіл.gltf") });
+	EXPECT_EQ(
+		world.Plan(copy).WhyNotTogether,
+		"'/Project/Меблі/Спільне' would go into itself, and only another folder can take all of it");
+	copy.Options.bMoveTogether = true;
+	EXPECT_EQ(world.Run(copy).State, AssetCommandState_E::Refused);
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
+
+	// Where a copy finds everything as it is, there is nothing to take along either: it goes where it was sent.
+	SAssetCommand simple =
+		MakeCommand(AssetCommandKind_E::Duplicate, { OfAsset(7u, "/Project/Меблі/Парти/Парта.gltf") });
+	simple.Options.bMoveTogether = true;
+	(void)world.Do(simple);
+	EXPECT_TRUE(world.Tree.Exists("/Project/Меблі/Парти/Парта.gltf"));
+	EXPECT_TRUE(world.Tree.Exists("/Project/Меблі/Парти/Стіл.bin"));
+	EXPECT_EQ(world.GetProblems(), std::vector<FString> {});
+}
+
 // From a texture over its model and that one's buffer to the other model of the buffer and its texture: all of it goes, however
 // far a link leads. (Fails when only what names the item joins it.)
 TEST(PlanFilesTest, WhatMovesTogetherIsAllThatOneLinkAfterAnotherLeadsTo)
@@ -1637,6 +1828,31 @@ TEST(PlanFilesTest, ACopiedFolderRefersToItself)
 	EXPECT_GE(edges, 7u);
 	EXPECT_EQ(world.GetProblems(ESeverity::Info).size(), problems.size() + 1u)
 		<< "the copied model says the old name of its texture as the original does: no command changes a glTF";
+}
+
+// An old path within a folder that is copied whole goes with it, so nothing keeps the rest from coming along. (Fails when a
+// link by an old path counts as lost there.)
+TEST(PlanFilesTest, AFolderThatIsCopiedWholeKeepsItsOldPaths)
+{
+	FileWorld_T world("Стара назва в теці");
+	world.WriteProject();
+	world.WriteAsset("/Project/Модель/Дах.gltf", MakeGltfText("Ящик.bin", "../Дерево.png"), 9u);
+	world.Open();
+	(void)world.Do(MakeCommand(AssetCommandKind_E::Move, { OfAsset(6u, "/Project/Модель/Текстури/Дуб.png") }));
+	const Files_D before = world.Capture();
+	const std::vector<FString> problems = world.GetProblems();
+	SAssetCommand copy =
+		MakeCommand(AssetCommandKind_E::Duplicate, { OfPath("/Project/Модель", "/Project/Нове/Модель") });
+	const AssetCommandPlan_D plan = world.Plan(copy);
+	EXPECT_EQ(plan.LeftBehind, std::vector<FString> { "/Project/Дерево.png" });
+	EXPECT_EQ(plan.WhyNotTogether, "");
+	copy.Options.bMoveTogether = true;
+	(void)world.Do(copy);
+	EXPECT_TRUE(world.Tree.Exists("/Project/Нове/Модель/Текстури/Дуб.png"));
+	EXPECT_TRUE(world.Tree.Exists("/Project/Нове/Дерево.png"));
+	EXPECT_EQ(world.GetProblems(), problems);
+	world.Undo();
+	EXPECT_EQ(DescribeDifference(before, world.Capture()), "");
 }
 
 // A primary asset of a copied folder gets the next name that is free in it: also of what is copied with it and keeps its name.
