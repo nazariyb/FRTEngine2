@@ -5,6 +5,7 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
 #include <span>
 #include <utility>
@@ -304,9 +305,12 @@ private:
 	[[nodiscard]] bool IsLeftToItsSteps (size_t Step);
 	// The Move that brought the file which the WriteFile or the CopyFile Step has written over; kNoStep: none.
 	[[nodiscard]] size_t FindMoveUnder (size_t Step) const;
-	// Where the file of the Move or the CopyFile Step is yet: its second name; else what the undo keeps of a file that is written
-	// after it has moved, unless its asset would have the one of its two files without the other. Empty: nowhere.
+	// Where the file of the Move or the CopyFile Step is yet: its second name, in this operation's folder or in one that it
+	// copies from; else what the undo keeps of a file that is written after it has moved, unless its asset would have the one of
+	// its two files without the other. Empty: nowhere.
 	[[nodiscard]] std::filesystem::path FindLastName (size_t Step) const;
+	// Of the Move Step, whose file is at neither place: the name that it has in the folder of an operation that this one undoes.
+	[[nodiscard]] std::filesystem::path FindLentName (size_t Step) const;
 	[[nodiscard]] std::filesystem::path FindKeptFile (const hash::SContentHash& Hash) const;
 	[[nodiscard]] std::filesystem::path WriteForQuestion (size_t Step) const;
 	[[nodiscard]] std::vector<Untrashed_D> FindUntrashed (const std::vector<bool>& Done) const;
@@ -347,6 +351,7 @@ private:
 	// What the undo keeps, by its bytes: it is numbered as the steps were given, and the writer may have put them in another
 	// order. Not read yet: none.
 	mutable std::optional<std::vector<std::pair<hash::SContentHash, std::filesystem::path>>> Kept;
+	mutable std::optional<std::map<size_t, std::filesystem::path>> Lent;   // FindLentName's, by step. Not looked for yet: none
 	std::vector<Seen_D> Providers;
 	TStringMapIgnoreCase<size_t> MovedBy;   // by a Move's ToPath: its step
 	std::filesystem::path UndoFolder;

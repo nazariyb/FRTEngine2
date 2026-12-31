@@ -2361,8 +2361,21 @@ FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool
 		return Hash.IsValid() && hashes.Compare(Path, Hash) == FileContent_E::Same;
 	};
 	const std::filesystem::path undoFolder = GetUndoFolder(Desc.OwnerRoot, Op.Id);
+	// Of an undo also the folder of the operation that it takes back: a file has its second name there before it moves again.
+	auto isLent = [&Op, &undoFolder, bLent = std::optional<bool>()] () mutable
+	{
+		if (!bLent.has_value())
+		{
+			bLent = std::ranges::any_of(Op.Steps, [&undoFolder] (const SAssetOpStep& Step)
+			{
+				return Step.Kind == EAssetOpStep::CopyFile && IsKeptFile(Step.Path)
+					&& HasSecondNames(undoFolder.parent_path() / Step.Path.ToPath().parent_path().filename());
+			});
+		}
+		return *bLent;
+	};
 	std::vector<std::pair<std::filesystem::path, std::filesystem::path>> back;   // at its old place, and its second name
-	for (size_t index = 0u; index < Op.Steps.size() && HasFolder(undoFolder); ++index)
+	for (size_t index = 0u; index < Op.Steps.size(); ++index)
 	{
 		const SAssetOpStep& step = Op.Steps[index];
 		std::filesystem::path path;
@@ -2370,7 +2383,7 @@ FString CAssetWriter::DescribeUndone (const SAssetOp& Op, const std::vector<bool
 		IVcsProvider* provider = nullptr;
 		const std::filesystem::path name = GetSecondNamePath(undoFolder, index);
 		if (step.Kind != EAssetOpStep::Move || !Resolve(step.Path, path, provider)
-			|| !Resolve(step.ToPath, to, provider) || Exists(to) || !Exists(name))
+			|| !Resolve(step.ToPath, to, provider) || Exists(to) || (!Exists(name) && (Exists(path) || !isLent())))
 		{
 			continue;
 		}

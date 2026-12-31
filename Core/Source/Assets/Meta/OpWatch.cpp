@@ -533,6 +533,7 @@ std::vector<size_t> OpWatch_T::FindMissing ()
 			MarkReplaced(*seen.Provider);
 		}
 	}
+	Lent.reset();   // others may be missing now
 	std::vector<size_t> missing;
 	for (size_t index = 0u; index < Steps.size(); ++index)
 	{
@@ -603,14 +604,67 @@ std::filesystem::path OpWatch_T::FindLastName (size_t Step) const
 	{
 		return name;
 	}
+	if (std::filesystem::path name = FindLentName(Step); !name.empty())
+	{
+		return name;
+	}
 	const size_t pair = Pairs[Step];
 	if (pair == kNoStep || Overwriters[Step] == kNoStep
 		|| (!StatFile(Steps[pair].To).has_value() && !StatFile(Steps[pair].From).has_value()
-			&& !StatFile(GetSecondName(pair)).has_value()))
+			&& !StatFile(GetSecondName(pair)).has_value() && FindLentName(pair).empty()))
 	{
 		return {};
 	}
 	return FindKeptFile(Steps[Overwriters[Step]].Step->PriorHash);
+}
+
+/**
+ * A file gets its second name only shortly before it moves. An undo copies from the folder of the operation that it takes back,
+ * which had moved the same files: that folder has a name of each. Which one is whose is told by the bytes, and each file goes to
+ * one step alone, or two assets with the same bytes would be one file from then on.
+ */
+std::filesystem::path OpWatch_T::FindLentName (size_t Step) const
+{
+	if (!Lent.has_value())
+	{
+		Lent.emplace();
+		std::vector<std::pair<hash::SContentHash, std::filesystem::path>> files;
+		std::vector<platform::SFileIdentity> seen;   // one file may have two names there
+		const std::vector<std::filesystem::path> folders = FindKeepers();
+		const std::optional<KeptNames_T> names =
+			folders.empty() ? std::nullopt : std::make_optional<KeptNames_T>(UndoFolder.parent_path());
+		for (const std::filesystem::path& folder : folders)
+		{
+			for (std::filesystem::path& file : names->FindOnlyCopies(folder))
+			{
+				const std::optional<platform::SFileIdentity> identity = platform::GetFileIdentity(file);
+				const std::optional<hash::SContentHash> hash = HashFileStable(file);
+				if (hash.has_value() && !(identity.has_value() && std::ranges::contains(seen, *identity)))
+				{
+					seen.push_back(identity.value_or(platform::SFileIdentity()));
+					files.emplace_back(*hash, std::move(file));
+				}
+			}
+		}
+		for (size_t index = 0u; index < Steps.size() && !files.empty(); ++index)
+		{
+			const SAssetOpStep& step = *Steps[index].Step;
+			if (step.Kind != EAssetOpStep::Move || !step.Hash.IsValid() || StatFile(Steps[index].From).has_value()
+				|| StatFile(Steps[index].To).has_value() || StatFile(GetSecondName(index)).has_value())
+			{
+				continue;
+			}
+			if (const auto found =
+				std::ranges::find(files, step.Hash, &std::pair<hash::SContentHash, std::filesystem::path>::first);
+				found != files.end())
+			{
+				Lent->emplace(index, std::move(found->second));
+				files.erase(found);
+			}
+		}
+	}
+	const auto lent = Lent->find(Step);
+	return lent != Lent->end() ? lent->second : std::filesystem::path();
 }
 
 std::filesystem::path OpWatch_T::FindKeptFile (const hash::SContentHash& Hash) const
@@ -1028,6 +1082,7 @@ void OpWatch_T::PutBackLost (Seen_D& Seen, uint64 BeganMs, bool bAtRest)
 	{
 		const uint64 stamp = Seen.Provider->Look().Stamp;
 		MarkReplaced(*Seen.Provider);
+		Lent.reset();
 		std::vector<size_t> lost;
 		for (size_t index = 0u; index < Steps.size(); ++index)
 		{
@@ -1694,7 +1749,7 @@ bool OpWatch_T::GiveBack (size_t Step)
 			if (step.Kind != EAssetOpStep::WriteFile)
 			{
 				WhyNotBack.AppendFormat(
-					". Its content is in Local/Assets/Undo/{}/{}", FString::FromPath(UndoFolder.filename()),
+					". Its content is in Local/Assets/Undo/{}/{}", FString::FromPath(name.parent_path().filename()),
 					FString::FromPath(name.filename()));
 			}
 		}

@@ -666,6 +666,54 @@ TEST_F(OpHandedOnTest_T, TheUndoFolderOfAnOperationThatEndedGoesWithTheEditor)
 	}
 }
 
+// ---- An undo ----
+
+// The undo gives a file its second name only shortly before it moves. The first operation's folder has one of every file.
+TEST_F(OpHandedOnTest_T, AnUndoFindsWhatIsGoneInTheFolderOfTheOperationThatItTakesBack)
+{
+	for (const Way_E way : { Way_E::Retry, Way_E::Abandon })
+	{
+		for (const uint32 step : { 1u, 2u, 3u, 5u })
+		{
+			SCOPED_TRACE(FString::Format("way {}, step {}", static_cast<int>(way), step).CStr());
+			SetBack();
+			const SAssetOp op = MakeRename();
+			const SAssetOp undo = RunAndInvert(op);
+			EndBefore(undo, step);
+			for (uint32 file = 0u; file < 16u; ++file)   // a longer undo has not come to most of its files
+			{
+				platform::RemoveFile(GetFolder(undo) / FString::Format("second-{}", file).ToPath());
+			}
+			Git.Clean();
+			EXPECT_TRUE(ReadAll(Git.Root).empty());
+			EXPECT_FALSE(Start());
+			EXPECT_TRUE(way == Way_E::Retry ? Retry() : Abandon()) << Error.CStr();
+			EXPECT_TRUE(Report.Gone.empty()) << Report.Gone.front().CStr();
+			if (way == Way_E::Retry)
+			{
+				EXPECT_EQ(CountAsBefore("Rock"), 2u * kAssets);
+			}
+			for (uint32 asset = 0u; asset < kAssets; ++asset)
+			{
+				const FStringView folder = Tree->Exists(GetFile("Rock", asset)) ? "Rock" : "RockX";
+				EXPECT_EQ(Tree->Read(GetFile(folder, asset)), GetPicture(asset));
+				EXPECT_TRUE(Tree->Read(GetMeta(folder, asset)).StartsWith(GetSettings(asset)))
+					<< Tree->Read(GetMeta(folder, asset)).CStr();
+			}
+			CloseEditor();
+			// An undo that has ended has brought the metas back as they were before the rename. One that was given up has not, and
+			// then they are in the first operation's folder alone.
+			EXPECT_EQ(platform::Stat(GetFolder(op)).has_value(), way == Way_E::Abandon);
+			EXPECT_FALSE(platform::Stat(GetFolder(undo)).has_value());
+			const std::vector<FString> texts = FindTexts();
+			for (uint32 asset = 0u; asset < kAssets; ++asset)
+			{
+				EXPECT_TRUE(std::ranges::contains(texts, GetSettings(asset)));
+			}
+		}
+	}
+}
+
 // ---- What a person reads of it ----
 
 #if FRT_WITH_DEV_TOOLS

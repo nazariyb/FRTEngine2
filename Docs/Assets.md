@@ -3540,7 +3540,8 @@ a crash the next start finishes the operation; each step can run twice without h
   `git clean` or a switch of branches, and finishing the operation would undo that. So the operation waits for a person:
   "Retry" and "Abandon" in the Asset problems panel, or `assets fix --retry` and `assets fix --abandon`. A moved or copied file
   that is gone may still have its second name in `Local/Assets/Undo/<operation>/` (below), and what the operation has written
-  is in the journal. No start and no later operation puts such a file back, since you may have deleted it yourself; "Retry"
+  is in the journal. An undo that was interrupted looks for such a file in the folder of the operation that it takes back as
+  well. No start and no later operation puts such a file back, since you may have deleted it yourself; "Retry"
   and "Abandon" both do, with the folder that it was in, unless git has it in a stash. A file that somebody else has put in
   its place stays.
   Whether a file is back at its old place may be seen only by its contents, and files are large. So a start compares them
