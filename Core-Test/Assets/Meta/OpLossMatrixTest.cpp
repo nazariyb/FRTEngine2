@@ -1,6 +1,13 @@
-// Every order of events around an operation of the asset writer that does not come to its end: which operation, where and how it is
+// Orders of events around an operation of the asset writer that does not come to its end: which operation, where and how it is
 // cut, what a command of git does to the files and when, what a person did meanwhile, and what comes after. No order may lose a
 // content, part an asset from its meta, leave a meta alone or say something untrue.
+//
+// Not every order there is. Left out are:
+//   - a second stop anywhere but at a few steps, and git at a look of a start or a Retry that began behind other steps;
+//   - git beside a verb, beside Abandon, or beside a Retry that goes on with a killed operation, and git more than once;
+//   - what a person saves when the operation was not killed, or before a pop or a switch back, and what he saves into a meta;
+//   - a start or a verb where the files come back only after another start has seen that they are gone;
+//   - a verb after anything but a kill, the scan of the assets behind the last start, `clean -x`, `stash -a`.
 //
 // Each order is a cell with a name of six words, "RenameFolder.kill7.stash-u.never.retry.nobody". Git is a model
 // (OpLossMatrixGit.h) that OpLossMatrixGitTest.cpp holds against the real one; the writer is the engine's own. What fails today is
@@ -61,6 +68,7 @@ enum class When_E : uint8
 {
 	Kill,          // the process is killed after a step, and git comes before the next one starts
 	KillInCopy,    // the same in the middle of a copy
+	KillUnnoted,   // the same when the file of the last step has gone or come, and the journal does not say so yet
 	End,           // git is at work, the process ends in order, and then git comes to its end
 	Patience,      // git is at work for longer than the writer waits, and comes to its end afterwards
 	LockLeft,      // git has done its work and crashed: its lock stays until a person deletes it
@@ -74,7 +82,8 @@ enum class When_E : uint8
 };
 
 constexpr FStringLiteral kWhenNames[] = {
-	"kill", "killcopy", "end", "patience", "lockleft", "beside", "seen", "late", "instart", "inretry", "retrykill"
+	"kill", "killcopy", "killunnoted", "end", "patience", "lockleft", "beside", "seen", "late", "instart", "inretry",
+	"retrykill"
 };
 
 
@@ -169,6 +178,13 @@ template <typename T, size_t Count>
 		"{}.{}{}{}.{}.{}.{}.{}", GetWord(kOperationNames, Cell.Operation), GetWord(kWhenNames, Cell.When), Cell.At,
 		Cell.Then != kNoThen ? FString::Format("-{}", Cell.Then) : FString(), GetWord(kGitNames, Cell.Git),
 		GetWord(kBackNames, Cell.Back), GetWord(kFollowNames, Cell.Follow), GetWord(kPersonNames, Cell.Person));
+}
+
+// Whether the process that ran the operation is killed, and git comes before anybody goes on.
+[[nodiscard]] bool IsKill (When_E When)
+{
+	return When == When_E::Kill || When == When_E::KillInCopy || When == When_E::KillUnnoted
+		|| When == When_E::RetryKilled;
 }
 
 [[nodiscard]] bool PutsAway (Git_E Git)
@@ -673,6 +689,16 @@ private:
 		Touch(Step);
 	}
 
+	// As a process leaves it that ends between a change of the disk and the note of it. Only then a copy gets its second name.
+	void ForgetLastNote (uint32 Step)
+	{
+		EXPECT_TRUE(COpJournal(Tree.GetWriter().GetJournalPath()).Note(Op.Id, Step - 1u, false));
+		if (Case->Steps[Step - 1u].Kind == EAssetOpStep::CopyFile)
+		{
+			platform::RemoveFile(Tree.GetUndoFolder(Op) / FString::Format("second-{}", Step - 1u).ToPath());
+		}
+	}
+
 	// Git is at work at a look, for longer than anybody waits, and has done nothing in the end.
 	void StopAtLook (uint32 Look)
 	{
@@ -794,8 +820,14 @@ private:
 		{
 			case When_E::Kill:
 			case When_E::KillInCopy:
+			case When_E::KillUnnoted:
 			case When_E::RetryKilled:
 			{
+				if (Cell.When == When_E::KillUnnoted && (Cell.At == 0u || !IsFileStep(Case->Steps[Cell.At - 1u])))
+				{
+					Out->bApplies = false;
+					return;
+				}
 				if (Cell.When == When_E::KillInCopy)
 				{
 					if (Cell.At >= count || Case->Steps[Cell.At].Kind != EAssetOpStep::CopyFile)
@@ -816,10 +848,16 @@ private:
 				{
 					return FString::Format(
 						"the process is killed after step {} of {}{}; done last: {}; next: {}", Cell.At, count,
-						Cell.When == When_E::KillInCopy ? ", in the middle of the next one" : "",
+						Cell.When == When_E::KillInCopy ? ", in the middle of the next one"
+							: Cell.When == When_E::KillUnnoted ? ", which the journal does not say yet"
+							: "",
 						DescribeStep(Cell.At - 1u), DescribeStep(Cell.At));
 				});
 				Tree.MakeWriter();
+				if (Cell.When == When_E::KillUnnoted)
+				{
+					ForgetLastNote(Cell.At);
+				}
 				if (!Save(false))
 				{
 					return;
@@ -877,7 +915,7 @@ private:
 				Tree.MakeWriter();
 				break;
 		}
-		if (Cell.When != When_E::Kill && Cell.When != When_E::KillInCopy && Cell.When != When_E::RetryKilled && !bFired)
+		if (!IsKill(Cell.When) && !bFired)
 		{
 			Out->bApplies = false;
 			return;
@@ -1962,7 +2000,7 @@ private:
 			const bool bUnseen = Cell.When == When_E::End || Cell.When == When_E::Patience
 				|| Cell.When == When_E::LockLeft || Cell.When == When_E::Seen;
 			if ((Cell.Git == Git_E::Clean && bUnseen)
-				|| (Cell.Git == Git_E::None && Cell.When != When_E::Kill && Cell.When != When_E::KillInCopy
+				|| (Cell.Git == Git_E::None && (!IsKill(Cell.When) || Cell.When == When_E::RetryKilled)
 					&& Cell.When != When_E::End && Cell.When != When_E::Patience))
 			{
 				continue;   // `clean` leaves nothing to see, and with no git at all there is no moment for it
@@ -2001,6 +2039,11 @@ private:
 			if (step < count && one.Steps[step].Kind == EAssetOpStep::CopyFile)
 			{
 				cell.When = When_E::KillInCopy;
+				addFollows(cell, true);
+			}
+			if (step > 0u && IsFileStep(one.Steps[step - 1u]))
+			{
+				cell.When = When_E::KillUnnoted;
 				addFollows(cell, true);
 			}
 			cell.When = When_E::Kill;
