@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "CoreTypes.h"
+#include "ButtonLines.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Containers/String.h"
 
@@ -134,6 +135,7 @@ private:
 		uint32 Group = 0u;
 		int32 Entry = -1;        // -1: the group's header
 		bool bOutcome = false;   // the line under Entry's: what became of its fix
+		uint32 Buttons = 0u;     // not 0: the first, second... line of buttons under that of Entry or of the header
 	};
 
 
@@ -165,11 +167,25 @@ private:
 	void Rebuild ();
 	[[nodiscard]] bool IsOpen (const assets::SProblemGroup& Group) const;
 	void RebuildRows ();
+	// A row for each line of buttons under the last row, whose id is Id; Kept gets how many they are.
+	void AddButtonRows (const FString& Id, std::map<FString, uint32>& Kept);
+	// The line Id was found to need Count lines of buttons under it: the rows are made anew where they have another number.
+	void SetButtonRows (const FString& Id, uint32 Count);
 	void DrawFilters (const EditorContext_H& Context);
 	void DrawButtons (const EditorContext_H& Context);
 	void DrawTools (const EditorContext_H& Context);
 	void DrawRows (const EditorContext_H& Context);
 	void DrawHeader (const EditorContext_H& Context, const assets::SProblemGroup& Group);
+	// Where the buttons of a line go: of a header the choice of the tool, of an entry its fix-its and then "Go to".
+	[[nodiscard]] ButtonLines_D PlaceHeaderButtons (const EditorContext_H& Context, const assets::SProblemGroup& Group);
+	[[nodiscard]] ButtonLines_D PlaceEntryButtons (const EditorContext_H& Context, uint32 Index);
+	// Those of them that stand on Line (ButtonLines_D::Lines), behind the last item.
+	void DrawHeaderButtons (
+		const EditorContext_H& Context,
+		const assets::SProblemGroup& Group,
+		const ButtonLines_D& Placed,
+		uint32 Line);
+	void DrawEntryButtons (const EditorContext_H& Context, uint32 Index, const ButtonLines_D& Placed, uint32 Line);
 	void DrawEntry (const EditorContext_H& Context, uint32 Index);
 	void DrawOutcome (const assets::ProblemFix_D& Fix);
 	void DrawFixIt (const EditorContext_H& Context, uint32 Index, const assets::SProblemFixIt& Fix);
@@ -192,6 +208,7 @@ private:
 	std::vector<std::optional<std::vector<assets::SProblemFixIt>>> FixIts;   // per entry and line, asked when first drawn
 	std::vector<assets::SProblemGroup> Groups;
 	std::vector<SRow> Rows;
+	std::map<FString, uint32> ButtonRows;   // of a header or an entry in Rows, by its id: its lines of buttons, where it has any
 	std::vector<FString> Types;
 	std::vector<assets::ToolLine_D> Tools;
 	std::map<FString, bool> Opened;   // whether the user opened or closed a group, by asset or cause; any other is as at first
