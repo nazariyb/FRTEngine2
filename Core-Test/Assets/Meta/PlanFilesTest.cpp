@@ -582,6 +582,35 @@ TEST(PlanFilesTest, ALinkInOtherLettersLeadsToTheSameFile)
 	}
 }
 
+// What a model finds in place of an image that stays behind may come there by the same command: it is named as one that lay there
+// before. (Fails when only what is there now is looked at: the model has a stranger's image, and nobody says so.)
+TEST(PlanFilesTest, AFileThatComesInThePlaceOfOneLeftBehindIsNamed)
+{
+	FileWorld_T world("Чужа кора");
+	world.WriteProject();
+	world.WriteAsset("/Project/Чуже/Кора.png", MakePngText(40u), 7u);
+	world.WriteAsset("/Project/Нове/Текстури/Кора.png", MakePngText(50u), 8u);
+	world.Open();
+	const FString own = "/Project/Модель/Текстури/Кора.png";
+	const std::map<FString, FString> coming = { { own, "/Project/Інше/Текстури/Кора.png" } };
+	for (const AssetCommandKind_E kind : { AssetCommandKind_E::Move, AssetCommandKind_E::Duplicate })
+	{
+		SCOPED_TRACE(kind == AssetCommandKind_E::Move ? "move" : "copy");
+		const AssetCommandPlan_D plan = world.Plan(MakeCommand(
+			kind, { OfAsset(5u, "/Project/Інше/Ящик.gltf"), OfAsset(7u, "/Project/Інше/Текстури/Кора.png") }));
+		EXPECT_EQ(plan.LeftBehind, std::vector<FString> { own });
+		EXPECT_EQ(plan.Instead, coming);
+		EXPECT_EQ(DescribeInstead(plan, own), "uses the 'Кора.png' that goes there too");
+		const AssetCommandPlan_D there = world.Plan(MakeCommand(kind, { OfAsset(5u, "/Project/Нове/Ящик.gltf") }));
+		EXPECT_EQ(DescribeInstead(there, own), "uses the 'Кора.png' that is there already");
+	}
+	// What lies there leaves with the same command, and nothing comes.
+	const AssetCommandPlan_D gone = world.Plan(MakeCommand(
+		AssetCommandKind_E::Move, { OfAsset(5u, "/Project/Нове/Ящик.gltf"), OfAsset(8u, "/Project/Дуб.png") }));
+	EXPECT_EQ(gone.LeftBehind, std::vector<FString> { own });
+	EXPECT_EQ(gone.Instead, (std::map<FString, FString> {}));
+}
+
 // Where one of those that would come along lies already, or below it, "together" would build that folder into itself: it is
 // refused, and names the file. (Fails when only the folder that holds all of them is no target.)
 TEST(PlanFilesTest, NothingComesAlongIntoTheFolderWhereItsPartnerLies)

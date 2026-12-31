@@ -1505,11 +1505,24 @@ public:
 		return there.has_value() ? std::move(there) : std::optional(std::move(place));
 	}
 
-	// Path stays behind, and Place is where it is looked for then: a file that is there already is used in its place.
-	void LeaveBehind (const FString& Path, const std::optional<FString>& Place)
+	// Path stays behind, and Place is where it is looked for then: a file that is there already, or that comes there by the same
+	// command (Coming), is used in its place. Leaving, by old path: those that go away.
+	void LeaveBehind (
+		const FString& Path,
+		const std::optional<FString>& Place,
+		const std::unordered_map<FString, FString>& Coming,
+		const std::unordered_map<FString, FString>& Leaving)
 	{
 		Out.LeftBehind.push_back(Path);
-		if (std::optional<FString> there = Place.has_value() ? FindFile(*Place) : std::nullopt; there.has_value())
+		if (!Place.has_value())
+		{
+			return;
+		}
+		if (const auto comes = Coming.find(Place->FoldCase()); comes != Coming.end())
+		{
+			Out.Instead.emplace(Path, comes->second);
+		}
+		else if (std::optional<FString> there = FindFile(*Place); there.has_value() && !Leaving.contains(*there))
 		{
 			Out.Instead.emplace(Path, std::move(*there));
 		}
@@ -2442,6 +2455,11 @@ private:
 
 	void FindUses ()
 	{
+		std::unordered_map<FString, FString> coming;   // by the folded path
+		for (const auto& [from, to] : Moves)
+		{
+			coming.emplace(to.FoldCase(), to);
+		}
 		for (const Moved_D& moved : Files)
 		{
 			ForEachLink(
@@ -2455,8 +2473,7 @@ private:
 				else if (!bUser && !Moves.contains(Other) && !IsStillFound(moved.From, Other, Wanted)
 					&& FindFile(Other))
 				{
-					const std::optional<FString> place = FindPlace(moved.From, moved.To, Wanted);
-					LeaveBehind(Other, place.has_value() && !Moves.contains(*place) ? place : std::nullopt);
+					LeaveBehind(Other, FindPlace(moved.From, moved.To, Wanted), coming, Moves);
 				}
 			});
 		}
@@ -4002,9 +4019,11 @@ private:
 	void FindLeftBehind ()
 	{
 		Copied_D copied;
+		std::unordered_map<FString, FString> coming;   // by the folded path
 		for (const Copy_D& copy : Copies)
 		{
 			copied.Files.emplace(copy.From, copy.To);
+			coming.emplace(copy.To.FoldCase(), copy.To);
 			if (!copy.Folder.IsEmpty())
 			{
 				copied.Folders.emplace(copy.Folder, copy.NewFolder);
@@ -4017,7 +4036,7 @@ private:
 				const std::optional<FString> place = FindPlace(copy.From, copy.To, Wanted);
 				if (!bUser && FindFile(Other) && !IsServed(place, Other, Wanted, copied))
 				{
-					LeaveBehind(Other, place);
+					LeaveBehind(Other, place, coming, {});
 				}
 			});
 		}
@@ -5014,10 +5033,15 @@ std::vector<FString> DescribeLedgerLeads (std::span<const AssetUse_D> Uses)
 FString DescribeInstead (const AssetCommandPlan_D& Plan, const FString& Path)
 {
 	const auto there = Plan.Instead.find(Path);
-	return there != Plan.Instead.end()
-		? FString::Format(
-			"uses the '{}' that is there already", unicode::ToDisplayText(GetMountPathLeaf(there->second)))
-		: FString();
+	if (there == Plan.Instead.end())
+	{
+		return {};
+	}
+	const bool bComes = std::ranges::any_of(
+		Plan.Op.Steps, [&there] (const SAssetOpStep& Step) { return Step.ToPath == there->second; });
+	return FString::Format(
+		"uses the '{}' that {}", unicode::ToDisplayText(GetMountPathLeaf(there->second)),
+		bComes ? "goes there too" : "is there already");
 }
 
 // What the lifecycle's actions would write, for somebody who asks first: the runner gives each group of them an operation of

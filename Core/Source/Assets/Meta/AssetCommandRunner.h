@@ -126,7 +126,8 @@ struct AssetCommandPlan_D
 	std::vector<SDiagnostic> Refusals;   // not empty: it cannot be done, and Submit refuses with them
 	std::vector<AssetUse_D> Uses;        // who uses what the command touches
 	std::vector<FString> LeftBehind;     // mount paths: used by path by what moves or is copied, and not coming along
-	// Those of LeftBehind whose name another file has where it is looked for then, with that file's mount path: it is used.
+	// Those of LeftBehind whose name another file has where it is looked for then, with that file's mount path: it is used. It is
+	// there already, or goes there by the same command.
 	std::map<FString, FString> Instead;
 	std::vector<FString> GoAlong;          // where something breaks by that: what bMoveTogether would take along
 	FString WhyNotTogether;                // where something breaks by that: bMoveTogether would be refused, and why
@@ -145,7 +146,8 @@ struct AssetCommandPlan_D
 // What the Notes of a deletion say of the uses that find another asset then (AssetUse_D::LeadsTo): a sentence for each asset.
 [[nodiscard]] FRT_CORE_API std::vector<FString> DescribeLedgerLeads (std::span<const AssetUse_D> Uses);
 
-// "uses the 'Rock.png' that is there already", of what is copied or moved without Path, one of LeftBehind; empty: no file is.
+// "uses the 'Rock.png' that is there already", or "that goes there too", of what is copied or moved without Path, one of
+// LeftBehind; empty: no file is.
 [[nodiscard]] FRT_CORE_API FString DescribeInstead (const AssetCommandPlan_D& Plan, const FString& Path);
 
 
