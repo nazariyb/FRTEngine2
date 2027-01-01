@@ -1588,7 +1588,12 @@ std::vector<WatchedStep_D> CAssetWriter::ListWatched (const SAssetOp& Op) const
  * A command of the VCS that takes the original leaves the temporary file alone, whose name every project's .gitignore has: it is
  * the last one of the file then. Behind a stash it is not, and comes back with that.
  */
-FString CAssetWriter::TakeWholeCopy (OpWatch_T& Watch, const SAssetOp& Op, size_t Step, bool& bOutPlaced) const
+FString CAssetWriter::TakeWholeCopy (
+	OpWatch_T& Watch,
+	const SAssetOp& Op,
+	size_t Step,
+	bool& bOutPlaced,
+	bool bMayPlace) const
 {
 	const SAssetOpStep& step = Op.Steps[Step];
 	std::filesystem::path to;
@@ -1631,7 +1636,7 @@ FString CAssetWriter::TakeWholeCopy (OpWatch_T& Watch, const SAssetOp& Op, size_
 		return "this process ends";
 	}
 	FString error;
-	if (!ExistsInAnySpelling(to, IsCaseSensitive(step.ToPath)))
+	if (bMayPlace && !ExistsInAnySpelling(to, IsCaseSensitive(step.ToPath)))
 	{
 		// There it is a file that the next command may take, and under this name none did.
 		Watch.NameBeforeItsPlace(Step, temp);
@@ -1690,6 +1695,33 @@ FString CAssetWriter::TakeWholeCopies (OpWatch_T& Watch, const SAssetOp& Op, std
 		{
 			platform::RemoveFile(GetCopyTempPath(to, Op.Id, step));   // at once: the original was there a moment ago
 		}
+	}
+	return {};
+}
+
+FString CAssetWriter::KeepWholeCopies (const SAssetOp& Op) const
+{
+	std::optional<OpWatch_T> watch;
+	for (size_t step = 0u; step < Op.Steps.size(); ++step)
+	{
+		std::filesystem::path to;
+		IVcsProvider* provider = nullptr;
+		if (Op.Steps[step].Kind != EAssetOpStep::CopyFile || !Resolve(Op.Steps[step].ToPath, to, provider)
+			|| !Exists(GetCopyTempPath(to, Op.Id, step)))
+		{
+			continue;
+		}
+		if (!watch.has_value())
+		{
+			watch.emplace(
+				ListWatched(Op), GetUndoFolder(Desc.OwnerRoot, Op.Id), std::filesystem::path(), Desc.bEndsWaits);
+		}
+		bool bPlaced = false;
+		if (FString why = TakeWholeCopy(*watch, Op, step, bPlaced, false); !why.IsEmpty())
+		{
+			return why;
+		}
+		platform::RemoveFile(GetCopyTempPath(to, Op.Id, step));
 	}
 	return {};
 }
@@ -2562,6 +2594,12 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 	// start run it: then it is one that stopped, for a person to finish or to abandon.
 	const auto giveUp = [this, &plan, &OutReport]
 	{
+		if (FString left = KeepWholeCopies(plan.Entry.Op); !left.IsEmpty())
+		{
+			OutReport.bLeftUnfinished = true;   // the journal knows where the file is, and nobody else would
+			OutReport.WhyUnfinished = std::move(left);
+			return;
+		}
 		NoteOfGivenUp(plan.Entry.Op, OutReport);
 		FString why;
 		SOpJournalContents left;

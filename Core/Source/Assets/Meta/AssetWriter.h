@@ -386,7 +386,13 @@ private:
 	// Of the copy Step: where its temporary file has all that was to be copied and nobody else has it, neither the original nor
 	// the VCS, it becomes the copy (bOutPlaced). Where the place is not free it goes to the undo folder, like any other file that
 	// is nowhere else. Not empty: it stays where it is, and why. Before anything writes into it or deletes it.
-	[[nodiscard]] FString TakeWholeCopy (OpWatch_T& Watch, const SAssetOp& Op, size_t Step, bool& bOutPlaced) const;
+	// bMayPlace: false for an op that leaves the tree as it was.
+	[[nodiscard]] FString TakeWholeCopy (
+		OpWatch_T& Watch,
+		const SAssetOp& Op,
+		size_t Step,
+		bool& bOutPlaced,
+		bool bMayPlace = true) const;
 	// The same of each copy of a logged op, before the first step of whoever goes on with it or gives it up. A copy that got its
 	// place is done from then on. bLast: nobody goes on with the op, and the temporary files that nobody needs go.
 	[[nodiscard]] FString TakeWholeCopies (
@@ -394,6 +400,8 @@ private:
 		const SAssetOp& Op,
 		std::vector<bool>& InOutDone,
 		bool bLast = false);
+	// The same of an op that ends with nothing done: no copy gets its place, and no temporary file is left.
+	[[nodiscard]] FString KeepWholeCopies (const SAssetOp& Op) const;
 	[[nodiscard]] bool KeepWholeCopy (
 		const SAssetOp& Op,
 		size_t Step,

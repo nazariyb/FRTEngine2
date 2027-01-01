@@ -3593,6 +3593,8 @@ a crash the next start finishes the operation; each step can run twice without h
   now, that one stays, and the copy is kept in that folder and named, like every file that is nowhere else (below). While the
   original is there as it was, or a stash has it, "Retry" copies it anew and "Abandon" deletes the copy, as both do with one
   that is not whole. "Abandon" looks once more for that when no command is at work any longer.
+  An operation that gives up before its first file, since another program holds what it was to replace, keeps such a copy in
+  the same way.
 - **What a step expects.** A write or a copy says what its target holds (nothing, or bytes of a hash), a move or a
   deletion which bytes the file has. What is different is left as it is. When that shows before the first write, the
   whole operation is planned again. At the very moment when a file is replaced it still has to be the one whose

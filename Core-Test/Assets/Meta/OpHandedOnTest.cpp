@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -14,6 +15,7 @@
 #include <set>
 #include <span>
 #include <system_error>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -1077,6 +1079,85 @@ TEST_F(OpHandedOnTest_T, TheLastCopyOfAFileOutlivesACommandBesideWhoeverEndsIt)
 				}
 				EXPECT_GE(came, way == Way_E::Start && bGone ? 1u : 2u) << "such a start only asks a person";
 			}
+		}
+	}
+}
+
+// The file that it was to replace is held by another program for too long, and its source goes meanwhile. Nobody goes on with an
+// operation that has done nothing, so nobody would ever look at its temporary file again.
+TEST_F(OpHandedOnTest_T, WhoGivesUpBeforeTheFirstFileKeepsTheLastCopyOfIt)
+{
+	const std::filesystem::path outside = Tree->Tree.Root / "Зовні.png";
+	const FString place = GetFile("Rock", 0u);
+	for (const auto& [bGoes, bRefuses] : { std::pair(false, false), std::pair(true, false), std::pair(true, true) })
+	{
+		SCOPED_TRACE(FString::Format("{}, {}", bGoes, bRefuses).CStr());
+		SetBack();
+		ASSERT_TRUE(platform::WriteFileText(outside, "привезена"));
+		const SAssetOp op = MakeOp({ CopyStep(FString::FromPath(outside), place, "привезена", GetPicture(0u).View()) });
+		FString why;
+		ASSERT_TRUE(KeepForUndo(op, Tree->Mounts, GetFolder(op), why)) << why.CStr();
+		std::ifstream holder;
+		std::atomic<bool> bDone = false;
+		std::thread takes;
+		Git.Command = [&]
+		{
+			if (bRefuses)
+			{
+				EXPECT_TRUE(platform::RemoveTree(GetFolder(op)));
+				EXPECT_TRUE(platform::WriteFileText(GetFolder(op), "на місці теки"));
+			}
+			holder.open(Tree->Abs(place), std::ios::binary);
+			takes = std::thread([&]
+			{
+				const std::filesystem::path temp = GetCopyTempPath(Tree->Abs(place), op.Id, 0u);
+				while (!bDone && Repository_T::ReadText(temp) != "привезена")
+				{
+					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				}
+				if (bGoes)
+				{
+					(void)platform::RemoveFile(outside);
+				}
+			});
+		};
+		Git.LooksBefore = 1u;
+		const SAssetCommandResult result = RunAssetOp(*Tree->Writer, op);
+		bDone = true;
+		ASSERT_TRUE(takes.joinable());
+		takes.join();
+		holder.close();
+		EXPECT_FALSE(result.IsOk());
+		EXPECT_EQ(Tree->Read(place), GetPicture(0u));
+		if (bRefuses)
+		{
+			// Then the operation waits with it, as one that has begun.
+			EXPECT_TRUE(HasTemporary());
+			EXPECT_TRUE(Tree->Writer->GetUnfinished().has_value());
+			EXPECT_TRUE(result.Report.WhyUnfinished.Contains("may be all that is left of"))
+				<< result.Report.WhyUnfinished.CStr();
+			EXPECT_TRUE(platform::RemoveFile(GetFolder(op)));
+			EXPECT_TRUE(Retry()) << Error.CStr();
+			EXPECT_FALSE(HasTemporary());
+			EXPECT_EQ(Tree->Read(place), "привезена");
+			continue;
+		}
+		EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
+		EXPECT_FALSE(HasTemporary());
+		CloseEditor();
+		ASSERT_EQ(result.Report.Kept.size(), bGoes ? 1u : 0u);
+		if (bGoes)
+		{
+			const KeptFile_D& kept = result.Report.Kept.front();
+			EXPECT_EQ(kept.Path, place);
+			EXPECT_EQ(Repository_T::ReadText(Tree->Tree.ProjectDir() / kept.File.ToPath()), "привезена");
+			EXPECT_TRUE(std::ranges::any_of(
+				result.Problems, [&] (const SDiagnostic& Problem) { return Problem.Message.Contains(kept.File); }))
+				<< "it is said where it is";
+		}
+		else
+		{
+			EXPECT_FALSE(platform::Stat(GetFolder(op)).has_value());
 		}
 	}
 }
