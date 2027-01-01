@@ -37,13 +37,21 @@ struct WorkFile_T
 };
 
 
-// What git sees of a folder: neither its own files nor those below Local, which the repository ignores.
+// What git sees of a folder: neither its own files nor those below Local, which the repository ignores. Those that it ignores by
+// their name are here (IsIgnored).
 struct WorkTree_T
 {
 	std::map<FString, WorkFile_T> Files;
 	std::set<FString> Folders;
 };
 
+
+// What the repository's .gitignore names beside Local: the files that the engine writes a copy into, ".*.tmp".
+[[nodiscard]] inline bool IsIgnored (const FString& Name)
+{
+	const FStringView file = Name.View().Contains('/') ? Name.View().SplitLast('/').Right : Name.View();
+	return file.StartsWith('.') && file.EndsWith(".tmp");
+}
 
 [[nodiscard]] inline FString ReadText (const std::filesystem::path& Path)
 {
@@ -149,6 +157,7 @@ public:
 	{
 		// Which file has which text, once for a command.
 		Work = ReadWorkTree(Root);
+		std::erase_if(Work.Files, [] (const auto& File) { return IsIgnored(File.first); });
 		switch (Command)
 		{
 			case GitCommand_E::Clean: return Clean();

@@ -604,9 +604,10 @@ void CAssetWriter::SetStopAfterStepForTest (uint32 Steps, TUniqueFunction<void()
 	OnStopForTest = std::move(OnStop);
 }
 
-void CAssetWriter::SetStopInCopyForTest (uint32 Step, TUniqueFunction<void()> OnStop)
+void CAssetWriter::SetStopInCopyForTest (uint32 Step, TUniqueFunction<void()> OnStop, bool bWhole)
 {
 	StopInCopy = Step;
+	bStopsWhole = bWhole;
 	OnStopForTest = std::move(OnStop);
 }
 
@@ -1262,7 +1263,8 @@ SVcsResult CAssetWriter::Execute (SPlan& Plan, bool bReplay, SAssetWriteReport& 
 			}
 		}
 	};
-	FString why = bReplay && !Plan.bLooked ? watch.PutBackOfEarlierRun(Plan.Done) : FString();
+	FString why = bReplay ? TakeWholeCopies(watch, Plan.Entry.Op, Plan.Done) : FString();
+	why = bReplay && why.IsEmpty() && !Plan.bLooked ? watch.PutBackOfEarlierRun(Plan.Done) : std::move(why);
 	if (bReplay && why.IsEmpty() && watch.GetPutAway().empty())
 	{
 		why = watch.PutBackUntrashed(Plan.Done, false);
@@ -1573,18 +1575,168 @@ std::vector<WatchedStep_D> CAssetWriter::ListWatched (const SAssetOp& Op) const
 			: step.Kind == EAssetOpStep::CopyFile ? Resolve(step.ToPath, one.To, one.Provider)
 			: false;
 		one.Provider = bResolved ? one.Provider : nullptr;
+		if (FString key; step.Kind == EAssetOpStep::CopyFile && !ResolveCopySource(step, one.From, key))
+		{
+			one.From.clear();
+		}
 		watched.push_back(std::move(one));
 	}
 	return watched;
 }
 
+/**
+ * A command of the VCS that takes the original leaves the temporary file alone, whose name every project's .gitignore has: it is
+ * the last one of the file then. Behind a stash it is not, and comes back with that.
+ */
+FString CAssetWriter::TakeWholeCopy (
+	OpWatch_T& Watch,
+	const SAssetOp& Op,
+	size_t Step,
+	bool& bOutPlaced,
+	bool bMayPlace) const
+{
+	const SAssetOpStep& step = Op.Steps[Step];
+	std::filesystem::path to;
+	IVcsProvider* provider = nullptr;
+	if (step.Kind != EAssetOpStep::CopyFile || !Resolve(step.ToPath, to, provider))
+	{
+		return {};
+	}
+	const std::filesystem::path temp = GetCopyTempPath(to, Op.Id, Step);
+	if (!Exists(temp))
+	{
+		return {};
+	}
+	const std::optional<hash::SContentHash> copied = HashFileStable(temp);
+	std::filesystem::path from;
+	FString source;
+	const bool bHasSource = ResolveCopySource(step, from, source);
+	if ((copied.has_value() && *copied != step.Hash) || HashFileStable(to) == step.Hash
+		|| (bHasSource && HashFileStable(from) == step.Hash))
+	{
+		return {};   // half of it, or not the only one
+	}
+	const auto explain = [&] (FStringView Why)
+	{
+		return FString::Format(
+			"'{}' may be all that is left of {}, and cannot be kept: {}", ToDisplayText(FString::FromPath(temp)),
+			DescribeSource(step), ToDisplayText(Why));
+	};
+	if (!copied.has_value())
+	{
+		return explain(DescribeUnreadable(temp));
+	}
+	if (IVcsProvider* const known = bHasSource && !IsKeptFile(step.Path) ? FindProvider(source) : nullptr;
+		known != nullptr && Watch.IsPutAway(*known, from, temp))
+	{
+		return {};
+	}
+	if (Watch.WasCutShort())
+	{
+		return "this process ends";
+	}
+	FString error;
+	if (bMayPlace && !ExistsInAnySpelling(to, IsCaseSensitive(step.ToPath)))
+	{
+		// There it is a file that the next command may take, and under this name none did.
+		Watch.NameBeforeItsPlace(Step, temp);
+		bOutPlaced = platform::MoveFileNoReplace(temp, to, &error);
+	}
+	return bOutPlaced || KeepWholeCopy(Op, Step, temp, &error) ? FString() : explain(error);
+}
+
+// Under the second name of the copy, where the step that goes on with it finds it, and whoever ends the op tells of it.
+bool CAssetWriter::KeepWholeCopy (
+	const SAssetOp& Op,
+	size_t Step,
+	const std::filesystem::path& Copy,
+	FString* OutError) const
+{
+	const std::filesystem::path folder = GetUndoFolder(Desc.OwnerRoot, Op.Id);
+	const std::filesystem::path second = GetSecondNamePath(folder, Step);
+	std::filesystem::path name = second;
+	for (uint32 number = 1u; Exists(name); ++number)
+	{
+		if (HashFileStable(name) == Op.Steps[Step].Hash)
+		{
+			return platform::RemoveFile(Copy, OutError);
+		}
+		name = second;
+		name += FString::Format(".{}", number).ToPath();
+	}
+	if (!platform::MakeFolder(folder, OutError))
+	{
+		return false;
+	}
+	// The project's folders may be on several volumes.
+	return platform::MoveFileNoReplace(Copy, name, OutError)
+		|| (platform::LinkOrCopyFile(Copy, name, OutError) && platform::RemoveFile(Copy, OutError));
+}
+
+FString CAssetWriter::TakeWholeCopies (OpWatch_T& Watch, const SAssetOp& Op, std::vector<bool>& InOutDone, bool bLast)
+{
+	for (size_t step = 0u; step < Op.Steps.size(); ++step)
+	{
+		bool bPlaced = false;
+		if (FString why = TakeWholeCopy(Watch, Op, step, bPlaced); !why.IsEmpty())
+		{
+			return why;
+		}
+		if (bPlaced)
+		{
+			InOutDone.resize(Op.Steps.size(), false);
+			InOutDone[step] = true;
+			(void)Journal.Note(Op.Id, step, true);   // without it a later start only knows less of the op
+		}
+		std::filesystem::path to;
+		if (IVcsProvider* provider = nullptr;
+			bLast && !bPlaced && Op.Steps[step].Kind == EAssetOpStep::CopyFile
+			&& Resolve(Op.Steps[step].ToPath, to, provider))
+		{
+			platform::RemoveFile(GetCopyTempPath(to, Op.Id, step));   // at once: the original was there a moment ago
+		}
+	}
+	return {};
+}
+
+FString CAssetWriter::KeepWholeCopies (const SAssetOp& Op) const
+{
+	std::optional<OpWatch_T> watch;
+	for (size_t step = 0u; step < Op.Steps.size(); ++step)
+	{
+		std::filesystem::path to;
+		IVcsProvider* provider = nullptr;
+		if (Op.Steps[step].Kind != EAssetOpStep::CopyFile || !Resolve(Op.Steps[step].ToPath, to, provider)
+			|| !Exists(GetCopyTempPath(to, Op.Id, step)))
+		{
+			continue;
+		}
+		if (!watch.has_value())
+		{
+			watch.emplace(
+				ListWatched(Op), GetUndoFolder(Desc.OwnerRoot, Op.Id), std::filesystem::path(), Desc.bEndsWaits);
+		}
+		bool bPlaced = false;
+		if (FString why = TakeWholeCopy(*watch, Op, step, bPlaced, false); !why.IsEmpty())
+		{
+			return why;
+		}
+		platform::RemoveFile(GetCopyTempPath(to, Op.Id, step));
+	}
+	return {};
+}
+
 // Not empty: why the op in the journal cannot end yet.
-FString CAssetWriter::PutBackAtEnd (const SOpJournalContents& Contents, SAssetWriteReport& OutReport) const
+FString CAssetWriter::PutBackAtEnd (SOpJournalContents& Contents, SAssetWriteReport& OutReport)
 {
 	const SAssetOp& op = Contents.Unfinished->Op;
 	OpWatch_T watch(ListWatched(op), GetUndoFolder(Desc.OwnerRoot, op.Id), Journal.GetPath(), Desc.bEndsWaits);
+	// First of all, or the meta of such a copy would be taken for one without its asset.
+	FString why = TakeWholeCopies(watch, op, Contents.Done);
 	// What was looked for was all there or with the VCS, and what is missing since somebody has taken away.
-	FString why = watch.PutBackAtEnd(Contents.Done, Contents.bLooked);
+	why = why.IsEmpty() ? watch.PutBackAtEnd(Contents.Done, Contents.bLooked) : std::move(why);
+	// That may have waited for a command, which has taken an original since.
+	why = why.IsEmpty() ? TakeWholeCopies(watch, op, Contents.Done, true) : std::move(why);
 	why = why.IsEmpty() ? watch.PutBackUntrashed(Contents.Done, true) : std::move(why);
 	if (why.IsEmpty())
 	{
@@ -1630,7 +1782,8 @@ bool CAssetWriter::NoteWhatIsLeft (
 			if (!file.bThere)
 			{
 				OutReport.Kept.push_back({
-					file.Path, FString::FromPath(file.File.lexically_relative(Desc.OwnerRoot), EPathStyle::Generic)
+					file.Path, FString::FromPath(file.File.lexically_relative(Desc.OwnerRoot), EPathStyle::Generic),
+					file.bNewer, file.bCopied
 				});
 			}
 		}
@@ -2094,6 +2247,18 @@ SVcsResult CAssetWriter::ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, S
 			FString::Format("cannot copy to '{}': {}", ToDisplayText(step.ToPath), DescribeUnreadable(planned.To)));
 	};
 
+	// Of an earlier run or of the try before this one: a command may have taken the original since the first look.
+	bool bPlaced = false;
+	if (FString why = TakeWholeCopy(*Plan.Watch, Plan.Entry.Op, Index, bPlaced); !why.IsEmpty())
+	{
+		return Failure(std::move(why));
+	}
+	if (bPlaced)
+	{
+		SetRanIfThere(Plan, Index, true, planned.To, Report);
+		return {};
+	}
+
 	if (bReplay)
 	{
 		const FileContent_E held = Plan.Hashes.Compare(planned.To, step.Hash);
@@ -2148,7 +2313,7 @@ SVcsResult CAssetWriter::ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, S
 		if (Index == StopInCopy)
 		{
 			std::vector<uint8> bytes = platform::ReadFileBytes(planned.From).value_or(std::vector<uint8>());
-			bytes.resize(bytes.size() / 2u);
+			bytes.resize(bStopsWhole ? bytes.size() : bytes.size() / 2u);
 			platform::WriteFileBytes(temp, bytes);
 			return StopForTest(Report);
 		}
@@ -2180,6 +2345,15 @@ SVcsResult CAssetWriter::ExecuteCopy (SPlan& Plan, size_t Index, bool bReplay, S
 				return Failure(FString::Format(
 					"cannot copy {} to '{}': {}", DescribeSource(step), ToDisplayText(step.ToPath),
 					ToDisplayText(error)));
+		}
+		if (FString why = TakeWholeCopy(*Plan.Watch, Plan.Entry.Op, Index, bPlaced); !why.IsEmpty())
+		{
+			return Failure(std::move(why));
+		}
+		if (bPlaced)
+		{
+			SetRanIfThere(Plan, Index, true, planned.To, Report);
+			return {};
 		}
 	}
 	platform::RemoveFile(temp);
@@ -2420,6 +2594,12 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 	// start run it: then it is one that stopped, for a person to finish or to abandon.
 	const auto giveUp = [this, &plan, &OutReport]
 	{
+		if (FString left = KeepWholeCopies(plan.Entry.Op); !left.IsEmpty())
+		{
+			OutReport.bLeftUnfinished = true;   // the journal knows where the file is, and nobody else would
+			OutReport.WhyUnfinished = std::move(left);
+			return;
+		}
 		NoteOfGivenUp(plan.Entry.Op, OutReport);
 		FString why;
 		SOpJournalContents left;
@@ -3058,7 +3238,6 @@ bool CAssetWriter::Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutRepo
 			case EAssetOpStep::CopyFile:
 				if (Resolve(step.ToPath, to, provider))
 				{
-					platform::RemoveFile(GetCopyTempPath(to, OutLeft.Op.Id, index));
 					bDone = hashes.Compare(to, step.Hash) == FileContent_E::Same;
 				}
 				break;

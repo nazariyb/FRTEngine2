@@ -119,6 +119,11 @@ inline constexpr FStringLiteral kSecondPrefix = "second-";
 // False as well when one of them cannot be read.
 [[nodiscard]] bool HaveSameBytes (const std::filesystem::path& One, const std::filesystem::path& Other);
 
+// Whether the meta Other says all that Kept, a meta that an undo folder has, says of the same asset. Other may well know of more
+// places where the asset has been, and that it was where it is, or was called what it is called, says nothing. A comment in Kept is
+// one that Other lacks.
+[[nodiscard]] bool SaysNoMoreThan (const std::filesystem::path& Kept, const std::filesystem::path& Other);
+
 // Whether the step only writes a new meta: the lifecycle makes one that gets lost again, or its source went with it.
 [[nodiscard]] bool MakesNewMeta (const SAssetOpStep& Step);
 
@@ -195,6 +200,9 @@ public:
 	// Whether the operation may go on with Step, a Move with its second name. Waits while the VCS is at work; false once the
 	// operation has to stop.
 	[[nodiscard]] bool Before (size_t Step);
+	// File has all that the copy Step is to make, nobody else has it, and it is about to get its place: its second name comes
+	// first, so that it is brought back like every other copy when a command takes it from there.
+	void NameBeforeItsPlace (size_t Step, const std::filesystem::path& File);
 	// Step was done: its files are as it leaves them.
 	void After (size_t Step);
 	// The file of the Move Step is at its old place again.
@@ -251,6 +259,11 @@ public:
 	[[nodiscard]] size_t GetApart () const noexcept { return Apart; }
 	// Trash steps whose file went to the Recycle Bin out of the undo folder, since its place was not free.
 	[[nodiscard]] const std::vector<size_t>& GetBinned () const noexcept { return Binned; }
+	// Whether the VCS has put away File, which had the bytes of the file LastName. WasCutShort(): it had no time to say.
+	[[nodiscard]] bool IsPutAway (
+		IVcsProvider& Provider,
+		const std::filesystem::path& File,
+		const std::filesystem::path& LastName);
 	// Adds to GetPutAway() the steps that were done and whose file is as it was before them, or at its old place again, because
 	// the VCS has put away what they had made.
 	void AddTakenBack ();
@@ -350,6 +363,10 @@ private:
 	// Of the Move Step, whose file is at neither place: the name that it has in the folder of an operation that this one undoes.
 	[[nodiscard]] std::filesystem::path FindLentName (size_t Step) const;
 	[[nodiscard]] std::filesystem::path FindKeptFile (const hash::SContentHash& Hash) const;
+	// The files that the undo keeps, by their bytes.
+	[[nodiscard]] const std::vector<std::pair<hash::SContentHash, std::filesystem::path>>& GetKept () const;
+	// Of a kept file whose bytes no step knows: the step that it was kept for; kNoStep: nobody can tell.
+	[[nodiscard]] size_t FindStepOfSaved (const std::filesystem::path& File) const;
 	[[nodiscard]] std::filesystem::path WriteForQuestion (size_t Step) const;
 	[[nodiscard]] std::vector<Untrashed_D> FindUntrashed (const std::vector<bool>& Done) const;
 	// Takes those out of InOutFiles that the VCS has put away, into PutAway.
@@ -368,8 +385,14 @@ private:
 	[[nodiscard]] bool MakeFolderFor (const std::filesystem::path& File, FString* OutError);
 	// The folders of other operations that this one copies from.
 	[[nodiscard]] std::vector<std::filesystem::path> FindKeepers () const;
-	// Whether what a kept file with the bytes Hash holds is where the step Step has it, or was replaced or deleted by it.
-	[[nodiscard]] bool IsHandedOn (size_t Step, const hash::SContentHash& Hash, const std::vector<bool>& Done) const;
+	// Whether what File, a kept file with the bytes Hash, holds is where the step Step has it, or was replaced or deleted by it.
+	// OutPlace: where it is then, if it is in the tree.
+	[[nodiscard]] bool IsHandedOn (
+		size_t Step,
+		const std::filesystem::path& File,
+		const hash::SContentHash& Hash,
+		const std::vector<bool>& Done,
+		std::filesystem::path& OutPlace) const;
 	// Behind the Trash Step: whether a command has taken the file away after the last look, so that it never came to the Bin.
 	[[nodiscard]] bool WasTakenFirst (size_t Step);
 	// Those of Lost, which are in order, whose file the VCS has put away.

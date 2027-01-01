@@ -1994,6 +1994,18 @@ uint32 GetStartWaitMs () noexcept
 	return problems;
 }
 
+// Of an op that ends while the editor closes: nobody is there any more who would be told.
+void LogBinned (const SAssetOp& Op, const SAssetWriteReport& Report)
+{
+	if (!Report.Binned.empty())
+	{
+		const FString op = DescribeOp(Op);
+		log::Info(
+			log::Assets, "{}{}: {}.", FString(op.View().Left(1u)).ToUpper(), op.View().RightChop(1u),
+			DescribeBinned(Report.Binned.size()));
+	}
+}
+
 void AddFinishedByClaim (const std::filesystem::path& Root, FString Text, std::vector<SDiagnostic> Left)
 {
 	const std::lock_guard lock(gFinishedByClaimMutex);
@@ -3018,6 +3030,10 @@ struct CAssetRepairs::SImpl
 	void OnRun (QueuedRun_D& Run)
 	{
 		TakeWriterSetResult(Run.Set);   // an earlier op that this run finished is told of first
+		if (bEndsWaits)
+		{
+			LogBinned(Run.Op.Op, Run.Op.Report);
+		}
 		if (bStopping)
 		{
 			ActiveOp.reset();
@@ -3196,6 +3212,13 @@ struct CAssetRepairs::SImpl
 				root.Unfinished = std::move(line);
 			}
 		}
+		for (const EndedOp_D& ended : Result.Ended)
+		{
+			if (bEndsWaits)
+			{
+				LogBinned(ended.Op, ended.Report);
+			}
+		}
 		if (bStopping)
 		{
 			return;
@@ -3308,9 +3331,10 @@ struct CAssetRepairs::SImpl
 	}
 
 	// The files kept for undos, of each root this process writes. Not where the journal cannot be read: whose files the
-	// unfinished op there needs, nobody knows.
-	void ForgetKept () const
+	// unfinished op there needs, nobody knows. Returns a row for each folder that stays.
+	std::vector<SDiagnostic> ForgetKept () const
 	{
+		std::vector<SDiagnostic> stay;
 		for (const SRoot& root : Roots)
 		{
 			FString error;
@@ -3318,9 +3342,13 @@ struct CAssetRepairs::SImpl
 				root.Writer != nullptr ? root.Writer->GetUnfinished(&error) : std::nullopt;
 			if (root.Writer != nullptr && error.IsEmpty())
 			{
-				EmptyUndoFolders(root.Path, unfinished);
+				for (const KeptFolder_D& folder : EmptyUndoFolders(root.Path, unfinished))
+				{
+					stay.push_back(MakeKeptFolderProblem(folder, root.Path, *Desc.Mounts));
+				}
 			}
 		}
+		return stay;
 	}
 
 	void ForgetKeptAtExit ()
@@ -3649,7 +3677,16 @@ void CAssetRepairs::Start ()
 	WriterSetResult_D result;
 	ReadUnfinished(set, whys, result);
 	impl.TakeWriterSetResult(result);
-	impl.ForgetKept();
+	for (SDiagnostic& folder : impl.ForgetKept())
+	{
+		// An op that has just ended has named each of its files that are there.
+		const FString inFolder = FString::Format("'{}/", folder.File);
+		if (std::ranges::none_of(
+			impl.LeftAtStart, [&inFolder] (const SDiagnostic& Left) { return Left.Message.Contains(inFolder); }))
+		{
+			impl.LeftAtStart.push_back(std::move(folder));
+		}
+	}
 	gStartWaitedMs = 0u;   // for another start in this process
 }
 

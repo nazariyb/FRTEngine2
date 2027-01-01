@@ -2040,6 +2040,47 @@ TEST_F(FileSystemTest, CopyFileNewWaitsForAHolderOfItsTemporaryFile)
 	EXPECT_EQ(CountEntries(Dir), 2u);
 }
 
+// The source goes while the copy waits for a holder of its place: nobody has the bytes then but the temporary file.
+TEST_F(FileSystemTest, CopyFileNewLeavesTheOnlyCopyInItsTemporaryFile)
+{
+	const std::filesystem::path from = File("Останнє.bin");
+	const std::filesystem::path to = File("Утримуване.bin");
+	const std::filesystem::path temp = File(".копія.tmp");
+	for (const bool bGoes : { false, true })
+	{
+		SCOPED_TRACE(bGoes);
+		ASSERT_TRUE(platform::WriteFileBytes(from, AsBytes("new")));
+		ASSERT_TRUE(platform::WriteFileBytes(to, AsBytes("old")));
+		const std::optional<platform::SFileStat> seen = platform::Stat(to);
+		ASSERT_TRUE(seen.has_value());
+		const HANDLE holder = CreateFileW(
+			to.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+			nullptr);
+		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+		std::atomic<bool> bDone = false;
+		std::thread takes([&]
+		{
+			while (!bDone && platform::ReadFileText(temp) != "new")
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+			if (bGoes)
+			{
+				(void)platform::RemoveFile(from);
+			}
+		});
+		FString error;
+		const platform::CopyFileResult_E result =
+			platform::CopyFileNew(from, to, temp, HashOf(AsBytes("new")), &*seen, &error);
+		bDone = true;
+		takes.join();
+		CloseHandle(holder);
+		EXPECT_EQ(result, platform::CopyFileResult_E::Failed) << error.CStr();
+		EXPECT_EQ(platform::ReadFileText(to), "old");
+		EXPECT_EQ(platform::ReadFileText(temp), bGoes ? std::optional<FString>("new") : std::nullopt);
+	}
+}
+
 TEST_F(FileSystemTest, OnlyAnEmptyFolderIsRemovedAndNeverALink)
 {
 	const std::filesystem::path folder = File("Тека") / FStringView("Всередині").ToPath();

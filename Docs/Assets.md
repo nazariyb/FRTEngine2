@@ -327,7 +327,7 @@ fixed.
 | `META004` | a broken meta: a parse error, conflict markers, two `Guid:` lines | error | Lifecycle |
 | `META005` | a meta that parses and is not canonical (`resave --metas` rewrites it); never one a newer engine wrote, which this build reads and does not rewrite | warning | `validate` |
 | `META006` | a meta whose case differs from its source's | error | Lifecycle |
-| `META007` | a meta beside a file the rules exclude (a rule file too), or beside one of a class that takes no meta (a companion, an unclaimed file) | warning | `validate` |
+| `META007` | a meta beside a file the rules exclude (a rule file too), or beside one of a class that takes no meta (a companion, an unclaimed file); a file that no scan has come to yet gives no row | warning | `validate` |
 | `META008` | `MissingMeta`: a lost meta that no repair will restore (no verified copy, its GUID live in another meta, a read-only file or `Safety.AutoRepairMetas: false`), or a new file that an orphan meta matches and that is not paired automatically (ambiguous, read-only, or `Safety.OrphanPairing: false`) | error | Lifecycle |
 | `META009` | an orphan meta that matches a new file and is not paired with it automatically: by content outside the move window, or a match that `META008` reports (relink suggestion) | info | Lifecycle |
 | `VCS001` | CRLF in a hashed FRT text file; since M6 such a source builds Transient (in memory, never written to the DDC or `BuildState`; a `.csv`'s Translate step and its table both, M10) and still loads | error | Lifecycle (metas), `validate` (rule files; `.yml`, `.frt`, `.csv`, `.ini`, `.frtinputmap`, `.frtinputaction` sources), the build service (a source it builds) |
@@ -3581,8 +3581,20 @@ a crash the next start finishes the operation; each step can run twice without h
   While a stash has such a file, the operation waits for `git stash pop` like any other. When any file is again where the
   deletion had taken one away, whatever it holds (`git reset --hard`), nothing is deleted a second time: the operation waits
   for a person. A file that is at its place with other bytes stays there, and what was kept of the deleted one goes to the
-  Recycle Bin: "3 files that had changed are in the Recycle Bin as they were before". A start that finished an operation and
+  Recycle Bin: "3 files that had changed are in the Recycle Bin as they were before" (in the log when the editor closes
+  meanwhile). A start that finished an operation and
   left files as they were says so as a warning, whose "Details" name them.
+- **A copy that was interrupted.** A copy is written into a file of its own beside its place first,
+  `.<operation>-<step>.tmp`, and gets its name when it is whole. The `.gitignore` of a project names such files, so the
+  `git clean` that takes an original git does not know leaves the copy of it alone. Before a start, "Retry" or "Abandon" does
+  anything else it looks at these files. One that is whole, while the original is gone or holds something else, is the last
+  of its kind and gets the place that it was made for, and a second name in `Local/Assets/Undo/<operation>/` before that, so
+  that it comes back when a command which is still at work takes it from there. When there is another file at that place by
+  now, that one stays, and the copy is kept in that folder and named, like every file that is nowhere else (below). While the
+  original is there as it was, or a stash has it, "Retry" copies it anew and "Abandon" deletes the copy, as both do with one
+  that is not whole. "Abandon" looks once more for that when no command is at work any longer.
+  An operation that gives up before its first file, since another program holds what it was to replace, keeps such a copy in
+  the same way.
 - **What a step expects.** A write or a copy says what its target holds (nothing, or bytes of a hash), a move or a
   deletion which bytes the file has. What is different is left as it is. When that shows before the first write, the
   whole operation is planned again. At the very moment when a file is replaced it still has to be the one whose
@@ -3680,11 +3692,19 @@ a crash the next start finishes the operation; each step can run twice without h
   takes later work away: a file that was saved since makes the undo refuse, by name, with nothing written. What is kept
   goes when the process that owns the project starts or ends, but for what an unfinished operation needs. A folder that has
   the only copy of a file stays as well, however the operation ended that git or somebody else had disturbed: `only-here.txt`
-  in it names the file and its place, and the log says so at every start until the file is somewhere else or the folder is
-  deleted. The line of the command says it too, "1 file as it was before is nowhere but in 'Local/Assets/Undo/<operation>'",
-  and its "Details" name each file. An undo that is asked for a second time keeps its files in a new folder and leaves that
-  one as it is. A program that
-  writes into the file in place changes the kept one with it; the undo finds that by the hash and refuses.
+  in it names the file and its place, and every start says so, in the log and as a warning among what it has left, until the
+  file is somewhere else or the folder is deleted; `validate` and `fix` print the same row. It names a file before a `.meta`
+  and says how many of each there are: "'Local/Assets/Undo/<operation>' stays: it has the only copy of
+  'Content/Rock/a.png' and 3 more, 2 files and 2 .metas in all". A copy that somebody has saved over is no such file while
+  the original is there. Nor is a `.meta` whose asset has one that says all of it: the same GUID, the same settings, and
+  every place, name and GUID that the asset had before; that it was where it is, or was called what it is called, does not
+  count. A comment in the kept one does count. The line of the command says
+  it too, "1 file as it was before is nowhere but in 'Local/Assets/Undo/<operation>'", and its "Details" name each
+  file. An undo that is asked for a second time keeps its files in a new folder and leaves that one as it is. A
+  program that writes into the file in place changes the kept one with it; the undo finds that by the hash and
+  refuses. When that is then the only copy, it is named with its place like the others, and the words are "as it was
+  saved last". Of what an operation was to copy they are "1 file that was to be copied is nowhere but in ...", since the file
+  that it was to replace may be at its place as it always was.
 
 ### References that lead nowhere
 

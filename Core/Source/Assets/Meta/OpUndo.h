@@ -11,6 +11,7 @@
 #include "Assets/AssetId.h"
 #include "Assets/Meta/OpJournal.h"
 #include "Containers/String.h"
+#include "Diagnostics/Diagnostics.h"
 #include "Platform/FileSystem.h"
 
 
@@ -154,6 +155,8 @@ struct OnlyCopy_D
 	std::vector<std::filesystem::path> Places;   // where it belongs, absolute. Empty: nobody knows
 	bool bThere = false;                         // it is at one of them yet, and a command that is at work may take it
 	FString Path;                                // the mount path of the place where a person looks for it. Empty: nobody knows
+	bool bNewer = false;                         // somebody has saved it since the operation began
+	bool bCopied = false;                        // it is what the operation was to copy to Path, and never was there before
 };
 
 
@@ -170,6 +173,16 @@ struct OnlyCopy_D
 // The same for all undo folders of OwnerRoot, whose operations nobody knows any more: each file of them that is nowhere else.
 [[nodiscard]] bool NoteAllOnlyCopies (const std::filesystem::path& OwnerRoot, FString* OutError = nullptr);
 
+
+// An undo folder that stays, since it has files that are nowhere else, told of by one of them.
+struct KeptFolder_D
+{
+	std::filesystem::path Folder;
+	std::filesystem::path Place;   // where that file belongs, absolute. Empty: nobody knows
+	FString Why;                   // a sentence that names the folder and the file, and says how many there are
+};
+
+
 // Removes UndoFolder, one of OwnerRoot's, once nobody wants to undo its operation. It stays while a file that it was said to
 // have alone (NoteOnlyCopies) is neither where it belongs nor in the Recycle Bin: false then, and a line in the log names the
 // file, as OutWhy does.
@@ -180,8 +193,19 @@ FRT_CORE_API bool RemoveUndoFolder (
 
 // RemoveUndoFolder for the folders of operations that are kept in OwnerRoot, but not for those that the unfinished operation of
 // its journal needs: its own, and the ones it copies from. Nothing else that somebody put there goes, and nothing behind a link.
-// Only for the holder of the root's writer lock, whose history of commands is not begun or is over.
-FRT_CORE_API void EmptyUndoFolders (
+// Only for the holder of the root's writer lock, whose history of commands is not begun or is over. Returns those that stay.
+FRT_CORE_API std::vector<KeptFolder_D> EmptyUndoFolders (
 	const std::filesystem::path& OwnerRoot,
 	const std::optional<SOpJournalEntry>& Unfinished);
+
+// The folders that would stay then. Changes nothing, and needs no lock.
+[[nodiscard]] FRT_CORE_API std::vector<KeptFolder_D> FindKeptFolders (
+	const std::filesystem::path& OwnerRoot,
+	const std::optional<SOpJournalEntry>& Unfinished);
+
+// The row that tells a person of Folder, one of OwnerRoot's: a warning about the file that it is told of by.
+[[nodiscard]] FRT_CORE_API SDiagnostic MakeKeptFolderProblem (
+	const KeptFolder_D& Folder,
+	const std::filesystem::path& OwnerRoot,
+	const CMountTable& Mounts);
 }

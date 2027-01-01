@@ -4,7 +4,10 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -12,21 +15,27 @@
 #include <set>
 #include <span>
 #include <system_error>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
 
 #include "AssetWriterTestUtils.h"
 #include "FileCommandsTestUtils.h"
+#include "Log/LogCapture.h"
 #include "TestCommon.h"
+#include "TestProcess.h"
 
 #include "Assets/Meta/AssetCommands.h"
+#include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/OpJournal.h"
 #include "Assets/Meta/OpSummary.h"
 #include "Assets/Meta/OpUndo.h"
 #include "Assets/Meta/ProblemList.h"
+#include "Assets/MountPaths.h"
 #include "Assets/RecordFrames.h"
 #include "Assets/Vcs/NoneVcsProvider.h"
 #include "Containers/String.h"
@@ -39,6 +48,7 @@ using frt::test::meta::CopyStep;
 using frt::test::meta::CWriterTree;
 using frt::test::meta::FileStep;
 using frt::test::meta::HashOf;
+using frt::test::meta::MakeMetaText;
 using frt::test::meta::MakeOp;
 using frt::test::meta::PathStep;
 using frt::test::meta::RewriteStep;
@@ -64,6 +74,13 @@ std::map<std::filesystem::path, FString> ReadAll (const std::filesystem::path& R
 		}
 	}
 	return files;
+}
+
+// Whether git leaves the file alone, as the .gitignore of every project tells it to: the engine's own while it writes.
+bool IsTemporary (const std::filesystem::path& File)
+{
+	const FString name = FString::FromPath(File.filename());
+	return name.StartsWith('.') && name.EndsWith(".tmp");
 }
 
 
@@ -150,8 +167,10 @@ public:
 		{
 			Command();
 		}
-		return { VcsActivity_E::Quiet, Stamp, 3'600'000u };
+		return { Activity, Stamp, 3'600'000u };
 	}
+
+	virtual uint32 GetPatienceMs () const override { return 60u; }
 
 	virtual SVcsResult FindPutAway (
 		std::span<const VcsMissing_D> Files,
@@ -182,7 +201,7 @@ public:
 	{
 		for (const auto& [path, text] : ReadAll(Root))
 		{
-			if (!Committed.contains(path))
+			if (!Committed.contains(path) && !IsTemporary(path))
 			{
 				EXPECT_TRUE(platform::RemoveFile(path));
 			}
@@ -207,7 +226,7 @@ public:
 		for (const auto& [path, text] : tree)
 		{
 			const auto committed = Committed.find(path);
-			if (committed == Committed.end() || committed->second != text)
+			if ((committed == Committed.end() || committed->second != text) && !IsTemporary(path))
 			{
 				Stash.emplace(path, text);
 			}
@@ -260,6 +279,7 @@ public:
 		Stash.clear();
 		StashedDeletions.clear();
 		bBinRefuses = false;
+		Activity = VcsActivity_E::Quiet;
 		LooksBefore = 0u;
 		DeletesBefore = 0u;
 	}
@@ -275,6 +295,7 @@ public:
 	std::map<std::filesystem::path, FString> Stash;
 	std::set<std::filesystem::path> StashedDeletions;
 	bool bBinRefuses = false;
+	VcsActivity_E Activity = VcsActivity_E::Quiet;
 	std::function<void()> Command;     // beside a writer that is at work
 	mutable uint32 LooksBefore = 0u;   // the look at which it comes, counted from 1; 0: none does, or it has come
 	uint32 DeletesBefore = 0u;         // the same for a file that is about to go to the Bin, later than any look
@@ -385,6 +406,8 @@ protected:
 		return MakeOp(std::move(steps));
 	}
 
+	static constexpr uint32 kFirstCopy = 1u + kAssets;   // of MakeDuplicates: behind the folder and the metas
+
 	// Into /Project/RockX as well, whose metas have an identity of their own.
 	[[nodiscard]] static SAssetOp MakeDuplicates ()
 	{
@@ -429,6 +452,24 @@ protected:
 		SAssetWriteReport report;
 		(void)Tree->Writer->Run(Op, report);
 		Restart();
+	}
+
+	// The process of Op ends in its step Step, a copy: half of the file is in the temporary one, or, with bWhole, all of it.
+	void EndInCopy (const SAssetOp& Op, uint32 Step, bool bWhole)
+	{
+		FString why;
+		ASSERT_TRUE(KeepForUndo(Op, Tree->Mounts, GetFolder(Op), why)) << why.CStr();
+		Tree->Writer->SetStopInCopyForTest(Step, {}, bWhole);
+		SAssetWriteReport report;
+		(void)Tree->Writer->Run(Op, report);
+		ASSERT_TRUE(report.bLeftUnfinished);
+		ASSERT_TRUE(HasTemporary());
+		Restart();
+	}
+
+	[[nodiscard]] bool HasTemporary () const
+	{
+		return std::ranges::any_of(ReadAll(Git.Root), [] (const auto& File) { return IsTemporary(File.first); });
 	}
 
 	// Op as a whole, and the operation that takes it back.
@@ -501,6 +542,21 @@ protected:
 			}
 		}
 		return apart;
+	}
+
+	// Of an asset that has been at Former and was called Names.
+	[[nodiscard]] static FString MakeNamedMeta (
+		const SGuid& Guid,
+		std::vector<FString> Former,
+		std::vector<FString> Names)
+	{
+		SAssetMeta meta;
+		meta.Guid = Guid;
+		meta.FormerPaths = std::move(Former);
+		meta.FormerNames = std::move(Names);
+		FString text;
+		EXPECT_TRUE(EmitMeta(meta, text));
+		return text;
 	}
 
 	// How many files of /Project/<Folder> hold what they held before the operation.
@@ -800,6 +856,344 @@ TEST_F(OpHandedOnTest_T, FilesThatAreBackAreNotCountedAsDeleted)
 	EXPECT_EQ(Error, "the files that it had deleted are back. 0 of 4 files are deleted, 2 are in Git's stash");
 }
 
+// ---- A copy that was whole and had no name yet ----
+
+// Its temporary file is one that git leaves alone. The original is gone, or an older state of it is there: then nobody else has
+// what was copied, and it gets the place that it was made for.
+TEST_F(OpHandedOnTest_T, TheLastCopyOfAFileGetsItsPlace)
+{
+	for (const bool bReset : { false, true })
+	{
+		for (const Way_E way : { Way_E::Start, Way_E::Retry, Way_E::Abandon })
+		{
+			for (uint32 asset = 0u; asset < kAssets; ++asset)
+			{
+				SCOPED_TRACE(FString::Format("{}, way {}, asset {}", bReset, static_cast<int>(way), asset).CStr());
+				SetBack();
+				if (bReset)
+				{
+					CommitOlder();
+				}
+				EndInCopy(MakeDuplicates(), kFirstCopy + asset, true);
+				if (bReset)
+				{
+					Git.Reset();
+				}
+				Git.Clean();
+				ASSERT_TRUE(HasTemporary());
+				if (way == Way_E::Start)
+				{
+					EXPECT_FALSE(Start()) << "the metas are gone, so a person is asked";
+					EXPECT_TRUE(HasTemporary());
+				}
+				EXPECT_TRUE(way == Way_E::Abandon ? Abandon() : Retry()) << Error.CStr();
+				EXPECT_EQ(Tree->Read(GetFile("RockX", asset)), GetPicture(asset));
+				EXPECT_FALSE(HasTemporary());
+				EXPECT_TRUE(FindApart().empty()) << FindApart().begin()->CStr();
+				CloseEditor();
+				EXPECT_TRUE(ReadAll(Tree->Tree.ProjectDir() / "Local/Assets/Undo").empty())
+					<< "each file is in the tree";
+			}
+		}
+	}
+}
+
+// Then it is not the last one, and comes back with `git stash pop`: whoever goes on waits for that.
+TEST_F(OpHandedOnTest_T, ACopyWhoseOriginalIsInTheStashIsNobodysLast)
+{
+	for (const Way_E way : { Way_E::Start, Way_E::Retry, Way_E::Abandon })
+	{
+		SCOPED_TRACE(static_cast<int>(way));
+		SetBack();
+		EndInCopy(MakeDuplicates(), kFirstCopy, true);
+		Git.StashAll();
+		ASSERT_TRUE(HasTemporary());
+		if (way != Way_E::Abandon)
+		{
+			EXPECT_FALSE(way == Way_E::Start ? Start() : Retry());
+			EXPECT_TRUE(Error.Contains("in Git's stash")) << Error.CStr();
+			EXPECT_EQ(ReadAll(Git.Root).size(), 1u) << "the temporary file";
+			EXPECT_TRUE(Git.Pop());
+			EXPECT_TRUE(Retry()) << Error.CStr();
+			EXPECT_EQ(ReadAll(Git.Root).size(), 4u * kAssets);
+			EXPECT_FALSE(HasTemporary());
+			continue;
+		}
+		EXPECT_TRUE(Abandon()) << Error.CStr();
+		EXPECT_TRUE(ReadAll(Git.Root).empty());
+		EXPECT_TRUE(Report.Kept.empty());
+		CloseEditor();
+		EXPECT_TRUE(ReadAll(Tree->Tree.ProjectDir() / "Local/Assets/Undo").empty());
+		EXPECT_TRUE(Git.Pop());
+		EXPECT_EQ(CountAsBefore("Rock"), 2u * kAssets);
+	}
+}
+
+// Somebody's file is at its place, or the one that it was to replace: it stays, and the copy is kept as every other file that is
+// nowhere else, until somebody brings it where it belongs.
+TEST_F(OpHandedOnTest_T, TheLastCopyOfAFileIsKeptWhereItsPlaceIsTaken)
+{
+	const std::filesystem::path outside = Tree->Tree.Root / "Зовні.png";
+	for (const bool bReplaces : { false, true })
+	{
+		for (const Way_E way : { Way_E::Start, Way_E::Retry, Way_E::Abandon })
+		{
+			SCOPED_TRACE(FString::Format("{}, way {}", bReplaces, static_cast<int>(way)).CStr());
+			SetBack();
+			ASSERT_TRUE(platform::WriteFileText(outside, "привезена"));
+			const FString place = GetFile(bReplaces ? "Rock" : "RockX", 0u);
+			const FString copied = bReplaces ? FString("привезена") : GetPicture(0u);
+			const SAssetOp op = bReplaces
+				? MakeOp({ CopyStep(FString::FromPath(outside), place, copied, GetPicture(0u).View()) })
+				: MakeDuplicates();
+			EndInCopy(op, bReplaces ? 0u : kFirstCopy, true);
+			if (bReplaces)
+			{
+				platform::RemoveFile(Tree->Abs(place));
+			}
+			else
+			{
+				Git.Clean();
+			}
+			ASSERT_TRUE(platform::RemoveFile(outside));
+			Tree->Write(place, "чужа");
+			if (way == Way_E::Start && !bReplaces)
+			{
+				EXPECT_FALSE(Start()) << "the metas are gone, so a person is asked";
+			}
+			EXPECT_TRUE(way == Way_E::Abandon ? Abandon() : way == Way_E::Start && bReplaces ? Start() : Retry())
+				<< Error.CStr();
+			EXPECT_EQ(Tree->Read(place), "чужа");
+			EXPECT_FALSE(HasTemporary());
+			if (way != Way_E::Start)
+			{
+				EXPECT_TRUE(std::ranges::any_of(Report.Kept, [&] (const KeptFile_D& File)
+				{
+					return File.Path == place
+						&& Repository_T::ReadText(Tree->Tree.ProjectDir() / File.File.ToPath()) == copied;
+				})) << "it is said where it is";
+				// Whoever reads "as it was before" would copy it over the good file.
+				const FString folder =
+					FString::FromPath(GetFolder(op).lexically_relative(Tree->Tree.ProjectDir()), EPathStyle::Generic);
+				const FString told = DescribeLeft(Report);
+				// Beside it, of a copy that replaces, the file that somebody has put his own over.
+				EXPECT_TRUE(told.Contains(FString::Format(
+					"{} nowhere but in '{}'", bReplaces ? "2 files are" : "1 file that was to be copied is", folder)))
+					<< told.CStr();
+				EXPECT_TRUE(std::ranges::any_of(ListLeft(Report), [&] (const LeftFile_D& File)
+				{
+					return File.Path == place
+						&& File.Why.StartsWith(FString::Format(
+							"The file that was to be copied to '{}' is nowhere but in '{}/", place, folder));
+				})) << told.CStr();
+			}
+			CloseEditor();
+			(void)Start();
+			CloseEditor();
+			EXPECT_TRUE(std::ranges::contains(FindTexts(), copied));
+			EXPECT_TRUE(
+				Repository_T::ReadText(GetFolder(op) / "only-here.txt")
+					.Contains(FString::Format("\tContent{}\n", place.View().RightChop(FStringView("/Project").Len()))));
+		}
+	}
+}
+
+// An import brings a file from outside of the project, and a copy may replace one: whoever goes on has the bytes, and whoever gives
+// it up keeps the file of before.
+TEST_F(OpHandedOnTest_T, TheLastCopyOfAFileFromElsewhereIsNotLost)
+{
+	const std::filesystem::path outside = Tree->Tree.Root / "Зовні.png";
+	for (const bool bReplaces : { false, true })
+	{
+		for (const Way_E way : { Way_E::Start, Way_E::Retry, Way_E::Abandon })
+		{
+			SCOPED_TRACE(FString::Format("{}, way {}", bReplaces, static_cast<int>(way)).CStr());
+			SetBack();
+			ASSERT_TRUE(platform::WriteFileText(outside, "привезена"));
+			const FString place = bReplaces ? GetFile("Rock", 0u) : FString("/Project/Rock/нова.png");
+			EndInCopy(
+				MakeOp({
+					CopyStep(
+						FString::FromPath(outside), place, "привезена",
+						bReplaces ? std::make_optional(GetPicture(0u).View()) : std::nullopt)
+				}),
+				0u, true);
+			ASSERT_TRUE(platform::RemoveFile(outside));
+			EXPECT_TRUE(way == Way_E::Start ? Start() : way == Way_E::Retry ? Retry() : Abandon()) << Error.CStr();
+			EXPECT_FALSE(HasTemporary());
+			const bool bKeeps = bReplaces && way == Way_E::Abandon;
+			EXPECT_EQ(Tree->Read(place), bKeeps ? GetPicture(0u) : FString("привезена"));
+			EXPECT_EQ(DescribeLeft(Report).Contains("1 file that was to be copied is nowhere but in '"), bKeeps)
+				<< DescribeLeft(Report).CStr();
+			EXPECT_FALSE(DescribeLeft(Report).Contains("as it was before")) << "that one is at its place";
+			CloseEditor();
+			EXPECT_TRUE(std::ranges::contains(FindTexts(), FString("привезена")));
+		}
+	}
+}
+
+// What is not whole is nobody's file, and one whose original is there as it was is copied anew or not at all.
+TEST_F(OpHandedOnTest_T, ACopyThatIsNotTheLastOneIsNotKept)
+{
+	for (const bool bWhole : { false, true })
+	{
+		for (const Way_E way : { Way_E::Retry, Way_E::Abandon })
+		{
+			SCOPED_TRACE(FString::Format("{}, way {}", bWhole, static_cast<int>(way)).CStr());
+			SetBack();
+			EndInCopy(MakeDuplicates(), kFirstCopy, bWhole);
+			if (!bWhole)
+			{
+				Git.Clean();
+			}
+			EXPECT_TRUE(way == Way_E::Retry ? Retry() : Abandon()) << Error.CStr();
+			EXPECT_FALSE(HasTemporary());
+			EXPECT_EQ(Tree->Exists(GetFile("RockX", 0u)), bWhole && way == Way_E::Retry);
+			EXPECT_TRUE(Report.Kept.empty());
+			CloseEditor();
+			EXPECT_TRUE(ReadAll(Tree->Tree.ProjectDir() / "Local/Assets/Undo").empty());
+		}
+	}
+}
+
+// The command comes while somebody goes on with the operation or gives it up: the original was there when he began, or the copy has
+// only just got its place. Whoever looks once and waits then has not seen what it takes.
+TEST_F(OpHandedOnTest_T, TheLastCopyOfAFileOutlivesACommandBesideWhoeverEndsIt)
+{
+	for (const bool bReset : { false, true })
+	{
+		for (const bool bGone : { false, true })
+		{
+			for (const Way_E way : { Way_E::Start, Way_E::Retry, Way_E::Abandon })
+			{
+				uint32 came = 0u;
+				for (uint32 look = 1u; came + 1u == look; ++look)
+				{
+					SCOPED_TRACE(
+						FString::Format("{}, {}, way {}, look {}", bReset, bGone, static_cast<int>(way), look).CStr());
+					SetBack();
+					if (bReset)
+					{
+						CommitOlder();
+					}
+					EndInCopy(MakeDuplicates(), kFirstCopy + kAssets - 1u, true);
+					const auto take = [&]
+					{
+						if (bReset)
+						{
+							Git.Reset();
+						}
+						Git.Clean();
+					};
+					if (bGone)
+					{
+						take();
+					}
+					Git.Command = [&]
+					{
+						++came;
+						take();
+					};
+					Git.LooksBefore = look;
+					(void)(way == Way_E::Start ? Start() : way == Way_E::Retry ? Retry() : Abandon());
+					Git.LooksBefore = 0u;
+					if (Tree->Writer->GetUnfinished().has_value())
+					{
+						EXPECT_TRUE(way == Way_E::Abandon ? Abandon() : Retry()) << Error.CStr();
+					}
+					CloseEditor();
+					EXPECT_FALSE(HasTemporary());
+					for (uint32 asset = 0u; asset < kAssets; ++asset)
+					{
+						EXPECT_TRUE(std::ranges::contains(FindTexts(), GetPicture(asset)))
+							<< "lost: " << GetPicture(asset).CStr();
+					}
+				}
+				EXPECT_GE(came, way == Way_E::Start && bGone ? 1u : 2u) << "such a start only asks a person";
+			}
+		}
+	}
+}
+
+// The file that it was to replace is held by another program for too long, and its source goes meanwhile. Nobody goes on with an
+// operation that has done nothing, so nobody would ever look at its temporary file again.
+TEST_F(OpHandedOnTest_T, WhoGivesUpBeforeTheFirstFileKeepsTheLastCopyOfIt)
+{
+	const std::filesystem::path outside = Tree->Tree.Root / "Зовні.png";
+	const FString place = GetFile("Rock", 0u);
+	for (const auto& [bGoes, bRefuses] : { std::pair(false, false), std::pair(true, false), std::pair(true, true) })
+	{
+		SCOPED_TRACE(FString::Format("{}, {}", bGoes, bRefuses).CStr());
+		SetBack();
+		ASSERT_TRUE(platform::WriteFileText(outside, "привезена"));
+		const SAssetOp op = MakeOp({ CopyStep(FString::FromPath(outside), place, "привезена", GetPicture(0u).View()) });
+		FString why;
+		ASSERT_TRUE(KeepForUndo(op, Tree->Mounts, GetFolder(op), why)) << why.CStr();
+		std::ifstream holder;
+		std::atomic<bool> bDone = false;
+		std::thread takes;
+		Git.Command = [&]
+		{
+			if (bRefuses)
+			{
+				EXPECT_TRUE(platform::RemoveTree(GetFolder(op)));
+				EXPECT_TRUE(platform::WriteFileText(GetFolder(op), "на місці теки"));
+			}
+			holder.open(Tree->Abs(place), std::ios::binary);
+			takes = std::thread([&]
+			{
+				const std::filesystem::path temp = GetCopyTempPath(Tree->Abs(place), op.Id, 0u);
+				while (!bDone && Repository_T::ReadText(temp) != "привезена")
+				{
+					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				}
+				if (bGoes)
+				{
+					(void)platform::RemoveFile(outside);
+				}
+			});
+		};
+		Git.LooksBefore = 1u;
+		const SAssetCommandResult result = RunAssetOp(*Tree->Writer, op);
+		bDone = true;
+		ASSERT_TRUE(takes.joinable());
+		takes.join();
+		holder.close();
+		EXPECT_FALSE(result.IsOk());
+		EXPECT_EQ(Tree->Read(place), GetPicture(0u));
+		if (bRefuses)
+		{
+			// Then the operation waits with it, as one that has begun.
+			EXPECT_TRUE(HasTemporary());
+			EXPECT_TRUE(Tree->Writer->GetUnfinished().has_value());
+			EXPECT_TRUE(result.Report.WhyUnfinished.Contains("may be all that is left of"))
+				<< result.Report.WhyUnfinished.CStr();
+			EXPECT_TRUE(platform::RemoveFile(GetFolder(op)));
+			EXPECT_TRUE(Retry()) << Error.CStr();
+			EXPECT_FALSE(HasTemporary());
+			EXPECT_EQ(Tree->Read(place), "привезена");
+			continue;
+		}
+		EXPECT_FALSE(Tree->Writer->GetUnfinished().has_value());
+		EXPECT_FALSE(HasTemporary());
+		CloseEditor();
+		ASSERT_EQ(result.Report.Kept.size(), bGoes ? 1u : 0u);
+		if (bGoes)
+		{
+			const KeptFile_D& kept = result.Report.Kept.front();
+			EXPECT_EQ(kept.Path, place);
+			EXPECT_EQ(Repository_T::ReadText(Tree->Tree.ProjectDir() / kept.File.ToPath()), "привезена");
+			EXPECT_TRUE(std::ranges::any_of(
+				result.Problems, [&] (const SDiagnostic& Problem) { return Problem.Message.Contains(kept.File); }))
+				<< "it is said where it is";
+		}
+		else
+		{
+			EXPECT_FALSE(platform::Stat(GetFolder(op)).has_value());
+		}
+	}
+}
+
 // ---- The rule ----
 
 // Somebody has written another text over the file before the operation could: it is left as it is, and what the file held when
@@ -830,6 +1224,284 @@ TEST_F(OpHandedOnTest_T, AnUndoFolderWithTheOnlyCopyOfAFileStays)
 		CloseEditor();
 		EXPECT_FALSE(platform::Stat(GetFolder(op)).has_value());
 	}
+}
+
+// What was copied is where it was, whatever becomes of the copy.
+TEST_F(OpHandedOnTest_T, ACopyThatSomebodyHasSavedOverLosesNothing)
+{
+	for (const Way_E way : { Way_E::Start, Way_E::Retry, Way_E::Abandon })
+	{
+		SCOPED_TRACE(static_cast<int>(way));
+		SetBack();
+		const SAssetOp op = MakeDuplicates();
+		EndBefore(op, kFirstCopy + kAssets);
+		platform::RemoveFile(Tree->Abs(GetFile("RockX", 0u)));
+		Tree->Write(GetFile("RockX", 0u), "чужа");
+		EXPECT_TRUE(way == Way_E::Start ? Start() : way == Way_E::Retry ? Retry() : Abandon()) << Error.CStr();
+		EXPECT_TRUE(Report.Kept.empty()) << Report.Kept.front().Path.CStr();
+		EXPECT_FALSE(platform::Stat(GetFolder(op) / "only-here.txt").has_value());
+		EXPECT_EQ(Tree->Read(GetFile("RockX", 0u)), "чужа");
+		CloseEditor();
+		EXPECT_FALSE(platform::Stat(GetFolder(op)).has_value());
+	}
+}
+
+// Whoever gives up the undo of a rename leaves metas that say where their assets have been. What they said before the rename is
+// nothing that a person had written: only what differs in anything else, or what is of another asset, is the last of its kind.
+TEST_F(OpHandedOnTest_T, AMetaThatDiffersOnlyInWhereItWasIsNotTheLastOfItsKind)
+{
+	enum class Differs_E : uint8
+	{
+		OnlyInPlace,
+		InASetting,
+		InAComment,
+		InItsGuid,
+		InAnEarlierPlace,
+		InAnEarlierName
+	};
+
+
+	for (const Differs_E differs : {
+		Differs_E::OnlyInPlace, Differs_E::InASetting, Differs_E::InAComment,
+		Differs_E::InItsGuid, Differs_E::InAnEarlierPlace, Differs_E::InAnEarlierName
+	})
+	{
+		for (const uint32 step : { 1u, 3u, 5u })
+		{
+			SCOPED_TRACE(FString::Format("{}, step {}", static_cast<int>(differs), step).CStr());
+			SetBack();
+			const bool bComment = differs == Differs_E::InAComment;
+			std::vector<SAssetOpStep> steps { PathStep(EAssetOpStep::MakeFolder, "/Project/RockX") };
+			std::vector<SAssetOpStep> written;
+			for (uint32 asset = 0u; asset < kAssets; ++asset)
+			{
+				const SGuid guid = SGuid::NewRandom();
+				std::vector<FString> former;
+				std::vector<FString> names;
+				if (differs == Differs_E::InAnEarlierName)
+				{
+					names.emplace_back("Раніша");
+				}
+				if (differs == Differs_E::InAnEarlierPlace)
+				{
+					former.emplace_back(FString::Format("/Project/Раніше/{}.png", asset));
+				}
+				const FString before = MakeNamedMeta(guid, former, names) + (bComment ? "# нотатка\n" : "");
+				former.push_back(GetFile("Rock", asset));
+				platform::RemoveFile(Tree->Abs(GetMeta("Rock", asset)));
+				Tree->Write(GetMeta("Rock", asset), before);
+				steps.push_back(
+					FileStep(EAssetOpStep::Move, GetFile("Rock", asset), GetPicture(asset), GetFile("RockX", asset)));
+				steps.push_back(FileStep(EAssetOpStep::Move, GetMeta("Rock", asset), before, GetMeta("RockX", asset)));
+				written.push_back(RewriteStep(
+					GetMeta("RockX", asset), MakeNamedMeta(guid, std::move(former), std::move(names)), before));
+			}
+			steps.insert(steps.end(), written.begin(), written.end());
+			steps.push_back(PathStep(EAssetOpStep::RemoveEmptyFolder, "/Project/Rock"));
+			const SAssetOp op = MakeOp(std::move(steps));
+			EndBefore(RunAndInvert(op), step);
+			if (differs != Differs_E::OnlyInPlace && !bComment)
+			{
+				const FString meta = GetMeta(Tree->Exists(GetMeta("Rock", 1u)) ? "Rock" : "RockX", 1u);
+				SMetaParseResult parsed;
+				ParseMeta(Tree->Read(meta), parsed);
+				const FString now = differs == Differs_E::InItsGuid ? MakeMetaText(SGuid::NewRandom())
+					: differs == Differs_E::InAnEarlierPlace || differs == Differs_E::InAnEarlierName
+						? MakeMetaText(parsed.Meta.Guid)
+					: Tree->Read(meta) + "Labels:\n  - Моя\n";
+				platform::RemoveFile(Tree->Abs(meta));
+				Tree->Write(meta, now);
+			}
+			EXPECT_TRUE(Abandon()) << Error.CStr();
+			CloseEditor();
+			if (differs == Differs_E::OnlyInPlace)
+			{
+				EXPECT_TRUE(Report.Kept.empty()) << Report.Kept.front().Path.CStr();
+				EXPECT_TRUE(ReadAll(Tree->Tree.ProjectDir() / "Local/Assets/Undo").empty());
+				continue;
+			}
+			// As it was before the rename, and where somebody has saved another one since, also as the rename had left it.
+			const FString folder = FString::FromPath(GetFolder(op).filename());
+			const auto kept = std::ranges::find_if(Report.Kept, [&] (const KeptFile_D& File)
+			{
+				return File.Path == GetMeta("Rock", 1u) && File.File.Contains(folder);
+			});
+			ASSERT_NE(kept, Report.Kept.end());
+			EXPECT_EQ(Report.Kept.size(), 2u);
+			EXPECT_EQ(
+				std::ranges::any_of(
+					Report.Kept, [] (const KeptFile_D& File) { return File.Path.EndsWith("/0.png.meta"); }),
+				bComment);
+			EXPECT_TRUE(platform::Stat(GetFolder(op)).has_value());
+
+			// The note of an earlier engine names all of them, and each start asks again.
+			const FString place = "Content/Rock/1.png.meta";
+			platform::RemoveFile(Tree->Abs(GetMeta("Rock", 1u)));
+			ASSERT_TRUE(platform::MakeFolder(Tree->Abs("/Project/Rock")));
+			SMetaParseResult parsed;
+			ParseMeta(Repository_T::ReadText(Tree->Tree.ProjectDir() / kept->File.ToPath()), parsed);
+			parsed.Meta.FormerPaths = { FString("/Project/Інде/1.png") };
+			parsed.Meta.FormerNames.clear();
+			FString other;
+			ASSERT_TRUE(EmitMeta(parsed.Meta, other));
+			Tree->Write(GetMeta("Rock", 1u), other);
+			ASSERT_TRUE(platform::WriteFileText(
+				GetFolder(op) / "only-here.txt",
+				FString::Format(
+					"Ці файли є тільки тут.\n{}\t{}\n", FString::FromPath(kept->File.ToPath().filename()), place)));
+			CloseEditor();
+			EXPECT_EQ(
+				platform::Stat(GetFolder(op)).has_value(),
+				bComment || differs == Differs_E::InAnEarlierPlace || differs == Differs_E::InAnEarlierName);
+		}
+	}
+}
+
+// An asset that is called as its file remembers the old name too. Git has put it back under that name while the undo of the rename
+// ran: that it was called what it is called now says nothing.
+TEST_F(OpHandedOnTest_T, AMetaThatKnowsTheNameOfNowAsAFormerOneIsNotTheLastOfItsKind)
+{
+	for (const bool bEarlier : { false, true })
+	{
+		for (const uint32 step : { 1u, 3u, 5u, 6u })
+		{
+			SCOPED_TRACE(FString::Format("{}, step {}", bEarlier, step).CStr());
+			SetBack();
+			std::vector<SAssetOpStep> steps { PathStep(EAssetOpStep::MakeFolder, "/Project/RockX") };
+			std::vector<SAssetOpStep> written;
+			for (uint32 asset = 0u; asset < kAssets; ++asset)
+			{
+				const SGuid guid = SGuid::NewRandom();
+				const FString file = FString::Format("/Project/Rock/Камінь{}.png", asset);
+				const FString renamed = FString::Format("/Project/RockX/Брила{}.png", asset);
+				const FString before = MakeMetaText(guid);
+				platform::RemoveFile(Tree->Abs(GetFile("Rock", asset)));
+				platform::RemoveFile(Tree->Abs(GetMeta("Rock", asset)));
+				Tree->Write(file, GetPicture(asset));
+				Tree->Write(file + ".meta", before);
+				std::vector<FString> names { FString::Format("КАМІНЬ{}", asset) };   // its case is nobody's
+				if (bEarlier)
+				{
+					names.emplace_back("Раніша");
+				}
+				steps.push_back(FileStep(EAssetOpStep::Move, file, GetPicture(asset), renamed));
+				steps.push_back(FileStep(EAssetOpStep::Move, file + ".meta", before, renamed + ".meta"));
+				written.push_back(
+					RewriteStep(renamed + ".meta", MakeNamedMeta(guid, { file }, std::move(names)), before));
+			}
+			Git.Commit();
+			steps.insert(steps.end(), written.begin(), written.end());
+			steps.push_back(PathStep(EAssetOpStep::RemoveEmptyFolder, "/Project/Rock"));
+			EndBefore(RunAndInvert(MakeOp(std::move(steps))), step);
+			Git.Reset();
+			Git.Clean();
+			EXPECT_TRUE(Abandon()) << Error.CStr();
+			CloseEditor();
+			EXPECT_EQ(ReadAll(Git.Root), Git.Committed);
+			EXPECT_EQ(Report.Kept.empty(), !bEarlier);
+			EXPECT_EQ(ReadAll(Tree->Tree.ProjectDir() / "Local/Assets/Undo").empty(), !bEarlier);
+		}
+	}
+}
+
+// Most programs save into a new file. One that writes into the file itself writes into what the undo folder keeps as well, which
+// is the same one: then that is what the person has saved last, and it is of the step whose number it has.
+TEST_F(OpHandedOnTest_T, AFileThatWasSavedInPlaceIsNamedWhereItBelongs)
+{
+	for (const Way_E way : { Way_E::Retry, Way_E::Abandon })
+	{
+		SCOPED_TRACE(static_cast<int>(way));
+		SetBack();
+		const SAssetOp op = MakeDeletion();
+		EndBefore(op, 1u);
+		const FString file = GetFile("Rock", 1u);
+		{
+			std::ofstream saved(Tree->Abs(file), std::ios::binary | std::ios::trunc);
+			saved << FStringView(kOnly).GetData();
+		}
+		ASSERT_EQ(Repository_T::ReadText(GetFolder(op) / "2"), kOnly) << "the two names are of one file";
+		Git.Clean();
+		EXPECT_TRUE(way == Way_E::Retry ? Retry() : Abandon()) << Error.CStr();
+		EXPECT_EQ(Repository_T::ReadText(GetFolder(op) / "2"), kOnly);
+		ASSERT_EQ(Report.Kept.size(), 1u);
+		EXPECT_EQ(Report.Kept.front().Path, file);
+		const FString folder =
+			FString::FromPath(GetFolder(op).lexically_relative(Tree->Tree.ProjectDir()), EPathStyle::Generic);
+		EXPECT_TRUE(DescribeLeft(Report).Contains(
+			FString::Format("1 file as it was saved last is nowhere but in '{}'", folder)))
+			<< DescribeLeft(Report).CStr();
+		const std::vector<LeftFile_D> left = ListLeft(Report);
+		EXPECT_TRUE(std::ranges::contains(
+			left, FString::Format("'{}' as it was saved last is nowhere but in '{}/2'", file, folder),
+			&LeftFile_D::Why));
+		EXPECT_TRUE(Repository_T::ReadText(GetFolder(op) / "only-here.txt").Contains("2\tContent/Rock/1.png\n"));
+	}
+}
+
+// A start names it first: a person looks for his picture, and not for the settings beside it.
+TEST_F(OpHandedOnTest_T, AFolderThatStaysNamesAFileBeforeAMetaAndCountsBoth)
+{
+	const std::filesystem::path root = Tree->Tree.ProjectDir();
+	const std::filesystem::path folder = GetFolder(MakeDeletion());
+	const FString name = FString::FromPath(folder.lexically_relative(root), EPathStyle::Generic);
+	const auto describe = [&] (std::span<const FStringView> Files)
+	{
+		FString note = "Ці файли є тільки тут.\n";
+		EXPECT_TRUE(platform::MakeFolder(folder));
+		for (size_t file = 0u; file < Files.size(); ++file)
+		{
+			EXPECT_TRUE(platform::WriteFileText(folder / FString::Format("{}", file).ToPath(), kOnly));
+			note.AppendFormat("{}\tContent/{}\n", file, Files[file]);
+		}
+		EXPECT_TRUE(platform::WriteFileText(folder / "only-here.txt", note));
+		FString why;
+		EXPECT_FALSE(RemoveUndoFolder(root, folder, &why));
+		EXPECT_TRUE(platform::RemoveTree(folder));
+		return why;
+	};
+	const FStringView one[] = { "a.png.meta" };
+	EXPECT_EQ(describe(one), FString::Format("'{}' stays: it has the only copy of 'Content/a.png.meta'", name));
+	const FStringView files[] = { "a.png", "б.png", "c.png" };
+	EXPECT_EQ(describe(files), FString::Format("'{}' stays: it has the only copy of 'Content/a.png' and 2 more", name));
+	const FStringView both[] = { "a.png.meta", "б.png", "b.png.meta", "c.png" };
+	EXPECT_EQ(
+		describe(both),
+		FString::Format(
+			"'{}' stays: it has the only copy of 'Content/б.png' and 3 more, 2 files and 2 .metas in all", name));
+	const FStringView pair[] = { "a.png.meta", "б.png" };
+	EXPECT_EQ(
+		describe(pair),
+		FString::Format(
+			"'{}' stays: it has the only copy of 'Content/б.png' and 1 more, 1 file and 1 .meta in all", name));
+}
+
+// The writer puts the metas first, and the undo folder is numbered as the steps were given: nobody can tell then which file it was.
+TEST_F(OpHandedOnTest_T, AFileThatWasSavedInPlaceIsNotNamedAsAnother)
+{
+	std::vector<SAssetOpStep> steps;
+	for (uint32 asset = 0u; asset < 2u; ++asset)
+	{
+		steps.push_back(RewriteStep(GetFile("Rock", asset), "new", GetPicture(asset)));
+		steps.push_back(RewriteStep(GetMeta("Rock", asset), "guid: new", GetSettings(asset)));
+	}
+	const SAssetOp op = MakeOp(std::move(steps));
+	EndBefore(op, 1u);
+	for (uint32 asset = 0u; asset < 2u; ++asset)
+	{
+		std::ofstream saved(Tree->Abs(GetFile("Rock", asset)), std::ios::binary | std::ios::trunc);
+		saved << FString::Format("{}{}", FStringView(kOnly), asset).CStr();
+	}
+	Git.Clean();
+	EXPECT_TRUE(Abandon()) << Error.CStr();
+	for (const uint32 asset : { 0u, 1u })
+	{
+		const FString name = FString::Format("{}", 2u * asset);
+		EXPECT_EQ(
+			Repository_T::ReadText(GetFolder(op) / name.ToPath()), FString::Format("{}{}", FStringView(kOnly), asset));
+		EXPECT_TRUE(Repository_T::ReadText(GetFolder(op) / "only-here.txt").Contains(FString::Format("\n{}\t\n", name)))
+			<< Repository_T::ReadText(GetFolder(op) / "only-here.txt").CStr();
+	}
+	EXPECT_FALSE(DescribeLeft(Report).Contains("saved last")) << DescribeLeft(Report).CStr();
 }
 
 // Nobody is asked of an operation that gave up before its first file, nor of one that came to its end beside a command: what
@@ -989,6 +1661,62 @@ TEST_F(OpHandedOnTest_T, AnUndoFindsWhatIsGoneInTheFolderOfTheOperationThatItTak
 				EXPECT_TRUE(std::ranges::contains(texts, GetSettings(asset)));
 			}
 		}
+	}
+}
+
+// It waited for a command for as long as it may, and ends before its first file. All is in the tree at that moment, if not under
+// the names that the first operation's folder has too: a program has saved each file again. The command takes it later.
+TEST_F(OpHandedOnTest_T, WhatACommandTakesBehindAnUndoThatGaveUpStaysInTheFolderThatItCopiesFrom)
+{
+	for (const bool bTakes : { true, false })
+	{
+		SCOPED_TRACE(bTakes ? "the command takes the files" : "the command leaves the files");
+		SetBack();
+		std::vector<SAssetOpStep> steps { PathStep(EAssetOpStep::MakeFolder, "/Project/RockX") };
+		std::vector<SAssetOpStep> written;
+		std::vector<std::pair<FString, FString>> files;
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			const SGuid guid = SGuid::NewRandom();
+			const FString before = MakeMetaText(guid);
+			platform::RemoveFile(Tree->Abs(GetMeta("Rock", asset)));
+			Tree->Write(GetMeta("Rock", asset), before);
+			steps.push_back(
+				FileStep(EAssetOpStep::Move, GetFile("Rock", asset), GetPicture(asset), GetFile("RockX", asset)));
+			steps.push_back(FileStep(EAssetOpStep::Move, GetMeta("Rock", asset), before, GetMeta("RockX", asset)));
+			files.emplace_back(GetFile("RockX", asset), GetPicture(asset));
+			files.emplace_back(GetMeta("RockX", asset), MakeMetaText(guid, { GetFile("Rock", asset) }));
+			written.push_back(RewriteStep(files.back().first, files.back().second, before));
+		}
+		steps.insert(steps.end(), written.begin(), written.end());
+		const SAssetOp op = MakeOp(std::move(steps));
+		const SAssetOp undo = RunAndInvert(op);
+		for (const auto& [name, text] : files)
+		{
+			platform::RemoveFile(Tree->Abs(name));
+			Tree->Write(name, text);
+		}
+		FString why;
+		ASSERT_TRUE(KeepForUndo(undo, Tree->Mounts, GetFolder(undo), why)) << why.CStr();
+		Git.Activity = VcsActivity_E::Rewriting;
+		const SAssetCommandResult result = RunAssetOp(*Tree->Writer, undo, true);
+		EXPECT_FALSE(result.IsOk());
+		EXPECT_TRUE(result.Report.Kept.empty()) << "nothing is gone yet";
+		ASSERT_FALSE(Tree->Writer->GetUnfinished().has_value());
+		if (bTakes)
+		{
+			Git.Clean();
+			ASSERT_TRUE(ReadAll(Git.Root).empty());
+		}
+		Git.Activity = VcsActivity_E::Quiet;
+		CloseEditor();
+		const std::vector<FString> texts = FindTexts();
+		for (const auto& [name, text] : files)
+		{
+			EXPECT_TRUE(std::ranges::contains(texts, text)) << "lost: " << name.CStr();
+		}
+		EXPECT_EQ(platform::Stat(GetFolder(op)).has_value(), bTakes);
+		EXPECT_EQ(platform::Stat(GetFolder(undo)).has_value(), bTakes);
 	}
 }
 
@@ -1946,5 +2674,82 @@ TEST(OpHandedOnMessagesTest, AStartThatLeftFilesWarnsAndNamesThem)
 	ASSERT_EQ(outcome.Problems.size(), 2u) << FileWorld_T::Describe(outcome).CStr() << ", the file and its meta";
 	EXPECT_EQ(outcome.Problems[0].Subject, "/Project/Зброя/Rifle.frt");
 	EXPECT_EQ(world.Tree.Read("/Project/Зброя/Rifle.frt"), "$type: FilesTest.Weapon\nDamage: 7\n");
+}
+
+// An editor that is closed tells nobody what its undo folders still have, and neither does one that had no time to. So each start
+// says it, until the files are where they belong.
+TEST(OpHandedOnMessagesTest, EveryStartNamesTheFolderThatStays)
+{
+	FileWorld_T world("Тека лишається");
+	world.WriteProject();
+	const std::filesystem::path root = world.Tree.Tree.ProjectDir();
+	const std::filesystem::path folder = GetUndoFolder(root, SGuid::NewRandom());
+	const FString name = FString::FromPath(folder.lexically_relative(root), EPathStyle::Generic);
+	ASSERT_TRUE(platform::MakeFolder(folder));
+	ASSERT_TRUE(platform::WriteFileText(folder / "0", "guid: 0"));
+	ASSERT_TRUE(platform::WriteFileText(folder / "1", "картинка"));
+	ASSERT_TRUE(platform::WriteFileText(
+		folder / "only-here.txt",
+		"These files are nowhere else.\n0\tContent/Зброя/Старий.png.meta\n1\tContent/Зброя/Старий.png\n"));
+	for (uint32 start = 0u; start < 3u; ++start)
+	{
+		SCOPED_TRACE(start);
+		world.Open();
+		const std::vector<SDiagnostic>& left = world.Registry->GetRepairs()->GetLeftAtStart();
+		ASSERT_EQ(left.size(), 1u);
+		EXPECT_EQ(left[0].Severity, ESeverity::Warning);
+		EXPECT_EQ(left[0].Subject, "/Project/Зброя/Старий.png");
+		EXPECT_EQ(left[0].File, name);
+		EXPECT_EQ(
+			left[0].Message,
+			FString::Format(
+				"'{}' stays: it has the only copy of 'Content/Зброя/Старий.png' and 1 more, 1 file and 1 .meta in all",
+				name));
+		EXPECT_TRUE(world.Registry->GetRepairs()->GetFinishedAtStart().empty());
+		world.Close();
+	}
+	world.Tree.Write("/Project/Зброя/Старий.png", "картинка");
+	world.Tree.Write("/Project/Зброя/Старий.png.meta", "guid: 0");
+	world.Open();
+	EXPECT_TRUE(world.Registry->GetRepairs()->GetLeftAtStart().empty());
+	EXPECT_FALSE(platform::Stat(folder).has_value());
+}
+
+// Whoever closes the editor while it ends an operation has no list to look at any more: the log has it.
+TEST(OpHandedOnMessagesTest, ClosingTheEditorLogsWhatWentIntoTheRecycleBin)
+{
+	FileWorld_T world("Кошик при закритті");
+	world.WriteProject();
+	LeaveADeletionUnfinished(world, 1u);
+	world.Tree.Vcs.SetLook({ VcsActivity_E::Rewriting, 1u, 0u });
+	world.Open();
+	CAssetRepairs& repairs = *world.Registry->GetRepairs();
+	const std::vector<UnfinishedOp_D> lines = repairs.GetUnfinishedOps();
+	ASSERT_EQ(lines.size(), 1u) << "git is at work: a start does not finish it";
+	// As `git reset --hard` does: another file is there, and not the same one with other bytes.
+	std::filesystem::remove(world.Tree.Abs("/Project/Зброя/Лук.frt"));
+	world.Tree.Write("/Project/Зброя/Лук.frt", "$type: FilesTest.Weapon\nDamage: 7\n");
+	world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 2u, 60000u });
+	(void)repairs.SubmitAbandon(lines[0].Mount, lines[0].Id, [] (const AssetOpOutcome_D&) {});
+	repairs.Tick(world.Now);
+	ASSERT_TRUE(repairs.IsWorking());
+	const std::filesystem::path journal = GetOpJournalPath(world.Tree.Tree.ProjectDir());
+	ASSERT_TRUE(test::WaitUntil([&] { return !platform::Stat(journal).has_value(); }, std::chrono::seconds(30)));
+	std::vector<FString> said;
+	{
+		test::CLogCapture log;
+		world.Close();
+		for (const test::CLogCapture::SEntry& entry : log.GetEntries())
+		{
+			if (entry.Text.Contains("in the Recycle Bin"))
+			{
+				said.push_back(entry.Text);
+			}
+		}
+	}
+	ASSERT_EQ(said.size(), 1u);
+	EXPECT_EQ(
+		said[0],
+		"The deletion of /Project/Зброя (6 files): 1 file that had changed is in the Recycle Bin as it was before.");
 }
 #endif

@@ -165,11 +165,13 @@ struct AssetOpRest_D
 };
 
 
-// A file as it was before an op, that only an undo folder has by now.
+// A file as it was before an op, or one that the op was to copy, that only an undo folder has by now.
 struct KeptFile_D
 {
-	FString Path;   // where it was, a mount path. Empty: nobody knows
-	FString File;   // where it is, from the root whose folder it is
+	FString Path;           // where it was, or was to come, a mount path. Empty: nobody knows
+	FString File;           // where it is, from the root whose folder it is
+	bool bNewer = false;    // as somebody has saved it since the op began
+	bool bCopied = false;   // what was to be copied to Path, which may have another file still
 };
 
 
@@ -306,8 +308,9 @@ public:
 	 * Run returns Failed. ~0u turns it off.
 	 */
 	void SetStopAfterStepForTest (uint32 Steps, TUniqueFunction<void()> OnStop = {});
-	// The same in the middle of the copy that is step Step of the logged op: half of its bytes are in its temporary file.
-	void SetStopInCopyForTest (uint32 Step, TUniqueFunction<void()> OnStop = {});
+	// The same in the middle of the copy that is step Step of the logged op: half of its bytes are in its temporary file, or,
+	// with bWhole, all of them, and it has no name yet.
+	void SetStopInCopyForTest (uint32 Step, TUniqueFunction<void()> OnStop = {}, bool bWhole = false);
 	// The next Run calls OnRun once, after it settled the journal and before it looks at the op: what a sync does to the
 	// disk between an op's plan and its run.
 	void SetBeforeRunForTest (TUniqueFunction<void(const SAssetOp&)> OnRun);
@@ -323,6 +326,7 @@ private:
 	SGuid AskedStashFor;   // the logged op whose files were looked for in the VCS's stash already
 	uint32 StopAfterStep = ~0u;
 	uint32 StopInCopy = ~0u;
+	bool bStopsWhole = false;
 	TUniqueFunction<void()> OnStopForTest;
 	TUniqueFunction<void(const SAssetOp&)> OnRunForTest;
 
@@ -376,9 +380,34 @@ private:
 		SAssetWriteReport& OutReport);
 	// Fills OutReport.Rest, for an op that is over; OutReport.Results are its.
 	void CountRest (const SAssetOp& Op, SAssetWriteReport& OutReport) const;
-	// Of an unfinished op that is not gone on with: puts back what it had moved and the VCS took away without having it. Done:
-	// as the log has it, by step. Not empty: why a file of it is still gone.
-	[[nodiscard]] FString PutBackAtEnd (const SOpJournalContents& Contents, SAssetWriteReport& OutReport) const;
+	// Of an unfinished op that is not gone on with: puts back what it had moved and the VCS took away without having it.
+	// Contents.Done: as the log has it, by step, and the copies that got their place here. Not empty: why a file of it is still
+	// gone.
+	[[nodiscard]] FString PutBackAtEnd (SOpJournalContents& Contents, SAssetWriteReport& OutReport);
+	// Of the copy Step: where its temporary file has all that was to be copied and nobody else has it, neither the original nor
+	// the VCS, it becomes the copy (bOutPlaced). Where the place is not free it goes to the undo folder, like any other file that
+	// is nowhere else. Not empty: it stays where it is, and why. Before anything writes into it or deletes it.
+	// bMayPlace: false for an op that leaves the tree as it was.
+	[[nodiscard]] FString TakeWholeCopy (
+		OpWatch_T& Watch,
+		const SAssetOp& Op,
+		size_t Step,
+		bool& bOutPlaced,
+		bool bMayPlace = true) const;
+	// The same of each copy of a logged op, before the first step of whoever goes on with it or gives it up. A copy that got its
+	// place is done from then on. bLast: nobody goes on with the op, and the temporary files that nobody needs go.
+	[[nodiscard]] FString TakeWholeCopies (
+		OpWatch_T& Watch,
+		const SAssetOp& Op,
+		std::vector<bool>& InOutDone,
+		bool bLast = false);
+	// The same of an op that ends with nothing done: no copy gets its place, and no temporary file is left.
+	[[nodiscard]] FString KeepWholeCopies (const SAssetOp& Op) const;
+	[[nodiscard]] bool KeepWholeCopy (
+		const SAssetOp& Op,
+		size_t Step,
+		const std::filesystem::path& Copy,
+		FString* OutError) const;
 	// Before the log forgets an op: says in the undo folders that it needed which files are nowhere else, so that whoever empties
 	// them leaves those (NoteOnlyCopies). Done: as the log has it. bMayGo: OpWatch_T::FindOnlyCopies.
 	[[nodiscard]] bool NoteWhatIsLeft (

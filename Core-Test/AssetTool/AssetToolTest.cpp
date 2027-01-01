@@ -58,6 +58,7 @@
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/OpUndo.h"
 #include "Assets/Meta/Validation.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Pipeline/ImporterTable.h"
@@ -69,6 +70,7 @@
 #include "Assets/Tools/BlenderTool.h"
 #include "Assets/Tools/ExternalTools.h"
 #include "Assets/Targets.h"
+#include "Assets/Vcs/GitVcsProvider.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
 #include "Jobs/WorkerPool.h"
@@ -2570,6 +2572,97 @@ TEST_F(AssetToolRegistryTest, AnOperationThatIsAbandonedGivesBackWhatIsGone)
 		abandoned.Output.Contains("Abandoned the operation \"test\" (2 files): 1 file that was gone was put back"))
 		<< abandoned.Output.CStr();
 	EXPECT_EQ(platform::ReadFileText(notes).value_or(FString()), "текст");
+}
+
+// `git clean` leaves the file alone that a copy is written into, and takes the original and the copies that had their names: both
+// verbs give the last one the place that it was made for, and no temporary file stays.
+TEST_F(AssetToolRegistryTest, TheLastCopyOfAFileOutlivesItsOperation)
+{
+	const std::filesystem::path git = platform::FindOnPath("git");
+	if (git.empty())
+	{
+		GTEST_SKIP() << "no git.exe on PATH";
+	}
+	WriteText(ProjectDir / ".gitignore", "Local/\n.*.tmp\n");
+	ASSERT_EQ(test::RunGit(git, ProjectDir, { "init", "-q" }).ExitCode, 0);
+	ASSERT_EQ(test::RunGit(git, ProjectDir, { "add", "--all" }).ExitCode, 0);
+	ASSERT_EQ(test::RunGit(git, ProjectDir, { "commit", "-q", "-m", "A project" }).ExitCode, 0);
+	const std::filesystem::path content = ProjectDir / "Content";
+	const assets::CMountTable mounts = test::meta::ResolveMounts(
+		paths::GetEngineDir(), paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(), ProjectDir);
+	const auto countFiles = [&content]
+	{
+		return std::ranges::count_if(
+			std::filesystem::recursive_directory_iterator(content),
+			[] (const std::filesystem::directory_entry& Entry) { return Entry.is_regular_file(); });
+	};
+	const ptrdiff_t before = countFiles();
+	for (const FStringView verb : { "--retry", "--abandon" })
+	{
+		SCOPED_TRACE(FString(verb).CStr());
+		WriteText(content / "Loose" / "a.txt", "one");
+		WriteText(content / "Loose" / "b.txt", "two");
+		assets::CGitVcsProvider provider;
+		ASSERT_TRUE(provider.Detect(FString::FromPath(content)));
+		assets::SAssetWriterDesc desc;
+		desc.Mounts = &mounts;
+		desc.Providers = { { assets::ProjectMountId, &provider } };
+		desc.OwnerRoot = ProjectDir;
+		desc.bHoldsLock = true;
+		assets::CAssetWriter writer(std::move(desc));
+		writer.SetStopInCopyForTest(2u, {}, true);
+		EXPECT_NE(
+			writer.Run(test::meta::MakeOp({
+				test::meta::PathStep(assets::EAssetOpStep::MakeFolder, "/Project/Loose2"),
+				test::meta::CopyStep("/Project/Loose/a.txt", "/Project/Loose2/a.txt", "one"),
+				test::meta::CopyStep("/Project/Loose/b.txt", "/Project/Loose2/b.txt", "two")
+			})).Error,
+			assets::EVcsError::None);
+		ASSERT_EQ(test::RunGit(git, ProjectDir, { "clean", "-qfd" }).ExitCode, 0);
+		ASSERT_EQ(countFiles(), before + 1) << "all but the temporary file";
+
+		const test::SProcessResult ended = RunOnProject({ FString("fix"), FString(verb) });
+		EXPECT_EQ(ended.ExitCode, 0) << ended.Output.CStr() << ended.Errors.CStr();
+		EXPECT_EQ(platform::ReadFileText(content / "Loose2" / "a.txt").value_or(FString()), "one");
+		EXPECT_EQ(platform::ReadFileText(content / "Loose2" / "b.txt").value_or(FString()), "two");
+		EXPECT_EQ(countFiles(), before + 2);
+		ASSERT_EQ(test::RunGit(git, ProjectDir, { "clean", "-qfd" }).ExitCode, 0);
+	}
+}
+
+// What only an undo folder has is a row of `fix` and of `validate` for as long as it is there, and no file of a commit.
+TEST_F(AssetToolRegistryTest, AnUndoFolderThatStaysIsARowOfEachRun)
+{
+	const std::filesystem::path folder = assets::GetUndoFolder(ProjectDir, assets::SGuid::NewRandom());
+	const FString name = FString::FromPath(folder.lexically_relative(ProjectDir), EPathStyle::Generic);
+	WriteText(folder / "4", "text");
+	WriteText(folder / "only-here.txt", "These files are nowhere else.\n4\tContent/Notes/a.txt\n");
+	const FString row = FString::Format(
+		"/Project/Notes/a.txt ({}): '{}' stays: it has the only copy of 'Content/Notes/a.txt'", name, name);
+	const auto countRows = [&row] (FStringView Text)
+	{
+		uint32 count = 0u;
+		for (uint32 at = Text.Find(row); at != FStringView::NotFound; at = Text.Find(row, at + 1u))
+		{
+			++count;
+		}
+		return count;
+	};
+	for (const FStringView verb : { "validate", "fix", "validate" })
+	{
+		SCOPED_TRACE(FString(verb).CStr());
+		const test::SProcessResult result = RunOnProject({ FString(verb) });
+		EXPECT_EQ(result.ExitCode, 0) << result.Output.CStr() << result.Errors.CStr();
+		EXPECT_EQ(countRows(result.Output), 1u) << result.Output.CStr() << result.Errors.CStr();
+	}
+	const test::SProcessResult limited = RunOnProject({ "validate", "/Project/Notes/нотатки.txt" });
+	EXPECT_EQ(countRows(limited.Output), 0u) << limited.Output.CStr();
+
+	WriteText(ProjectDir / "Content" / "Notes" / "a.txt", "text");
+	EXPECT_EQ(countRows(RunOnProject({ "validate" }).Output), 0u);
+	EXPECT_TRUE(std::filesystem::exists(folder)) << "validate removes nothing";
+	EXPECT_EQ(countRows(RunOnProject({ "fix" }).Output), 0u);
+	EXPECT_FALSE(std::filesystem::exists(folder));
 }
 
 // The verb of a retry sends whoever has run `git stash -u` meanwhile to `git stash pop`, and names what it had to leave.
