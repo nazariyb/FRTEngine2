@@ -327,7 +327,7 @@ fixed.
 | `META004` | a broken meta: a parse error, conflict markers, two `Guid:` lines | error | Lifecycle |
 | `META005` | a meta that parses and is not canonical (`resave --metas` rewrites it); never one a newer engine wrote, which this build reads and does not rewrite | warning | `validate` |
 | `META006` | a meta whose case differs from its source's | error | Lifecycle |
-| `META007` | a meta beside a file the rules exclude (a rule file too), or beside one of a class that takes no meta (a companion, an unclaimed file) | warning | `validate` |
+| `META007` | a meta beside a file the rules exclude (a rule file too), or beside one of a class that takes no meta (a companion, an unclaimed file); a file that no scan has come to yet gives no row | warning | `validate` |
 | `META008` | `MissingMeta`: a lost meta that no repair will restore (no verified copy, its GUID live in another meta, a read-only file or `Safety.AutoRepairMetas: false`), or a new file that an orphan meta matches and that is not paired automatically (ambiguous, read-only, or `Safety.OrphanPairing: false`) | error | Lifecycle |
 | `META009` | an orphan meta that matches a new file and is not paired with it automatically: by content outside the move window, or a match that `META008` reports (relink suggestion) | info | Lifecycle |
 | `VCS001` | CRLF in a hashed FRT text file; since M6 such a source builds Transient (in memory, never written to the DDC or `BuildState`; a `.csv`'s Translate step and its table both, M10) and still loads | error | Lifecycle (metas), `validate` (rule files; `.yml`, `.frt`, `.csv`, `.ini`, `.frtinputmap`, `.frtinputaction` sources), the build service (a source it builds) |

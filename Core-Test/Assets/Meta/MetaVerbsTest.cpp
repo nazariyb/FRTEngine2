@@ -343,6 +343,29 @@ TEST(MetaVerbs, ValidateListsTheRegistrysProblemsAndTheRulesOnlyItRuns)
 	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty()) << "a report-only run writes nothing";
 }
 
+// An operation or a person writes a file beside its meta, and the next scan is yet to come: nobody deletes that meta. Only of a
+// file that the rules exclude it is said that its meta is good for nothing.
+TEST(MetaVerbs, AMetaWhoseFileIsNotRecordedYetIsNoMetaOfAnExcludedFile)
+{
+	CVerbTree tree("Щойно з'явився");
+	tree.WriteProjectRules("FormatVersion: 1\nScan: { Exclude: [ \"*.bak\" ] }\n");
+	tree.WriteMeta("Late.png", MetaText(GuidA));
+	tree.WriteMeta("Late.bak", MetaText(GuidB));
+	tree.WriteMeta("Late.tmp", MetaText("7b2f8b4cad1053e79f2b3c4d5e6f7a82"));
+	tree.WriteMeta("Sub/Late.png", MetaText("6a1e7a3b9c0f42d68e1a2b3c4d5e6f71"));
+	CVerbRig rig(tree, true);
+	ASSERT_TRUE(rig.bOpened);
+	tree.WritePng("Late.png");
+	tree.WriteProjectContent("Late.bak", "a copy");
+	tree.WriteProjectContent("Late.tmp", "temporary");
+	tree.WritePng("Sub/Late.png");
+	const std::vector<SDiagnostic> problems = rig.Validate();
+	EXPECT_EQ(Find(problems, Meta007, P("Late.png.meta")), nullptr) << Describe(problems).CStr();
+	EXPECT_EQ(Find(problems, Meta007, P("Sub/Late.png.meta")), nullptr) << Describe(problems).CStr();
+	EXPECT_NE(Find(problems, Meta007, P("Late.bak.meta")), nullptr) << Describe(problems).CStr();
+	EXPECT_NE(Find(problems, Meta007, P("Late.tmp.meta")), nullptr) << Describe(problems).CStr();
+}
+
 TEST(MetaVerbs, ValidateLimitedToStagedPathsQuickAndWithValidationSeveritiesKeepsOnlyWhatItMust)
 {
 	CVerbTree tree("Обмежено");

@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/Discovery/BuiltinExcludes.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/DocumentWriters.h"
 #include "Assets/Meta/IdLedger.h"
@@ -326,7 +327,7 @@ private:
 		{
 			const std::optional<std::filesystem::path> path = Mounts.FromMountPath(*source);
 			const std::optional<platform::SFileStat> stat = path.has_value() ? platform::Stat(*path) : std::nullopt;
-			if (stat.has_value() && !stat->bDirectory)
+			if (stat.has_value() && !stat->bDirectory && IsExcluded(*source))
 			{
 				Add(ESeverity::Warning, Meta007, Meta.MountPath,
 					FString::Format(
@@ -525,28 +526,48 @@ private:
 		});
 	}
 
-	// ---- RULE003: primary directories ----
+	// ---- The rules of a folder ----
 
-	TStringMap<std::shared_ptr<const SScanScope>> PrimaryScopes;   // by folder
+	TStringMap<std::shared_ptr<const SScanScope>> FolderScopes;
+
+	[[nodiscard]] const SScanScope* FindScope (FStringView Folder)
+	{
+		if (Options.Rules == nullptr)
+		{
+			return nullptr;
+		}
+		const FString folder(Folder);
+		auto found = FolderScopes.find(folder);
+		if (found == FolderScopes.end())
+		{
+			std::vector<SDiagnostic> ignored;
+			found = FolderScopes.emplace(folder, Options.Rules->OpenFolderScope(folder, ignored)).first;
+		}
+		return found->second.get();
+	}
+
+	// Whether no scan records the file. One that is not recorded yet has come since the last one.
+	[[nodiscard]] bool IsExcluded (FStringView File)
+	{
+		const SScanScope* const scope = FindScope(GetMountPathParent(File));
+		return IsRuleFileName(GetMountPathLeaf(File))
+			|| (scope != nullptr && !Options.Rules->Classify(*scope, File).has_value());
+	}
+
+	// ---- RULE003: primary directories ----
 
 	// A primary asset outside every directory that PrimaryAssetTypes gives its type.
 	void CheckPrimaryDirectory (const SFileData& File)
 	{
 		SAssetData asset;
-		if (Options.Rules == nullptr || !File.Record.IsValid() || !View.GetRecord(File.Record, asset)
+		if (!File.Record.IsValid() || !View.GetRecord(File.Record, asset)
 			|| GetPrimaryAlias(asset.AssetType, asset.Type).IsEmpty())
 		{
 			return;
 		}
-		const FString folder(GetMountPathParent(File.MountPath));
-		auto found = PrimaryScopes.find(folder);
-		if (found == PrimaryScopes.end())
-		{
-			std::vector<SDiagnostic> ignored;
-			found = PrimaryScopes.emplace(folder, Options.Rules->OpenFolderScope(folder, ignored)).first;
-		}
-		const std::optional<SPrimaryDirectories> missed = found->second != nullptr
-			? Options.Rules->FindMissedPrimaryDirectories(*found->second, File.MountPath, asset.Type)
+		const SScanScope* const scope = FindScope(GetMountPathParent(File.MountPath));
+		const std::optional<SPrimaryDirectories> missed = scope != nullptr
+			? Options.Rules->FindMissedPrimaryDirectories(*scope, File.MountPath, asset.Type)
 			: std::nullopt;
 		if (missed)
 		{
