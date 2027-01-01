@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -19,9 +20,12 @@
 
 #include "AssetWriterTestUtils.h"
 #include "FileCommandsTestUtils.h"
+#include "Log/LogCapture.h"
 #include "TestCommon.h"
+#include "TestProcess.h"
 
 #include "Assets/Meta/AssetCommands.h"
+#include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
@@ -29,6 +33,7 @@
 #include "Assets/Meta/OpSummary.h"
 #include "Assets/Meta/OpUndo.h"
 #include "Assets/Meta/ProblemList.h"
+#include "Assets/MountPaths.h"
 #include "Assets/RecordFrames.h"
 #include "Assets/Vcs/NoneVcsProvider.h"
 #include "Containers/String.h"
@@ -1229,6 +1234,43 @@ TEST_F(OpHandedOnTest_T, AFileThatWasSavedInPlaceIsNamedWhereItBelongs)
 	}
 }
 
+// A start names it first: a person looks for his picture, and not for the settings beside it.
+TEST_F(OpHandedOnTest_T, AFolderThatStaysNamesAFileBeforeAMetaAndCountsBoth)
+{
+	const std::filesystem::path root = Tree->Tree.ProjectDir();
+	const std::filesystem::path folder = GetFolder(MakeDeletion());
+	const FString name = FString::FromPath(folder.lexically_relative(root), EPathStyle::Generic);
+	const auto describe = [&] (std::span<const FStringView> Files)
+	{
+		FString note = "Ці файли є тільки тут.\n";
+		EXPECT_TRUE(platform::MakeFolder(folder));
+		for (size_t file = 0u; file < Files.size(); ++file)
+		{
+			EXPECT_TRUE(platform::WriteFileText(folder / FString::Format("{}", file).ToPath(), kOnly));
+			note.AppendFormat("{}\tContent/{}\n", file, Files[file]);
+		}
+		EXPECT_TRUE(platform::WriteFileText(folder / "only-here.txt", note));
+		FString why;
+		EXPECT_FALSE(RemoveUndoFolder(root, folder, &why));
+		EXPECT_TRUE(platform::RemoveTree(folder));
+		return why;
+	};
+	const FStringView one[] = { "a.png.meta" };
+	EXPECT_EQ(describe(one), FString::Format("'{}' stays: it has the only copy of 'Content/a.png.meta'", name));
+	const FStringView files[] = { "a.png", "б.png", "c.png" };
+	EXPECT_EQ(describe(files), FString::Format("'{}' stays: it has the only copy of 'Content/a.png' and 2 more", name));
+	const FStringView both[] = { "a.png.meta", "б.png", "b.png.meta", "c.png" };
+	EXPECT_EQ(
+		describe(both),
+		FString::Format(
+			"'{}' stays: it has the only copy of 'Content/б.png' and 3 more, 2 files and 2 .metas in all", name));
+	const FStringView pair[] = { "a.png.meta", "б.png" };
+	EXPECT_EQ(
+		describe(pair),
+		FString::Format(
+			"'{}' stays: it has the only copy of 'Content/б.png' and 1 more, 1 file and 1 .meta in all", name));
+}
+
 // Nobody is asked of an operation that gave up before its first file, nor of one that came to its end beside a command: what
 // was taken meanwhile is in its folder alone. Also without an undo, where the folder has only the second names.
 TEST_F(OpHandedOnTest_T, WhatACommandTakesFromAnOperationThatEndsByItselfStaysInItsFolder)
@@ -2343,5 +2385,82 @@ TEST(OpHandedOnMessagesTest, AStartThatLeftFilesWarnsAndNamesThem)
 	ASSERT_EQ(outcome.Problems.size(), 2u) << FileWorld_T::Describe(outcome).CStr() << ", the file and its meta";
 	EXPECT_EQ(outcome.Problems[0].Subject, "/Project/Зброя/Rifle.frt");
 	EXPECT_EQ(world.Tree.Read("/Project/Зброя/Rifle.frt"), "$type: FilesTest.Weapon\nDamage: 7\n");
+}
+
+// An editor that is closed tells nobody what its undo folders still have, and neither does one that had no time to. So each start
+// says it, until the files are where they belong.
+TEST(OpHandedOnMessagesTest, EveryStartNamesTheFolderThatStays)
+{
+	FileWorld_T world("Тека лишається");
+	world.WriteProject();
+	const std::filesystem::path root = world.Tree.Tree.ProjectDir();
+	const std::filesystem::path folder = GetUndoFolder(root, SGuid::NewRandom());
+	const FString name = FString::FromPath(folder.lexically_relative(root), EPathStyle::Generic);
+	ASSERT_TRUE(platform::MakeFolder(folder));
+	ASSERT_TRUE(platform::WriteFileText(folder / "0", "guid: 0"));
+	ASSERT_TRUE(platform::WriteFileText(folder / "1", "картинка"));
+	ASSERT_TRUE(platform::WriteFileText(
+		folder / "only-here.txt",
+		"These files are nowhere else.\n0\tContent/Зброя/Старий.png.meta\n1\tContent/Зброя/Старий.png\n"));
+	for (uint32 start = 0u; start < 3u; ++start)
+	{
+		SCOPED_TRACE(start);
+		world.Open();
+		const std::vector<SDiagnostic>& left = world.Registry->GetRepairs()->GetLeftAtStart();
+		ASSERT_EQ(left.size(), 1u);
+		EXPECT_EQ(left[0].Severity, ESeverity::Warning);
+		EXPECT_EQ(left[0].Subject, "/Project/Зброя/Старий.png");
+		EXPECT_EQ(left[0].File, name);
+		EXPECT_EQ(
+			left[0].Message,
+			FString::Format(
+				"'{}' stays: it has the only copy of 'Content/Зброя/Старий.png' and 1 more, 1 file and 1 .meta in all",
+				name));
+		EXPECT_TRUE(world.Registry->GetRepairs()->GetFinishedAtStart().empty());
+		world.Close();
+	}
+	world.Tree.Write("/Project/Зброя/Старий.png", "картинка");
+	world.Tree.Write("/Project/Зброя/Старий.png.meta", "guid: 0");
+	world.Open();
+	EXPECT_TRUE(world.Registry->GetRepairs()->GetLeftAtStart().empty());
+	EXPECT_FALSE(platform::Stat(folder).has_value());
+}
+
+// Whoever closes the editor while it ends an operation has no list to look at any more: the log has it.
+TEST(OpHandedOnMessagesTest, ClosingTheEditorLogsWhatWentIntoTheRecycleBin)
+{
+	FileWorld_T world("Кошик при закритті");
+	world.WriteProject();
+	LeaveADeletionUnfinished(world, 1u);
+	world.Tree.Vcs.SetLook({ VcsActivity_E::Rewriting, 1u, 0u });
+	world.Open();
+	CAssetRepairs& repairs = *world.Registry->GetRepairs();
+	const std::vector<UnfinishedOp_D> lines = repairs.GetUnfinishedOps();
+	ASSERT_EQ(lines.size(), 1u) << "git is at work: a start does not finish it";
+	// As `git reset --hard` does: another file is there, and not the same one with other bytes.
+	std::filesystem::remove(world.Tree.Abs("/Project/Зброя/Лук.frt"));
+	world.Tree.Write("/Project/Зброя/Лук.frt", "$type: FilesTest.Weapon\nDamage: 7\n");
+	world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 2u, 60000u });
+	(void)repairs.SubmitAbandon(lines[0].Mount, lines[0].Id, [] (const AssetOpOutcome_D&) {});
+	repairs.Tick(world.Now);
+	ASSERT_TRUE(repairs.IsWorking());
+	const std::filesystem::path journal = GetOpJournalPath(world.Tree.Tree.ProjectDir());
+	ASSERT_TRUE(test::WaitUntil([&] { return !platform::Stat(journal).has_value(); }, std::chrono::seconds(30)));
+	std::vector<FString> said;
+	{
+		test::CLogCapture log;
+		world.Close();
+		for (const test::CLogCapture::SEntry& entry : log.GetEntries())
+		{
+			if (entry.Text.Contains("in the Recycle Bin"))
+			{
+				said.push_back(entry.Text);
+			}
+		}
+	}
+	ASSERT_EQ(said.size(), 1u);
+	EXPECT_EQ(
+		said[0],
+		"The deletion of /Project/Зброя (6 files): 1 file that had changed is in the Recycle Bin as it was before.");
 }
 #endif

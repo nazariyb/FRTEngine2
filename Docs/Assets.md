@@ -3688,8 +3688,10 @@ a crash the next start finishes the operation; each step can run twice without h
   takes later work away: a file that was saved since makes the undo refuse, by name, with nothing written. What is kept
   goes when the process that owns the project starts or ends, but for what an unfinished operation needs. A folder that has
   the only copy of a file stays as well, however the operation ended that git or somebody else had disturbed: `only-here.txt`
-  in it names the file and its place, and the log says so at every start until the file is somewhere else or the folder is
-  deleted. A copy that somebody has saved over is no such file while the original is there. Nor is a `.meta` whose asset has
+  in it names the file and its place, and every start says so, in the log and as a warning among what it has left, until the
+  file is somewhere else or the folder is deleted; `validate` and `fix` print the same row. It names a file before a `.meta`
+  and says how many of each there are: "'Local/Assets/Undo/<operation>' stays: it has the only copy of 'Content/Rock/a.png'
+  and 3 more, 2 files and 2 .metas in all". A copy that somebody has saved over is no such file while the original is there. Nor is a `.meta` whose asset has
   one that says all of it: the same GUID, the same settings, and every place, name and GUID that the asset had before. A
   comment in the kept one does count. The line of the command says it too, "1 file as it was before is nowhere but in 'Local/Assets/Undo/<operation>'",
   and its "Details" name each file. An undo that is asked for a second time keeps its files in a new folder and leaves that

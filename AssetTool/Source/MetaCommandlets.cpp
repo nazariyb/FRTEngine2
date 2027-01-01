@@ -373,6 +373,25 @@ FString GuidOf (const assets::CRegistryView& View, FStringView Source)
 	return assets::CAssetWriter(std::move(desc));
 }
 
+// A row for each undo folder that has the only copy of a file, for as long as it is there.
+void AddKeptFolders (
+	const CCommandletContext& Context,
+	const assets::CMountTable& Mounts,
+	std::vector<SDiagnostic>& Out)
+{
+	FString error;
+	const std::optional<assets::SOpJournalEntry> unfinished =
+		MakeOwnWriter(Context, Mounts, {}, false).GetUnfinished(&error);
+	if (!error.IsEmpty())
+	{
+		return;   // whose files the operation there needs, nobody knows
+	}
+	for (const assets::KeptFolder_D& folder : assets::FindKeptFolders(Context.GetMountRoot(), unfinished))
+	{
+		Out.push_back(assets::MakeKeptFolderProblem(folder, Context.GetMountRoot(), Mounts));
+	}
+}
+
 /**
  * fix --retry and fix --abandon: what the two buttons of the problems panel do with an operation that waits for a person
  * (CAssetWriter::FinishByItself). It opens no registry and repairs nothing else, so what it says is about that operation alone.
@@ -690,6 +709,11 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 		problem.Severity = ESeverity::Error;
 		problem.Subject = Context.GetMountName();
 		problem.Message = std::move(waiting);
+	}
+	// Neither a commit nor a part of the content has anything to do with them.
+	if (!bLimited)
+	{
+		AddKeptFolders(Context, *run.Mounts, problems);
 	}
 	// A refusal of this run's plan (a file it does not write) is no registry problem, and neither is one of a row pin: shown
 	// once, with the rest.

@@ -670,9 +670,20 @@ bool NoteAllOnlyCopies (const std::filesystem::path& OwnerRoot, FString* OutErro
 	return true;
 }
 
-bool RemoveUndoFolder (const std::filesystem::path& OwnerRoot, const std::filesystem::path& UndoFolder, FString* OutWhy)
+
+namespace
 {
-	std::vector<FString> left;   // where each belongs, or its name in the folder
+/**
+ * What UndoFolder has that is nowhere else, by what it says of itself; nullopt: nothing. A person looks for his picture and not
+ * for the settings beside it, so a .meta is named only where there is nothing else. bWrites: takes back what is said of files
+ * that are where they belong again.
+ */
+[[nodiscard]] std::optional<KeptFolder_D> FindKept (
+	const std::filesystem::path& OwnerRoot,
+	const std::filesystem::path& UndoFolder,
+	bool bWrites)
+{
+	std::vector<std::pair<FString, FString>> left;   // of each its name in the folder, and where it belongs
 	if (const std::vector<std::pair<FString, FString>> files = ReadOnlyCopies(UndoFolder); !files.empty())
 	{
 		const KeptNames_T names(UndoFolder.parent_path());
@@ -692,39 +703,64 @@ bool RemoveUndoFolder (const std::filesystem::path& OwnerRoot, const std::filesy
 			}
 			if (!bHandedOn)
 			{
-				left.push_back(files[begin].second.IsEmpty() ? files[begin].first : files[begin].second);
+				left.push_back(files[begin]);
 				stay.insert(stay.end(), files.begin() + begin, files.begin() + end);
 			}
 			begin = end;
 		}
-		if (!left.empty() && stay.size() != files.size())
+		if (bWrites && !left.empty() && stay.size() != files.size())
 		{
 			(void)WriteOnlyCopies(UndoFolder, stay, nullptr);   // the others are where they belong again
 		}
 	}
-	if (!left.empty())
+	if (left.empty())
 	{
-		const FString why = FString::Format(
-			"'{}' stays: it has the only copy of '{}'{}",
-			unicode::ToDisplayText(FString::FromPath(UndoFolder.lexically_relative(OwnerRoot), EPathStyle::Generic)),
-			unicode::ToDisplayText(left.front()),
-			left.size() > 1u ? FString::Format(" and {} more", left.size() - 1u) : FString());
-		log::Warning(log::Assets, "{}.", why);
-		if (OutWhy != nullptr)
-		{
-			*OutWhy = why;
-		}
-		return false;
+		return std::nullopt;
+	}
+	const auto isMeta = [] (const std::pair<FString, FString>& File) { return GetMetaSource(File.second).has_value(); };
+	const size_t metas = static_cast<size_t>(std::ranges::count_if(left, isMeta));
+	const size_t others = left.size() - metas;
+	const std::pair<FString, FString>& named = others != 0u ? *std::ranges::find_if_not(left, isMeta) : left.front();
+	KeptFolder_D kept { UndoFolder };
+	if (!named.second.IsEmpty())
+	{
+		kept.Place = OwnerRoot / named.second.ToPath();
+	}
+	kept.Why = FString::Format(
+		"'{}' stays: it has the only copy of '{}'{}",
+		unicode::ToDisplayText(FString::FromPath(UndoFolder.lexically_relative(OwnerRoot), EPathStyle::Generic)),
+		unicode::ToDisplayText(named.second.IsEmpty() ? named.first : named.second),
+		left.size() > 1u ? FString::Format(" and {} more", left.size() - 1u) : FString());
+	if (others != 0u && metas != 0u)
+	{
+		kept.Why.AppendFormat(
+			", {} file{} and {} .meta{} in all", others, others == 1u ? "" : "s", metas, metas == 1u ? "" : "s");
+	}
+	return kept;
+}
+
+[[nodiscard]] std::optional<KeptFolder_D> RemoveOrKeep (
+	const std::filesystem::path& OwnerRoot,
+	const std::filesystem::path& UndoFolder)
+{
+	std::optional<KeptFolder_D> kept = FindKept(OwnerRoot, UndoFolder, true);
+	if (kept.has_value())
+	{
+		log::Warning(log::Assets, "{}.", kept->Why);
+		return kept;
 	}
 	FString error;
 	if (!platform::RemoveTree(UndoFolder, &error))
 	{
 		log::Info(log::Assets, "Kept for an undo that cannot come any more, and not removed: {}", error);
 	}
-	return true;
+	return std::nullopt;
 }
 
-void EmptyUndoFolders (const std::filesystem::path& OwnerRoot, const std::optional<SOpJournalEntry>& Unfinished)
+// The folders of operations in OwnerRoot that Unfinished does not need.
+[[nodiscard]] std::vector<std::filesystem::path> ListUnneeded (
+	const std::filesystem::path& OwnerRoot,
+	const std::optional<SOpJournalEntry>& Unfinished)
 {
 	const std::filesystem::path dir = GetUndoDir(OwnerRoot);
 	// Somebody may have put a link in its place: what lies behind it is not known to be the engine's.
@@ -735,7 +771,7 @@ void EmptyUndoFolders (const std::filesystem::path& OwnerRoot, const std::option
 	});
 	if (bLink)
 	{
-		return;
+		return {};
 	}
 	std::vector<SGuid> needed;
 	if (Unfinished.has_value())
@@ -762,9 +798,68 @@ void EmptyUndoFolders (const std::filesystem::path& OwnerRoot, const std::option
 		}
 		return true;
 	});
-	for (const std::filesystem::path& folder : gone)
+	return gone;
+}
+}
+
+
+bool RemoveUndoFolder (const std::filesystem::path& OwnerRoot, const std::filesystem::path& UndoFolder, FString* OutWhy)
+{
+	std::optional<KeptFolder_D> kept = RemoveOrKeep(OwnerRoot, UndoFolder);
+	if (kept.has_value() && OutWhy != nullptr)
 	{
-		(void)RemoveUndoFolder(OwnerRoot, folder);
+		*OutWhy = std::move(kept->Why);
 	}
+	return !kept.has_value();
+}
+
+std::vector<KeptFolder_D> EmptyUndoFolders (
+	const std::filesystem::path& OwnerRoot,
+	const std::optional<SOpJournalEntry>& Unfinished)
+{
+	std::vector<KeptFolder_D> stay;
+	for (const std::filesystem::path& folder : ListUnneeded(OwnerRoot, Unfinished))
+	{
+		if (std::optional<KeptFolder_D> kept = RemoveOrKeep(OwnerRoot, folder); kept.has_value())
+		{
+			stay.push_back(std::move(*kept));
+		}
+	}
+	return stay;
+}
+
+std::vector<KeptFolder_D> FindKeptFolders (
+	const std::filesystem::path& OwnerRoot,
+	const std::optional<SOpJournalEntry>& Unfinished)
+{
+	std::vector<KeptFolder_D> stay;
+	for (const std::filesystem::path& folder : ListUnneeded(OwnerRoot, Unfinished))
+	{
+		if (std::optional<KeptFolder_D> kept = FindKept(OwnerRoot, folder, false); kept.has_value())
+		{
+			stay.push_back(std::move(*kept));
+		}
+	}
+	return stay;
+}
+
+SDiagnostic MakeKeptFolderProblem (
+	const KeptFolder_D& Folder,
+	const std::filesystem::path& OwnerRoot,
+	const CMountTable& Mounts)
+{
+	SDiagnostic problem;
+	problem.Severity = ESeverity::Warning;
+	problem.Subject = !Folder.Place.empty() ? Mounts.ToMountPath(Folder.Place).value_or(FString()) : FString();
+	for (const SMount& mount : Mounts.GetMounts())
+	{
+		if (problem.Subject.IsEmpty() && platform::NormalizePath(mount.OwnerRoot) == platform::NormalizePath(OwnerRoot))
+		{
+			problem.Subject = mount.GetRootMountPath();
+		}
+	}
+	problem.File = FString::FromPath(Folder.Folder.lexically_relative(OwnerRoot), EPathStyle::Generic);
+	problem.Message = Folder.Why;
+	return problem;
 }
 }

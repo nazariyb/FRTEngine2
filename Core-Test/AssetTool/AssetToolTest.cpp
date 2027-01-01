@@ -58,6 +58,7 @@
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/OpUndo.h"
 #include "Assets/Meta/Validation.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Pipeline/ImporterTable.h"
@@ -2627,6 +2628,41 @@ TEST_F(AssetToolRegistryTest, TheLastCopyOfAFileOutlivesItsOperation)
 		EXPECT_EQ(countFiles(), before + 2);
 		ASSERT_EQ(test::RunGit(git, ProjectDir, { "clean", "-qfd" }).ExitCode, 0);
 	}
+}
+
+// What only an undo folder has is a row of `fix` and of `validate` for as long as it is there, and no file of a commit.
+TEST_F(AssetToolRegistryTest, AnUndoFolderThatStaysIsARowOfEachRun)
+{
+	const std::filesystem::path folder = assets::GetUndoFolder(ProjectDir, assets::SGuid::NewRandom());
+	const FString name = FString::FromPath(folder.lexically_relative(ProjectDir), EPathStyle::Generic);
+	WriteText(folder / "4", "text");
+	WriteText(folder / "only-here.txt", "These files are nowhere else.\n4\tContent/Notes/a.txt\n");
+	const FString row = FString::Format(
+		"/Project/Notes/a.txt ({}): '{}' stays: it has the only copy of 'Content/Notes/a.txt'", name, name);
+	const auto countRows = [&row] (FStringView Text)
+	{
+		uint32 count = 0u;
+		for (uint32 at = Text.Find(row); at != FStringView::NotFound; at = Text.Find(row, at + 1u))
+		{
+			++count;
+		}
+		return count;
+	};
+	for (const FStringView verb : { "validate", "fix", "validate" })
+	{
+		SCOPED_TRACE(FString(verb).CStr());
+		const test::SProcessResult result = RunOnProject({ FString(verb) });
+		EXPECT_EQ(result.ExitCode, 0) << result.Output.CStr() << result.Errors.CStr();
+		EXPECT_EQ(countRows(result.Output), 1u) << result.Output.CStr() << result.Errors.CStr();
+	}
+	const test::SProcessResult limited = RunOnProject({ "validate", "/Project/Notes/нотатки.txt" });
+	EXPECT_EQ(countRows(limited.Output), 0u) << limited.Output.CStr();
+
+	WriteText(ProjectDir / "Content" / "Notes" / "a.txt", "text");
+	EXPECT_EQ(countRows(RunOnProject({ "validate" }).Output), 0u);
+	EXPECT_TRUE(std::filesystem::exists(folder)) << "validate removes nothing";
+	EXPECT_EQ(countRows(RunOnProject({ "fix" }).Output), 0u);
+	EXPECT_FALSE(std::filesystem::exists(folder));
 }
 
 // The verb of a retry sends whoever has run `git stash -u` meanwhile to `git stash pop`, and names what it had to leave.
