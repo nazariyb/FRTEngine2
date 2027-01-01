@@ -3581,8 +3581,8 @@ a crash the next start finishes the operation; each step can run twice without h
   While a stash has such a file, the operation waits for `git stash pop` like any other. When any file is again where the
   deletion had taken one away, whatever it holds (`git reset --hard`), nothing is deleted a second time: the operation waits
   for a person. A file that is at its place with other bytes stays there, and what was kept of the deleted one goes to the
-  Recycle Bin: "3 files that had changed are in the Recycle Bin as they were before" (in the log when the editor closes
-  meanwhile). A start that finished an operation and
+  Recycle Bin: "3 files that had changed are in the Recycle Bin as they were before" (in the log too, since the editor
+  may be closing). A start that finished an operation and
   left files as they were says so as a warning, whose "Details" name them.
 - **A copy that was interrupted.** A copy is written into a file of its own beside its place first,
   `.<operation>-<step>.tmp`, and gets its name when it is whole. The `.gitignore` of a project names such files, so the

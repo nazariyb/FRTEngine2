@@ -1994,7 +1994,7 @@ uint32 GetStartWaitMs () noexcept
 	return problems;
 }
 
-// Of an op that ends while the editor closes: nobody is there any more who would be told.
+// Whoever closes the editor meanwhile reads no line of it any more.
 void LogBinned (const SAssetOp& Op, const SAssetWriteReport& Report)
 {
 	if (!Report.Binned.empty())
@@ -3030,10 +3030,7 @@ struct CAssetRepairs::SImpl
 	void OnRun (QueuedRun_D& Run)
 	{
 		TakeWriterSetResult(Run.Set);   // an earlier op that this run finished is told of first
-		if (bEndsWaits)
-		{
-			LogBinned(Run.Op.Op, Run.Op.Report);
-		}
+		LogBinned(Run.Op.Op, Run.Op.Report);
 		if (bStopping)
 		{
 			ActiveOp.reset();
@@ -3214,10 +3211,7 @@ struct CAssetRepairs::SImpl
 		}
 		for (const EndedOp_D& ended : Result.Ended)
 		{
-			if (bEndsWaits)
-			{
-				LogBinned(ended.Op, ended.Report);
-			}
+			LogBinned(ended.Op, ended.Report);
 		}
 		if (bStopping)
 		{

@@ -2720,41 +2720,51 @@ TEST(OpHandedOnMessagesTest, EveryStartNamesTheFolderThatStays)
 	EXPECT_FALSE(platform::Stat(folder).has_value());
 }
 
-// Whoever closes the editor while it ends an operation has no list to look at any more: the log has it.
+// Whoever closes the editor while it ends an operation has no list to look at any more: the log has it, also when the operation
+// was over while the closing window was still drawn.
 TEST(OpHandedOnMessagesTest, ClosingTheEditorLogsWhatWentIntoTheRecycleBin)
 {
-	FileWorld_T world("Кошик при закритті");
-	world.WriteProject();
-	LeaveADeletionUnfinished(world, 1u);
-	world.Tree.Vcs.SetLook({ VcsActivity_E::Rewriting, 1u, 0u });
-	world.Open();
-	CAssetRepairs& repairs = *world.Registry->GetRepairs();
-	const std::vector<UnfinishedOp_D> lines = repairs.GetUnfinishedOps();
-	ASSERT_EQ(lines.size(), 1u) << "git is at work: a start does not finish it";
-	// As `git reset --hard` does: another file is there, and not the same one with other bytes.
-	std::filesystem::remove(world.Tree.Abs("/Project/Зброя/Лук.frt"));
-	world.Tree.Write("/Project/Зброя/Лук.frt", "$type: FilesTest.Weapon\nDamage: 7\n");
-	world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 2u, 60000u });
-	(void)repairs.SubmitAbandon(lines[0].Mount, lines[0].Id, [] (const AssetOpOutcome_D&) {});
-	repairs.Tick(world.Now);
-	ASSERT_TRUE(repairs.IsWorking());
-	const std::filesystem::path journal = GetOpJournalPath(world.Tree.Tree.ProjectDir());
-	ASSERT_TRUE(test::WaitUntil([&] { return !platform::Stat(journal).has_value(); }, std::chrono::seconds(30)));
-	std::vector<FString> said;
+	for (const bool bOverBefore : { false, true })
 	{
-		test::CLogCapture log;
-		world.Close();
-		for (const test::CLogCapture::SEntry& entry : log.GetEntries())
+		SCOPED_TRACE(bOverBefore ? "the operation is over before the editor ends" : "the editor ends first");
+		FileWorld_T world(bOverBefore ? "Кошик перед закриттям" : "Кошик при закритті");
+		world.WriteProject();
+		LeaveADeletionUnfinished(world, 1u);
+		world.Tree.Vcs.SetLook({ VcsActivity_E::Rewriting, 1u, 0u });
+		world.Open();
+		CAssetRepairs& repairs = *world.Registry->GetRepairs();
+		const std::vector<UnfinishedOp_D> lines = repairs.GetUnfinishedOps();
+		ASSERT_EQ(lines.size(), 1u) << "git is at work: a start does not finish it";
+		// As `git reset --hard` does: another file is there, and not the same one with other bytes.
+		std::filesystem::remove(world.Tree.Abs("/Project/Зброя/Лук.frt"));
+		world.Tree.Write("/Project/Зброя/Лук.frt", "$type: FilesTest.Weapon\nDamage: 7\n");
+		world.Tree.Vcs.SetLook({ VcsActivity_E::Quiet, 2u, 60000u });
+		(void)repairs.SubmitAbandon(lines[0].Mount, lines[0].Id, [] (const AssetOpOutcome_D&) {});
+		repairs.Tick(world.Now);
+		ASSERT_TRUE(repairs.IsWorking());
+		const std::filesystem::path journal = GetOpJournalPath(world.Tree.Tree.ProjectDir());
+		ASSERT_TRUE(test::WaitUntil([&] { return !platform::Stat(journal).has_value(); }, std::chrono::seconds(30)));
+		std::vector<FString> said;
 		{
-			if (entry.Text.Contains("in the Recycle Bin"))
+			test::CLogCapture log;
+			if (bOverBefore)
 			{
-				said.push_back(entry.Text);
+				world.Settle(0u);
+				EXPECT_TRUE(repairs.GetUnfinishedOps().empty());
+			}
+			world.Close();
+			for (const test::CLogCapture::SEntry& entry : log.GetEntries())
+			{
+				if (entry.Text.Contains("in the Recycle Bin"))
+				{
+					said.push_back(entry.Text);
+				}
 			}
 		}
+		ASSERT_EQ(said.size(), 1u);
+		EXPECT_EQ(
+			said[0],
+			"The deletion of /Project/Зброя (6 files): 1 file that had changed is in the Recycle Bin as it was before.");
 	}
-	ASSERT_EQ(said.size(), 1u);
-	EXPECT_EQ(
-		said[0],
-		"The deletion of /Project/Зброя (6 files): 1 file that had changed is in the Recycle Bin as it was before.");
 }
 #endif
