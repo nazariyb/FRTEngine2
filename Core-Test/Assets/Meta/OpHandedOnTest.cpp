@@ -1271,6 +1271,35 @@ TEST_F(OpHandedOnTest_T, AFolderThatStaysNamesAFileBeforeAMetaAndCountsBoth)
 			"'{}' stays: it has the only copy of 'Content/б.png' and 1 more, 1 file and 1 .meta in all", name));
 }
 
+// The writer puts the metas first, and the undo folder is numbered as the steps were given: nobody can tell then which file it was.
+TEST_F(OpHandedOnTest_T, AFileThatWasSavedInPlaceIsNotNamedAsAnother)
+{
+	std::vector<SAssetOpStep> steps;
+	for (uint32 asset = 0u; asset < 2u; ++asset)
+	{
+		steps.push_back(RewriteStep(GetFile("Rock", asset), "new", GetPicture(asset)));
+		steps.push_back(RewriteStep(GetMeta("Rock", asset), "guid: new", GetSettings(asset)));
+	}
+	const SAssetOp op = MakeOp(std::move(steps));
+	EndBefore(op, 1u);
+	for (uint32 asset = 0u; asset < 2u; ++asset)
+	{
+		std::ofstream saved(Tree->Abs(GetFile("Rock", asset)), std::ios::binary | std::ios::trunc);
+		saved << FString::Format("{}{}", FStringView(kOnly), asset).CStr();
+	}
+	Git.Clean();
+	EXPECT_TRUE(Abandon()) << Error.CStr();
+	for (const uint32 asset : { 0u, 1u })
+	{
+		const FString name = FString::Format("{}", 2u * asset);
+		EXPECT_EQ(
+			Repository_T::ReadText(GetFolder(op) / name.ToPath()), FString::Format("{}{}", FStringView(kOnly), asset));
+		EXPECT_TRUE(Repository_T::ReadText(GetFolder(op) / "only-here.txt").Contains(FString::Format("\n{}\t\n", name)))
+			<< Repository_T::ReadText(GetFolder(op) / "only-here.txt").CStr();
+	}
+	EXPECT_FALSE(DescribeLeft(Report).Contains("saved last")) << DescribeLeft(Report).CStr();
+}
+
 // Nobody is asked of an operation that gave up before its first file, nor of one that came to its end beside a command: what
 // was taken meanwhile is in its folder alone. Also without an undo, where the folder has only the second names.
 TEST_F(OpHandedOnTest_T, WhatACommandTakesFromAnOperationThatEndsByItselfStaysInItsFolder)

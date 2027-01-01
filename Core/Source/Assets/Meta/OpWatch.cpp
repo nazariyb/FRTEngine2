@@ -803,8 +803,8 @@ std::filesystem::path OpWatch_T::FindKeptFile (const hash::SContentHash& Hash) c
 
 /**
  * Whoever writes into a file itself, instead of putting a new one in its place, writes into the kept one too: they are one file.
- * It has the number of its step then, unless the writer has put the steps in another order: the file that this step had taken is
- * there all the same, and it is another one that was saved.
+ * It has the number of its step then, unless the writer has put the steps in another order. A kept file that nobody has written
+ * into shows that: a step has taken it, and not the one with its number.
  */
 size_t OpWatch_T::FindStepOfSaved (const std::filesystem::path& File) const
 {
@@ -814,13 +814,21 @@ size_t OpWatch_T::FindStepOfSaved (const std::filesystem::path& File) const
 			: MakesFile(Step) && Step.Prior == EAssetOpPrior::Holds ? Step.PriorHash
 			: hash::SContentHash();
 	};
-	const size_t step = FString::FromPath(File.filename()).ToUInt32().value_or(~0u);
-	const hash::SContentHash taken = step < Steps.size() ? getTaken(*Steps[step].Step) : hash::SContentHash();
-	const auto wanted =
-		std::ranges::count_if(Steps, [&] (const WatchedStep_D& Step) { return getTaken(*Step.Step) == taken; });
-	const auto there =
-		std::ranges::count(GetKept(), taken, &std::pair<hash::SContentHash, std::filesystem::path>::first);
-	return taken.IsValid() && there < wanted ? step : kNoStep;
+	const auto getNumbered = [&] (const std::filesystem::path& Kept)
+	{
+		const size_t step = FString::FromPath(Kept.filename()).ToUInt32().value_or(~0u);
+		return std::pair(step, step < Steps.size() ? getTaken(*Steps[step].Step) : hash::SContentHash());
+	};
+	for (const auto& [hash, kept] : GetKept())
+	{
+		if (getNumbered(kept).second != hash
+			&& std::ranges::any_of(Steps, [&] (const WatchedStep_D& Step) { return getTaken(*Step.Step) == hash; }))
+		{
+			return kNoStep;
+		}
+	}
+	const auto [step, taken] = getNumbered(File);
+	return taken.IsValid() ? step : kNoStep;
 }
 
 void OpWatch_T::Begin (bool bReplay, const std::vector<bool>& Done)
