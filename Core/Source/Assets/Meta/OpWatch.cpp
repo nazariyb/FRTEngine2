@@ -133,9 +133,10 @@ bool HaveSameBytes (const std::filesystem::path& One, const std::filesystem::pat
 
 bool SaysNoMoreThan (const std::filesystem::path& Kept, const std::filesystem::path& Other)
 {
-	const std::optional<FString> kept = platform::ReadFileText(Kept);
-	const std::optional<FString> other = kept.has_value() ? platform::ReadFileText(Other) : std::nullopt;
-	if (!other.has_value() || HasTextComments(*kept))
+	// Of thousands most have nothing at one of their places.
+	const std::optional<FString> other = platform::ReadFileText(Other);
+	const std::optional<FString> kept = other.has_value() ? platform::ReadFileText(Kept) : std::nullopt;
+	if (!kept.has_value() || HasTextComments(*kept))
 	{
 		return false;
 	}
