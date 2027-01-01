@@ -382,11 +382,13 @@ private:
 	// The folders of other operations that this one copies from.
 	[[nodiscard]] std::vector<std::filesystem::path> FindKeepers () const;
 	// Whether what File, a kept file with the bytes Hash, holds is where the step Step has it, or was replaced or deleted by it.
+	// OutPlace: where it is then, if it is in the tree.
 	[[nodiscard]] bool IsHandedOn (
 		size_t Step,
 		const std::filesystem::path& File,
 		const hash::SContentHash& Hash,
-		const std::vector<bool>& Done) const;
+		const std::vector<bool>& Done,
+		std::filesystem::path& OutPlace) const;
 	// Behind the Trash Step: whether a command has taken the file away after the last look, so that it never came to the Bin.
 	[[nodiscard]] bool WasTakenFirst (size_t Step);
 	// Those of Lost, which are in order, whose file the VCS has put away.

@@ -165,8 +165,10 @@ public:
 		{
 			Command();
 		}
-		return { VcsActivity_E::Quiet, Stamp, 3'600'000u };
+		return { Activity, Stamp, 3'600'000u };
 	}
+
+	virtual uint32 GetPatienceMs () const override { return 60u; }
 
 	virtual SVcsResult FindPutAway (
 		std::span<const VcsMissing_D> Files,
@@ -275,6 +277,7 @@ public:
 		Stash.clear();
 		StashedDeletions.clear();
 		bBinRefuses = false;
+		Activity = VcsActivity_E::Quiet;
 		LooksBefore = 0u;
 		DeletesBefore = 0u;
 	}
@@ -290,6 +293,7 @@ public:
 	std::map<std::filesystem::path, FString> Stash;
 	std::set<std::filesystem::path> StashedDeletions;
 	bool bBinRefuses = false;
+	VcsActivity_E Activity = VcsActivity_E::Quiet;
 	std::function<void()> Command;     // beside a writer that is at work
 	mutable uint32 LooksBefore = 0u;   // the look at which it comes, counted from 1; 0: none does, or it has come
 	uint32 DeletesBefore = 0u;         // the same for a file that is about to go to the Bin, later than any look
@@ -1457,6 +1461,62 @@ TEST_F(OpHandedOnTest_T, AnUndoFindsWhatIsGoneInTheFolderOfTheOperationThatItTak
 				EXPECT_TRUE(std::ranges::contains(texts, GetSettings(asset)));
 			}
 		}
+	}
+}
+
+// It waited for a command for as long as it may, and ends before its first file. All is in the tree at that moment, if not under
+// the names that the first operation's folder has too: a program has saved each file again. The command takes it later.
+TEST_F(OpHandedOnTest_T, WhatACommandTakesBehindAnUndoThatGaveUpStaysInTheFolderThatItCopiesFrom)
+{
+	for (const bool bTakes : { true, false })
+	{
+		SCOPED_TRACE(bTakes ? "the command takes the files" : "the command leaves the files");
+		SetBack();
+		std::vector<SAssetOpStep> steps { PathStep(EAssetOpStep::MakeFolder, "/Project/RockX") };
+		std::vector<SAssetOpStep> written;
+		std::vector<std::pair<FString, FString>> files;
+		for (uint32 asset = 0u; asset < kAssets; ++asset)
+		{
+			const SGuid guid = SGuid::NewRandom();
+			const FString before = MakeMetaText(guid);
+			platform::RemoveFile(Tree->Abs(GetMeta("Rock", asset)));
+			Tree->Write(GetMeta("Rock", asset), before);
+			steps.push_back(
+				FileStep(EAssetOpStep::Move, GetFile("Rock", asset), GetPicture(asset), GetFile("RockX", asset)));
+			steps.push_back(FileStep(EAssetOpStep::Move, GetMeta("Rock", asset), before, GetMeta("RockX", asset)));
+			files.emplace_back(GetFile("RockX", asset), GetPicture(asset));
+			files.emplace_back(GetMeta("RockX", asset), MakeMetaText(guid, { GetFile("Rock", asset) }));
+			written.push_back(RewriteStep(files.back().first, files.back().second, before));
+		}
+		steps.insert(steps.end(), written.begin(), written.end());
+		const SAssetOp op = MakeOp(std::move(steps));
+		const SAssetOp undo = RunAndInvert(op);
+		for (const auto& [name, text] : files)
+		{
+			platform::RemoveFile(Tree->Abs(name));
+			Tree->Write(name, text);
+		}
+		FString why;
+		ASSERT_TRUE(KeepForUndo(undo, Tree->Mounts, GetFolder(undo), why)) << why.CStr();
+		Git.Activity = VcsActivity_E::Rewriting;
+		const SAssetCommandResult result = RunAssetOp(*Tree->Writer, undo, true);
+		EXPECT_FALSE(result.IsOk());
+		EXPECT_TRUE(result.Report.Kept.empty()) << "nothing is gone yet";
+		ASSERT_FALSE(Tree->Writer->GetUnfinished().has_value());
+		if (bTakes)
+		{
+			Git.Clean();
+			ASSERT_TRUE(ReadAll(Git.Root).empty());
+		}
+		Git.Activity = VcsActivity_E::Quiet;
+		CloseEditor();
+		const std::vector<FString> texts = FindTexts();
+		for (const auto& [name, text] : files)
+		{
+			EXPECT_TRUE(std::ranges::contains(texts, text)) << "lost: " << name.CStr();
+		}
+		EXPECT_EQ(platform::Stat(GetFolder(op)).has_value(), bTakes);
+		EXPECT_EQ(platform::Stat(GetFolder(undo)).has_value(), bTakes);
 	}
 }
 

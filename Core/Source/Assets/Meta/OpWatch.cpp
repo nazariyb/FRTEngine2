@@ -2285,13 +2285,16 @@ bool OpWatch_T::IsHandedOn (
 	size_t Step,
 	const std::filesystem::path& File,
 	const hash::SContentHash& Hash,
-	const std::vector<bool>& Done) const
+	const std::vector<bool>& Done,
+	std::filesystem::path& OutPlace) const
 {
 	const WatchedStep_D& step = Steps[Step];
 	const bool bMeta = GetMetaSource(step.Step->ToPath.IsEmpty() ? step.Step->Path : step.Step->ToPath).has_value();
 	const auto isAt = [&] (const std::filesystem::path& Place)
 	{
-		return HashFileStable(Place) == Hash || (bMeta && SaysNoMoreThan(File, Place));
+		const bool bAt = HashFileStable(Place) == Hash || (bMeta && SaysNoMoreThan(File, Place));
+		OutPlace = bAt ? Place : std::filesystem::path();
+		return bAt;
 	};
 	const bool bDone = (States[Step].bDone && !States[Step].bOther) || (Step < Done.size() && Done[Step]);
 	if (std::ranges::binary_search(PutAway, Step) || std::ranges::contains(Binned, Step))
@@ -2419,30 +2422,37 @@ std::vector<std::pair<std::filesystem::path, std::vector<OnlyCopy_D>>> OpWatch_T
 						steps.push_back(*second);
 					}
 				}
+				std::filesystem::path place;   // in the tree, of a file that says the same
+				bool bHandedOn = false;
 				if (const size_t saved = hash.has_value() && steps.empty() && folder == UndoFolder
 					? FindStepOfSaved(file.front())
 					: kNoStep;
 					saved != kNoStep)
 				{
-					const auto isAt = [&] (const std::filesystem::path& Place)
-					{
-						return HashFileStable(Place) == hash;
-					};
-					if (isAt(Steps[saved].From) || isAt(Steps[saved].To))
-					{
-						continue;
-					}
+					place = HashFileStable(Steps[saved].From) == hash ? Steps[saved].From
+						: HashFileStable(Steps[saved].To) == hash ? Steps[saved].To
+						: place;
+					bHandedOn = !place.empty();
+					only.bNewer = !bHandedOn;
 					steps.push_back(saved);
-					only.bNewer = true;
 				}
-				// Of the files in another folder that no step is about nobody has lost anything. One that cannot be read may be any.
-				if (hash.has_value() && !only.bNewer
-					&& (steps.empty()
+				else if (hash.has_value())
+				{
+					// Of the files in another folder that no step is about nobody has lost anything. One that cannot be read may be any.
+					bHandedOn = steps.empty()
 						? folder != UndoFolder
 						: std::ranges::any_of(
-							steps, [&] (size_t Step) { return IsHandedOn(Step, file.front(), *hash, Done); })))
+							steps, [&] (size_t Step) { return IsHandedOn(Step, file.front(), *hash, Done, place); });
+				}
+				// A command may take also another file that says the same.
+				only.bThere = bHandedOn && bMayGo && !place.empty();
+				if (bHandedOn && !only.bThere)
 				{
 					continue;
+				}
+				if (only.bThere)
+				{
+					only.Places.push_back(std::move(place));
 				}
 			}
 			for (const size_t step : steps)
