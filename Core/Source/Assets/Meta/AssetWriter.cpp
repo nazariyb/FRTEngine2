@@ -1668,7 +1668,7 @@ bool CAssetWriter::KeepWholeCopy (
 		|| (platform::LinkOrCopyFile(Copy, name, OutError) && platform::RemoveFile(Copy, OutError));
 }
 
-FString CAssetWriter::TakeWholeCopies (OpWatch_T& Watch, const SAssetOp& Op, std::vector<bool>& InOutDone)
+FString CAssetWriter::TakeWholeCopies (OpWatch_T& Watch, const SAssetOp& Op, std::vector<bool>& InOutDone, bool bLast)
 {
 	for (size_t step = 0u; step < Op.Steps.size(); ++step)
 	{
@@ -1683,6 +1683,13 @@ FString CAssetWriter::TakeWholeCopies (OpWatch_T& Watch, const SAssetOp& Op, std
 			InOutDone[step] = true;
 			(void)Journal.Note(Op.Id, step, true);   // without it a later start only knows less of the op
 		}
+		std::filesystem::path to;
+		if (IVcsProvider* provider = nullptr;
+			bLast && !bPlaced && Op.Steps[step].Kind == EAssetOpStep::CopyFile
+			&& Resolve(Op.Steps[step].ToPath, to, provider))
+		{
+			platform::RemoveFile(GetCopyTempPath(to, Op.Id, step));   // at once: the original was there a moment ago
+		}
 	}
 	return {};
 }
@@ -1696,6 +1703,8 @@ FString CAssetWriter::PutBackAtEnd (SOpJournalContents& Contents, SAssetWriteRep
 	FString why = TakeWholeCopies(watch, op, Contents.Done);
 	// What was looked for was all there or with the VCS, and what is missing since somebody has taken away.
 	why = why.IsEmpty() ? watch.PutBackAtEnd(Contents.Done, Contents.bLooked) : std::move(why);
+	// That may have waited for a command, which has taken an original since.
+	why = why.IsEmpty() ? TakeWholeCopies(watch, op, Contents.Done, true) : std::move(why);
 	why = why.IsEmpty() ? watch.PutBackUntrashed(Contents.Done, true) : std::move(why);
 	if (why.IsEmpty())
 	{
@@ -3191,7 +3200,6 @@ bool CAssetWriter::Abandon (SOpJournalEntry& OutLeft, SAssetWriteReport& OutRepo
 			case EAssetOpStep::CopyFile:
 				if (Resolve(step.ToPath, to, provider))
 				{
-					platform::RemoveFile(GetCopyTempPath(to, OutLeft.Op.Id, index));
 					bDone = hashes.Compare(to, step.Hash) == FileContent_E::Same;
 				}
 				break;

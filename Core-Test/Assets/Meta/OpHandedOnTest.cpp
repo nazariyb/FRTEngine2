@@ -1022,15 +1022,15 @@ TEST_F(OpHandedOnTest_T, ACopyThatIsNotTheLastOneIsNotKept)
 	}
 }
 
-// The command comes while somebody goes on with the operation: the original was there when he began, or the copy has
+// The command comes while somebody goes on with the operation or gives it up: the original was there when he began, or the copy has
 // only just got its place. Whoever looks once and waits then has not seen what it takes.
-TEST_F(OpHandedOnTest_T, TheLastCopyOfAFileOutlivesACommandBesideWhoeverGoesOn)
+TEST_F(OpHandedOnTest_T, TheLastCopyOfAFileOutlivesACommandBesideWhoeverEndsIt)
 {
 	for (const bool bReset : { false, true })
 	{
 		for (const bool bGone : { false, true })
 		{
-			for (const Way_E way : { Way_E::Start, Way_E::Retry })
+			for (const Way_E way : { Way_E::Start, Way_E::Retry, Way_E::Abandon })
 			{
 				uint32 came = 0u;
 				for (uint32 look = 1u; came + 1u == look; ++look)
@@ -1061,11 +1061,11 @@ TEST_F(OpHandedOnTest_T, TheLastCopyOfAFileOutlivesACommandBesideWhoeverGoesOn)
 						take();
 					};
 					Git.LooksBefore = look;
-					(void)(way == Way_E::Start ? Start() : Retry());
+					(void)(way == Way_E::Start ? Start() : way == Way_E::Retry ? Retry() : Abandon());
 					Git.LooksBefore = 0u;
 					if (Tree->Writer->GetUnfinished().has_value())
 					{
-						EXPECT_TRUE(Retry()) << Error.CStr();
+						EXPECT_TRUE(way == Way_E::Abandon ? Abandon() : Retry()) << Error.CStr();
 					}
 					CloseEditor();
 					EXPECT_FALSE(HasTemporary());

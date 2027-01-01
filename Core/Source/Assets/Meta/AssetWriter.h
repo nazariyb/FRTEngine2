@@ -388,8 +388,12 @@ private:
 	// is nowhere else. Not empty: it stays where it is, and why. Before anything writes into it or deletes it.
 	[[nodiscard]] FString TakeWholeCopy (OpWatch_T& Watch, const SAssetOp& Op, size_t Step, bool& bOutPlaced) const;
 	// The same of each copy of a logged op, before the first step of whoever goes on with it or gives it up. A copy that got its
-	// place is done from then on.
-	[[nodiscard]] FString TakeWholeCopies (OpWatch_T& Watch, const SAssetOp& Op, std::vector<bool>& InOutDone);
+	// place is done from then on. bLast: nobody goes on with the op, and the temporary files that nobody needs go.
+	[[nodiscard]] FString TakeWholeCopies (
+		OpWatch_T& Watch,
+		const SAssetOp& Op,
+		std::vector<bool>& InOutDone,
+		bool bLast = false);
 	[[nodiscard]] bool KeepWholeCopy (
 		const SAssetOp& Op,
 		size_t Step,
