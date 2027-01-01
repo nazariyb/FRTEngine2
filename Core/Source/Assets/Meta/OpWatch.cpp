@@ -335,6 +335,24 @@ void OpWatch_T::GiveSecondName (size_t Step)
 	}
 }
 
+void OpWatch_T::NameBeforeItsPlace (size_t Step, const std::filesystem::path& File)
+{
+	const std::optional<platform::SFileStat> stat = StatFile(File);
+	const Seen_D* const seen = FindSeen(Step);
+	const std::filesystem::path name = GetSecondName(Step);
+	if (!stat.has_value() || seen == nullptr || seen->Stamp == 0u || !CanGiveSecondNames()
+		|| !IsOnVolumeOf(stat->Identity, UndoIdentity)
+		|| (platform::Stat(name).has_value() && (HaveSameBytes(File, name) || !PutSecondNameAside(Step))))
+	{
+		return;
+	}
+	bool bLinked = false;
+	if (!platform::LinkOrCopyFile(File, name, nullptr, &bLinked) || !bLinked)
+	{
+		platform::RemoveFile(name);
+	}
+}
+
 // Another file has the place of the one with the second name of Step, which may be nowhere else by now.
 bool OpWatch_T::PutSecondNameAside (size_t Step) const
 {

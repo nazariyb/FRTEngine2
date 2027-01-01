@@ -3588,8 +3588,9 @@ a crash the next start finishes the operation; each step can run twice without h
   `.<operation>-<step>.tmp`, and gets its name when it is whole. The `.gitignore` of a project names such files, so the
   `git clean` that takes an original git does not know leaves the copy of it alone. Before a start, "Retry" or "Abandon" does
   anything else it looks at these files. One that is whole, while the original is gone or holds something else, is the last
-  of its kind and gets the place that it was made for. When there is another file at that place by now, that one stays, and
-  the copy is kept in `Local/Assets/Undo/<operation>/` and named, like every file that is nowhere else (below). While the
+  of its kind and gets the place that it was made for, and a second name in `Local/Assets/Undo/<operation>/` before that, so
+  that it comes back when a command which is still at work takes it from there. When there is another file at that place by
+  now, that one stays, and the copy is kept in that folder and named, like every file that is nowhere else (below). While the
   original is there as it was, or a stash has it, "Retry" copies it anew and "Abandon" deletes the copy, as both do with one
   that is not whole.
 - **What a step expects.** A write or a copy says what its target holds (nothing, or bytes of a hash), a move or a

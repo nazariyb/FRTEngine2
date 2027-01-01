@@ -1631,8 +1631,12 @@ FString CAssetWriter::TakeWholeCopy (OpWatch_T& Watch, const SAssetOp& Op, size_
 		return "this process ends";
 	}
 	FString error;
-	bOutPlaced =
-		!ExistsInAnySpelling(to, IsCaseSensitive(step.ToPath)) && platform::MoveFileNoReplace(temp, to, &error);
+	if (!ExistsInAnySpelling(to, IsCaseSensitive(step.ToPath)))
+	{
+		// There it is a file that the next command may take, and under this name none did.
+		Watch.NameBeforeItsPlace(Step, temp);
+		bOutPlaced = platform::MoveFileNoReplace(temp, to, &error);
+	}
 	return bOutPlaced || KeepWholeCopy(Op, Step, temp, &error) ? FString() : explain(error);
 }
 

@@ -199,6 +199,9 @@ public:
 	// Whether the operation may go on with Step, a Move with its second name. Waits while the VCS is at work; false once the
 	// operation has to stop.
 	[[nodiscard]] bool Before (size_t Step);
+	// File has all that the copy Step is to make, nobody else has it, and it is about to get its place: its second name comes
+	// first, so that it is brought back like every other copy when a command takes it from there.
+	void NameBeforeItsPlace (size_t Step, const std::filesystem::path& File);
 	// Step was done: its files are as it leaves them.
 	void After (size_t Step);
 	// The file of the Move Step is at its old place again.

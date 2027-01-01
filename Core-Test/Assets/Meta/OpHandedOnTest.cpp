@@ -1022,34 +1022,63 @@ TEST_F(OpHandedOnTest_T, ACopyThatIsNotTheLastOneIsNotKept)
 	}
 }
 
-// The original was there when "Retry" began, and `git clean` takes it before its step comes.
-TEST_F(OpHandedOnTest_T, TheLastCopyOfAFileIsNotWrittenOverBesideACommand)
+// The command comes while somebody goes on with the operation: the original was there when he began, or the copy has
+// only just got its place. Whoever looks once and waits then has not seen what it takes.
+TEST_F(OpHandedOnTest_T, TheLastCopyOfAFileOutlivesACommandBesideWhoeverGoesOn)
 {
-	uint32 came = 0u;
-	for (uint32 look = 1u; came + 1u == look; ++look)
+	for (const bool bReset : { false, true })
 	{
-		SCOPED_TRACE(look);
-		SetBack();
-		EndInCopy(MakeDuplicates(), kFirstCopy + kAssets - 1u, true);
-		Git.Command = [&]
+		for (const bool bGone : { false, true })
 		{
-			++came;
-			Git.Clean();
-		};
-		Git.LooksBefore = look;
-		(void)Retry();
-		Git.LooksBefore = 0u;
-		if (Tree->Writer->GetUnfinished().has_value())
-		{
-			EXPECT_TRUE(Retry()) << Error.CStr();
-		}
-		CloseEditor();
-		for (uint32 asset = 0u; asset < kAssets; ++asset)
-		{
-			EXPECT_TRUE(std::ranges::contains(FindTexts(), GetPicture(asset))) << "lost: " << GetPicture(asset).CStr();
+			for (const Way_E way : { Way_E::Start, Way_E::Retry })
+			{
+				uint32 came = 0u;
+				for (uint32 look = 1u; came + 1u == look; ++look)
+				{
+					SCOPED_TRACE(
+						FString::Format("{}, {}, way {}, look {}", bReset, bGone, static_cast<int>(way), look).CStr());
+					SetBack();
+					if (bReset)
+					{
+						CommitOlder();
+					}
+					EndInCopy(MakeDuplicates(), kFirstCopy + kAssets - 1u, true);
+					const auto take = [&]
+					{
+						if (bReset)
+						{
+							Git.Reset();
+						}
+						Git.Clean();
+					};
+					if (bGone)
+					{
+						take();
+					}
+					Git.Command = [&]
+					{
+						++came;
+						take();
+					};
+					Git.LooksBefore = look;
+					(void)(way == Way_E::Start ? Start() : Retry());
+					Git.LooksBefore = 0u;
+					if (Tree->Writer->GetUnfinished().has_value())
+					{
+						EXPECT_TRUE(Retry()) << Error.CStr();
+					}
+					CloseEditor();
+					EXPECT_FALSE(HasTemporary());
+					for (uint32 asset = 0u; asset < kAssets; ++asset)
+					{
+						EXPECT_TRUE(std::ranges::contains(FindTexts(), GetPicture(asset)))
+							<< "lost: " << GetPicture(asset).CStr();
+					}
+				}
+				EXPECT_GE(came, way == Way_E::Start && bGone ? 1u : 2u) << "such a start only asks a person";
+			}
 		}
 	}
-	EXPECT_GE(came, 2u);
 }
 
 // ---- The rule ----
