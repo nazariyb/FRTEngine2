@@ -120,7 +120,8 @@ inline constexpr FStringLiteral kSecondPrefix = "second-";
 [[nodiscard]] bool HaveSameBytes (const std::filesystem::path& One, const std::filesystem::path& Other);
 
 // Whether the meta Other says all that Kept, a meta that an undo folder has, says of the same asset. Other may well know of more
-// places where the asset has been, and that it was where it is says nothing. A comment in Kept is one that Other lacks.
+// places where the asset has been, and that it was where it is, or was called what it is called, says nothing. A comment in Kept is
+// one that Other lacks.
 [[nodiscard]] bool SaysNoMoreThan (const std::filesystem::path& Kept, const std::filesystem::path& Other);
 
 // Whether the step only writes a new meta: the lifecycle makes one that gets lost again, or its source went with it.

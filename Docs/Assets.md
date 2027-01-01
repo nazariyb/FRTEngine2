@@ -3697,7 +3697,8 @@ a crash the next start finishes the operation; each step can run twice without h
   and says how many of each there are: "'Local/Assets/Undo/<operation>' stays: it has the only copy of
   'Content/Rock/a.png' and 3 more, 2 files and 2 .metas in all". A copy that somebody has saved over is no such file while
   the original is there. Nor is a `.meta` whose asset has one that says all of it: the same GUID, the same settings, and
-  every place, name and GUID that the asset had before. A comment in the kept one does count. The line of the command says
+  every place, name and GUID that the asset had before; that it was where it is, or was called what it is called, does not
+  count. A comment in the kept one does count. The line of the command says
   it too, "1 file as it was before is nowhere but in 'Local/Assets/Undo/<operation>'", and its "Details" name each
   file. An undo that is asked for a second time keeps its files in a new folder and leaves that one as it is. A
   program that writes into the file in place changes the kept one with it; the undo finds that by the hash and

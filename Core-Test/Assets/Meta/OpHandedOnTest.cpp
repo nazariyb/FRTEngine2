@@ -544,6 +544,21 @@ protected:
 		return apart;
 	}
 
+	// Of an asset that has been at Former and was called Names.
+	[[nodiscard]] static FString MakeNamedMeta (
+		const SGuid& Guid,
+		std::vector<FString> Former,
+		std::vector<FString> Names)
+	{
+		SAssetMeta meta;
+		meta.Guid = Guid;
+		meta.FormerPaths = std::move(Former);
+		meta.FormerNames = std::move(Names);
+		FString text;
+		EXPECT_TRUE(EmitMeta(meta, text));
+		return text;
+	}
+
 	// How many files of /Project/<Folder> hold what they held before the operation.
 	[[nodiscard]] uint32 CountAsBefore (FStringView Folder) const
 	{
@@ -1241,13 +1256,14 @@ TEST_F(OpHandedOnTest_T, AMetaThatDiffersOnlyInWhereItWasIsNotTheLastOfItsKind)
 		InASetting,
 		InAComment,
 		InItsGuid,
-		InAnEarlierPlace
+		InAnEarlierPlace,
+		InAnEarlierName
 	};
 
 
 	for (const Differs_E differs : {
-		Differs_E::OnlyInPlace, Differs_E::InASetting, Differs_E::InAComment, Differs_E::InItsGuid,
-		Differs_E::InAnEarlierPlace
+		Differs_E::OnlyInPlace, Differs_E::InASetting, Differs_E::InAComment,
+		Differs_E::InItsGuid, Differs_E::InAnEarlierPlace, Differs_E::InAnEarlierName
 	})
 	{
 		for (const uint32 step : { 1u, 3u, 5u })
@@ -1261,18 +1277,24 @@ TEST_F(OpHandedOnTest_T, AMetaThatDiffersOnlyInWhereItWasIsNotTheLastOfItsKind)
 			{
 				const SGuid guid = SGuid::NewRandom();
 				std::vector<FString> former;
+				std::vector<FString> names;
+				if (differs == Differs_E::InAnEarlierName)
+				{
+					names.emplace_back("Раніша");
+				}
 				if (differs == Differs_E::InAnEarlierPlace)
 				{
 					former.emplace_back(FString::Format("/Project/Раніше/{}.png", asset));
 				}
-				const FString before = MakeMetaText(guid, former) + (bComment ? "# нотатка\n" : "");
+				const FString before = MakeNamedMeta(guid, former, names) + (bComment ? "# нотатка\n" : "");
 				former.push_back(GetFile("Rock", asset));
 				platform::RemoveFile(Tree->Abs(GetMeta("Rock", asset)));
 				Tree->Write(GetMeta("Rock", asset), before);
 				steps.push_back(
 					FileStep(EAssetOpStep::Move, GetFile("Rock", asset), GetPicture(asset), GetFile("RockX", asset)));
 				steps.push_back(FileStep(EAssetOpStep::Move, GetMeta("Rock", asset), before, GetMeta("RockX", asset)));
-				written.push_back(RewriteStep(GetMeta("RockX", asset), MakeMetaText(guid, std::move(former)), before));
+				written.push_back(RewriteStep(
+					GetMeta("RockX", asset), MakeNamedMeta(guid, std::move(former), std::move(names)), before));
 			}
 			steps.insert(steps.end(), written.begin(), written.end());
 			steps.push_back(PathStep(EAssetOpStep::RemoveEmptyFolder, "/Project/Rock"));
@@ -1284,7 +1306,8 @@ TEST_F(OpHandedOnTest_T, AMetaThatDiffersOnlyInWhereItWasIsNotTheLastOfItsKind)
 				SMetaParseResult parsed;
 				ParseMeta(Tree->Read(meta), parsed);
 				const FString now = differs == Differs_E::InItsGuid ? MakeMetaText(SGuid::NewRandom())
-					: differs == Differs_E::InAnEarlierPlace ? MakeMetaText(parsed.Meta.Guid)
+					: differs == Differs_E::InAnEarlierPlace || differs == Differs_E::InAnEarlierName
+						? MakeMetaText(parsed.Meta.Guid)
 					: Tree->Read(meta) + "Labels:\n  - Моя\n";
 				platform::RemoveFile(Tree->Abs(meta));
 				Tree->Write(meta, now);
@@ -1318,6 +1341,7 @@ TEST_F(OpHandedOnTest_T, AMetaThatDiffersOnlyInWhereItWasIsNotTheLastOfItsKind)
 			SMetaParseResult parsed;
 			ParseMeta(Repository_T::ReadText(Tree->Tree.ProjectDir() / kept->File.ToPath()), parsed);
 			parsed.Meta.FormerPaths = { FString("/Project/Інде/1.png") };
+			parsed.Meta.FormerNames.clear();
 			FString other;
 			ASSERT_TRUE(EmitMeta(parsed.Meta, other));
 			Tree->Write(GetMeta("Rock", 1u), other);
@@ -1326,7 +1350,56 @@ TEST_F(OpHandedOnTest_T, AMetaThatDiffersOnlyInWhereItWasIsNotTheLastOfItsKind)
 				FString::Format(
 					"Ці файли є тільки тут.\n{}\t{}\n", FString::FromPath(kept->File.ToPath().filename()), place)));
 			CloseEditor();
-			EXPECT_EQ(platform::Stat(GetFolder(op)).has_value(), bComment || differs == Differs_E::InAnEarlierPlace);
+			EXPECT_EQ(
+				platform::Stat(GetFolder(op)).has_value(),
+				bComment || differs == Differs_E::InAnEarlierPlace || differs == Differs_E::InAnEarlierName);
+		}
+	}
+}
+
+// An asset that is called as its file remembers the old name too. Git has put it back under that name while the undo of the rename
+// ran: that it was called what it is called now says nothing.
+TEST_F(OpHandedOnTest_T, AMetaThatKnowsTheNameOfNowAsAFormerOneIsNotTheLastOfItsKind)
+{
+	for (const bool bEarlier : { false, true })
+	{
+		for (const uint32 step : { 1u, 3u, 5u, 6u })
+		{
+			SCOPED_TRACE(FString::Format("{}, step {}", bEarlier, step).CStr());
+			SetBack();
+			std::vector<SAssetOpStep> steps { PathStep(EAssetOpStep::MakeFolder, "/Project/RockX") };
+			std::vector<SAssetOpStep> written;
+			for (uint32 asset = 0u; asset < kAssets; ++asset)
+			{
+				const SGuid guid = SGuid::NewRandom();
+				const FString file = FString::Format("/Project/Rock/Камінь{}.png", asset);
+				const FString renamed = FString::Format("/Project/RockX/Брила{}.png", asset);
+				const FString before = MakeMetaText(guid);
+				platform::RemoveFile(Tree->Abs(GetFile("Rock", asset)));
+				platform::RemoveFile(Tree->Abs(GetMeta("Rock", asset)));
+				Tree->Write(file, GetPicture(asset));
+				Tree->Write(file + ".meta", before);
+				std::vector<FString> names { FString::Format("КАМІНЬ{}", asset) };   // its case is nobody's
+				if (bEarlier)
+				{
+					names.emplace_back("Раніша");
+				}
+				steps.push_back(FileStep(EAssetOpStep::Move, file, GetPicture(asset), renamed));
+				steps.push_back(FileStep(EAssetOpStep::Move, file + ".meta", before, renamed + ".meta"));
+				written.push_back(
+					RewriteStep(renamed + ".meta", MakeNamedMeta(guid, { file }, std::move(names)), before));
+			}
+			Git.Commit();
+			steps.insert(steps.end(), written.begin(), written.end());
+			steps.push_back(PathStep(EAssetOpStep::RemoveEmptyFolder, "/Project/Rock"));
+			EndBefore(RunAndInvert(MakeOp(std::move(steps))), step);
+			Git.Reset();
+			Git.Clean();
+			EXPECT_TRUE(Abandon()) << Error.CStr();
+			CloseEditor();
+			EXPECT_EQ(ReadAll(Git.Root), Git.Committed);
+			EXPECT_EQ(Report.Kept.empty(), !bEarlier);
+			EXPECT_EQ(ReadAll(Tree->Tree.ProjectDir() / "Local/Assets/Undo").empty(), !bEarlier);
 		}
 	}
 }

@@ -15,6 +15,7 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/OpSummary.h"
 #include "Assets/Meta/OpUndo.h"
+#include "Assets/Pipeline/ImporterTable.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Platform/FileMove.h"
@@ -153,6 +154,9 @@ bool SaysNoMoreThan (const std::filesystem::path& Kept, const std::filesystem::p
 		FStringView relative;
 		return SplitMountPath(Former, mount, relative) && place.EndsWith(FString::Format("/Content/{}.meta", relative));
 	});
+	// Nor does it that the asset was called as its file is.
+	const FString name = FString(GetAssetStem(GetMountPathLeaf(GetMetaSource(place).value_or(place)))).FoldCase();
+	std::erase_if(mine.Meta.FormerNames, [&name] (const FString& Former) { return Former.FoldCase() == name; });
 	return mine.State == EMetaParseState::Ok && its.State == EMetaParseState::Ok && mine.Meta.Guid.IsValid()
 		&& mine.Meta.Guid == its.Meta.Guid && HasSameSettings(mine.Meta, its.Meta)
 		&& hasAll(its.Meta.FormerPaths, mine.Meta.FormerPaths) && hasAll(its.Meta.FormerNames, mine.Meta.FormerNames)
