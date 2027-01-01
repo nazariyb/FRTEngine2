@@ -3702,7 +3702,8 @@ a crash the next start finishes the operation; each step can run twice without h
   file. An undo that is asked for a second time keeps its files in a new folder and leaves that one as it is. A
   program that writes into the file in place changes the kept one with it; the undo finds that by the hash and
   refuses. When that is then the only copy, it is named with its place like the others, and the words are "as it was
-  saved last".
+  saved last". Of what an operation was to copy they are "1 file that was to be copied is nowhere but in ...", since the file
+  that it was to replace may be at its place as it always was.
 
 ### References that lead nowhere
 

@@ -1783,7 +1783,7 @@ bool CAssetWriter::NoteWhatIsLeft (
 			{
 				OutReport.Kept.push_back({
 					file.Path, FString::FromPath(file.File.lexically_relative(Desc.OwnerRoot), EPathStyle::Generic),
-					file.bNewer
+					file.bNewer, file.bCopied
 				});
 			}
 		}

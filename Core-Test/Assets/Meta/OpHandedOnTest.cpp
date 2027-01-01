@@ -957,6 +957,20 @@ TEST_F(OpHandedOnTest_T, TheLastCopyOfAFileIsKeptWhereItsPlaceIsTaken)
 					return File.Path == place
 						&& Repository_T::ReadText(Tree->Tree.ProjectDir() / File.File.ToPath()) == copied;
 				})) << "it is said where it is";
+				// Whoever reads "as it was before" would copy it over the good file.
+				const FString folder =
+					FString::FromPath(GetFolder(op).lexically_relative(Tree->Tree.ProjectDir()), EPathStyle::Generic);
+				const FString told = DescribeLeft(Report);
+				// Beside it, of a copy that replaces, the file that somebody has put his own over.
+				EXPECT_TRUE(told.Contains(FString::Format(
+					"{} nowhere but in '{}'", bReplaces ? "2 files are" : "1 file that was to be copied is", folder)))
+					<< told.CStr();
+				EXPECT_TRUE(std::ranges::any_of(ListLeft(Report), [&] (const LeftFile_D& File)
+				{
+					return File.Path == place
+						&& File.Why.StartsWith(FString::Format(
+							"The file that was to be copied to '{}' is nowhere but in '{}/", place, folder));
+				})) << told.CStr();
 			}
 			CloseEditor();
 			(void)Start();
@@ -994,6 +1008,9 @@ TEST_F(OpHandedOnTest_T, TheLastCopyOfAFileFromElsewhereIsNotLost)
 			EXPECT_FALSE(HasTemporary());
 			const bool bKeeps = bReplaces && way == Way_E::Abandon;
 			EXPECT_EQ(Tree->Read(place), bKeeps ? GetPicture(0u) : FString("привезена"));
+			EXPECT_EQ(DescribeLeft(Report).Contains("1 file that was to be copied is nowhere but in '"), bKeeps)
+				<< DescribeLeft(Report).CStr();
+			EXPECT_FALSE(DescribeLeft(Report).Contains("as it was before")) << "that one is at its place";
 			CloseEditor();
 			EXPECT_TRUE(std::ranges::contains(FindTexts(), FString("привезена")));
 		}

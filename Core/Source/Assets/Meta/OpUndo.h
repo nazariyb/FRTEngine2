@@ -156,6 +156,7 @@ struct OnlyCopy_D
 	bool bThere = false;                         // it is at one of them yet, and a command that is at work may take it
 	FString Path;                                // the mount path of the place where a person looks for it. Empty: nobody knows
 	bool bNewer = false;                         // somebody has saved it since the operation began
+	bool bCopied = false;                        // it is what the operation was to copy to Path, and never was there before
 };
 
 

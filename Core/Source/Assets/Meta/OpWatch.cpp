@@ -2462,6 +2462,9 @@ std::vector<std::pair<std::filesystem::path, std::vector<OnlyCopy_D>>> OpWatch_T
 						: std::ranges::any_of(
 							steps, [&] (size_t Step) { return IsHandedOn(Step, file.front(), *hash, Done, place); });
 				}
+				const SAssetOpStep* const first = !steps.empty() ? Steps[steps.front()].Step : nullptr;   // which names it below
+				only.bCopied = first != nullptr && first->Kind == EAssetOpStep::CopyFile && hash == first->Hash
+					&& !IsKeptFile(first->Path);   // else an undo was to bring it back
 				// A command may take also another file that says the same.
 				only.bThere = bHandedOn && bMayGo && !place.empty();
 				if (bHandedOn && !only.bThere)
