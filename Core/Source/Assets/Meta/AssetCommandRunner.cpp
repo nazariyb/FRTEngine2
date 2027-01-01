@@ -869,6 +869,18 @@ struct AssetCommands_T::Impl_T final : DocumentCommands_I
 			Status.bOfStart = true;
 			Status.bWarns = !Desc.Repairs->GetLeftAtStart().empty();
 		}
+		else if (Desc.Repairs != nullptr && !Desc.Repairs->GetLeftAtStart().empty())
+		{
+			// Nothing was finished, and undo folders of earlier operations have files that are nowhere else.
+			const std::vector<SDiagnostic>& left = Desc.Repairs->GetLeftAtStart();
+			Status.Text = FString::Format(
+				"{}{}.", left.front().Message,
+				left.size() == 1u ? FString()
+					: left.size() == 2u ? FString(". Another folder stays too")
+					: FString::Format(". {} other folders stay too", left.size() - 1u));
+			Status.bOfStart = true;
+			Status.bWarns = true;
+		}
 	}
 
 	void CheckOwnerThread () const { frt_assert(bQuiesced || Desc.WorkerPool->IsOwnerThread()); }

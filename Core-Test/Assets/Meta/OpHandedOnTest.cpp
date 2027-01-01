@@ -2706,6 +2706,11 @@ TEST(OpHandedOnMessagesTest, EveryStartNamesTheFolderThatStays)
 				"'{}' stays: it has the only copy of 'Content/Зброя/Старий.png' and 1 more, 1 file and 1 .meta in all",
 				name));
 		EXPECT_TRUE(world.Registry->GetRepairs()->GetFinishedAtStart().empty());
+		const AssetCommandStatus_D status = world.Commands->GetStatus();
+		EXPECT_EQ(status.Text, left[0].Message + ".");
+		EXPECT_TRUE(status.bOfStart);
+		EXPECT_TRUE(status.bWarns);
+		EXPECT_EQ(world.Commands->GetOutcome(status.Ticket).Problems.size(), 1u);
 		world.Close();
 	}
 	world.Tree.Write("/Project/Зброя/Старий.png", "картинка");
