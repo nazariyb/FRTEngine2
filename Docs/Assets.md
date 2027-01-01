@@ -3581,7 +3581,8 @@ a crash the next start finishes the operation; each step can run twice without h
   While a stash has such a file, the operation waits for `git stash pop` like any other. When any file is again where the
   deletion had taken one away, whatever it holds (`git reset --hard`), nothing is deleted a second time: the operation waits
   for a person. A file that is at its place with other bytes stays there, and what was kept of the deleted one goes to the
-  Recycle Bin: "3 files that had changed are in the Recycle Bin as they were before". A start that finished an operation and
+  Recycle Bin: "3 files that had changed are in the Recycle Bin as they were before" (in the log when the editor closes
+  meanwhile). A start that finished an operation and
   left files as they were says so as a warning, whose "Details" name them.
 - **A copy that was interrupted.** A copy is written into a file of its own beside its place first,
   `.<operation>-<step>.tmp`, and gets its name when it is whole. The `.gitignore` of a project names such files, so the
@@ -3690,14 +3691,15 @@ a crash the next start finishes the operation; each step can run twice without h
   the only copy of a file stays as well, however the operation ended that git or somebody else had disturbed: `only-here.txt`
   in it names the file and its place, and every start says so, in the log and as a warning among what it has left, until the
   file is somewhere else or the folder is deleted; `validate` and `fix` print the same row. It names a file before a `.meta`
-  and says how many of each there are: "'Local/Assets/Undo/<operation>' stays: it has the only copy of 'Content/Rock/a.png'
-  and 3 more, 2 files and 2 .metas in all". A copy that somebody has saved over is no such file while the original is there. Nor is a `.meta` whose asset has
-  one that says all of it: the same GUID, the same settings, and every place, name and GUID that the asset had before. A
-  comment in the kept one does count. The line of the command says it too, "1 file as it was before is nowhere but in 'Local/Assets/Undo/<operation>'",
-  and its "Details" name each file. An undo that is asked for a second time keeps its files in a new folder and leaves that
-  one as it is. A program that
-  writes into the file in place changes the kept one with it; the undo finds that by the hash and refuses. When that is then
-  the only copy, it is named with its place like the others, and the words are "as it was saved last".
+  and says how many of each there are: "'Local/Assets/Undo/<operation>' stays: it has the only copy of
+  'Content/Rock/a.png' and 3 more, 2 files and 2 .metas in all". A copy that somebody has saved over is no such file while
+  the original is there. Nor is a `.meta` whose asset has one that says all of it: the same GUID, the same settings, and
+  every place, name and GUID that the asset had before. A comment in the kept one does count. The line of the command says
+  it too, "1 file as it was before is nowhere but in 'Local/Assets/Undo/<operation>'", and its "Details" name each
+  file. An undo that is asked for a second time keeps its files in a new folder and leaves that one as it is. A
+  program that writes into the file in place changes the kept one with it; the undo finds that by the hash and
+  refuses. When that is then the only copy, it is named with its place like the others, and the words are "as it was
+  saved last".
 
 ### References that lead nowhere
 
